@@ -1,7 +1,8 @@
 ```bash
 # 1. Install required system dependencies
 sudo apt update
-sudo apt install -y libvirt-daemon-system libvirt-clients qemu-system-x86 python3-libvirt
+sudo apt install -y libvirt-daemon-system libvirt-clients qemu-system-x86 python3-libvirt pkg-config build-essential
+pip install libvirt-python
 
 # 2. Enable and start the libvirt service
 sudo systemctl enable --now libvirtd
