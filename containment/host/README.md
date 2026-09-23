@@ -2,9 +2,9 @@
 
 This module provisions and manages the headless Fedora Server project VM using Python and `libvirt` (backed by KVM/QEMU).
 
-## Quick Setup
+## Host Setup (One-Time Only)
 
-Run the host setup script to install KVM/libvirt, configure directory permissions, and download the pre-configured Fedora Server base image:
+Run the host setup script **once** to install system dependencies (KVM/libvirt), configure storage permissions, and download/prepare the base Fedora Server image. Subsequent VM creations reuse this initial setup and do not require re-running this script.
 
 ```bash
 chmod +x containment/host/setup_host.sh

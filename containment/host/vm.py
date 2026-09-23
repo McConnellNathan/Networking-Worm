@@ -4,6 +4,7 @@ import tomllib
 import xml.etree.ElementTree as ET
 import libvirt
 import subprocess
+from pathlib import Path
 
 
 class ProjectVMManager:
@@ -38,32 +39,29 @@ class ProjectVMManager:
     def _get_target_disk_path(self):
         return os.path.join(self.storage_dir, f"{self.vm_name}.qcow2")
 
-    def create_disk_image(self) -> str:
-        """Creates a copy-on-write (qcow2) disk image backed by the Fedora base image."""
-        os.makedirs(self.storage_dir, exist_ok=True)
-        target_path = self._get_target_disk_path()
+    def create_disk_image(self):
+        """Ensures storage directory exists and creates the COW qcow2 overlay disk."""
+        overlay_path = Path(self._get_target_disk_path())
 
-        if os.path.exists(target_path):
-            print(f"Disk image already exists at {target_path}")
-            return target_path
+        
+        overlay_path.parent.mkdir(parents=True, exist_ok=True)
 
-        print(f"Creating {self.disk_size_gb}GB disk image at {target_path}...")
+        
+        if not overlay_path.exists():
+            print(f"Creating {self.disk_size_gb}GB disk image at {overlay_path}...")
+            cmd = [
+                "qemu-img", "create",
+                "-f", "qcow2",
+                "-F", "qcow2",
+                "-b", self.base_image,
+                str(overlay_path),
+                f"{self.disk_size_gb}G"
+            ]
+            subprocess.run(cmd, check=True)
+        else:
+            print(f"Disk image already exists at {overlay_path}")
 
-        cmd = [
-            "qemu-img", "create",
-            "-f", "qcow2",
-            "-b", self.base_image,
-            "-F", "qcow2",
-            target_path,
-            f"{self.disk_size_gb}G"
-        ]
-
-        try:
-            subprocess.run(cmd, check=True, capture_output=True, text=True)
-        except subprocess.CalledProcessError as e:
-            raise RuntimeError(f"Failed to create qcow2 image: {e.stderr.strip()}") from e
-
-        return target_path
+        return str(overlay_path)
 
     def _generate_domain_xml(self, disk_path: str):
         """
