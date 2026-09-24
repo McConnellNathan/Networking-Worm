@@ -116,38 +116,35 @@ def check_existing_domain(conn: object, domain_name: str) -> bool:
     Will return true or false based on if domain is present already
     """
     try:
-        # listAllDomains flags: 0 retrieves both active and inactive domains
         domains = conn.listAllDomains(0)
         existing_names = [dom.name() for dom in domains]
-        if domain_name in existing_names:
-            raise DomainConflictError(
-                f"A libvirt domain named '{domain_name}' already exists."
-            )
+        return domain_name in existing_names
     except Exception as e:
-        if isinstance(e, DomainConflictError):
-            return True
         raise PreflightError(f"Failed to query existing libvirt domains: {e}") from e
 
-    return False
-
-def run_preflight(domain_name = " fedora-server",storage_path = "/var/tmp", uri = "qemu:///system",min_ram_mb = 4096,min_disk_gb = 20):
-    """Run all preflight checks sequentially
+def run_preflight(domain_name="fedora-server", storage_path="/var/tmp", uri="qemu:///system", min_ram_mb=4096, min_disk_gb=20):
+    """Run all preflight checks sequentially.
 
     Aborts immediately on any failure to ensure no VM operations start
-    in an unsafe or misconfigured environment
+    in an unsafe or misconfigured environment.
 
-    returns a dictionary with the status, uri, and domain_name 
+    Returns a dictionary with status, uri, domain_name, and domain_exists boolean.
     """
     check_kvm_support()
     conn = check_libvirt_connection(uri=uri)
 
     try:
         check_system_resources(storage_path, min_ram_mb, min_disk_gb)
-        check_existing_domain(conn, domain_name) #Do something if the domain already exists
+        domain_exists = check_existing_domain(conn, domain_name)
     finally:
         conn.close()
 
-    return {"status": "success", "uri": uri, "domain_name": domain_name}
+    return {
+        "status": "success",
+        "uri": uri,
+        "domain_name": domain_name,
+        "domain_exists": domain_exists,
+    }
 
 
 class TestPreflight(unittest.TestCase):
@@ -193,29 +190,38 @@ class TestPreflight(unittest.TestCase):
 
         self.assertTrue(check_existing_domain(mock_conn, "fedora-server"))
 
-    @patch("preflight.check_existing_domain")
-    @patch("preflight.check_system_resources")
-    @patch("preflight.check_libvirt_connection")
-    @patch("preflight.check_kvm_support")
+    def test_check_existing_domain_not_found(self):
+        mock_conn = MagicMock()
+        mock_dom = MagicMock()
+        mock_dom.name.return_value = "fedora-server"
+        mock_conn.listAllDomains.return_value = [mock_dom]
+
+        self.assertFalse(check_existing_domain(mock_conn, "other-vm"))
+
+    @patch("__main__.check_existing_domain")
+    @patch("__main__.check_system_resources")
+    @patch("__main__.check_libvirt_connection")
+    @patch("__main__.check_kvm_support")
     def test_run_preflight_success(self, mock_kvm, mock_conn, mock_res, mock_dom):
         mock_connection = MagicMock()
         mock_conn.return_value = mock_connection
+        mock_dom.return_value = True
 
-        result = run_preflight(domain_name="test-vm")
+        result = run_preflight(domain_name="fedora-server")
 
         self.assertEqual(result["status"], "success")
+        self.assertEqual(result["domain_exists"], True)
         mock_connection.close.assert_called_once()
 
 
 if __name__ == "__main__":
-    import sys # can remove this later when not testing things
     if len(sys.argv) > 1 and sys.argv[1].lower() == "test":
-        argv = [arg for arg in sys.argv if arg not in ("test")]
-        unittest.main(argv=argv)
-    try:
-        result = run_preflight()
-        print(f"[PREFLIGHT OK] Host checks passed: {result}")
-        sys.exit(0)
-    except PreflightError as err:
-        print(f"[PREFLIGHT FAIL] {err}", file=sys.stderr)
-        sys.exit(1)
+        unittest.main(argv=[sys.argv[0]])
+    else:
+        try:
+            result = run_preflight()
+            print(f"[PREFLIGHT OK] Host checks passed: {result}")
+            sys.exit(0)
+        except PreflightError as err:
+            print(f"[PREFLIGHT FAIL] {err}", file=sys.stderr)
+            sys.exit(1)
