@@ -1,5 +1,8 @@
 import os
 import shutil
+import sys
+import unittest
+from unittest.mock import MagicMock, patch
 
 class PreflightError(Exception):
     """Base exception for host preflight validation failures."""
@@ -109,6 +112,8 @@ def check_existing_domain(conn: object, domain_name: str) -> bool:
     """Checks whether a domain named for the project already exists in libvirt
     
     Inspects both active and inactive domains without altering state
+
+    Will return true or false based on if domain is present already
     """
     try:
         # listAllDomains flags: 0 retrieves both active and inactive domains
@@ -120,30 +125,93 @@ def check_existing_domain(conn: object, domain_name: str) -> bool:
             )
     except Exception as e:
         if isinstance(e, DomainConflictError):
-            raise
+            return True
         raise PreflightError(f"Failed to query existing libvirt domains: {e}") from e
 
     return False
 
-def run_preflight(domain_name = "containment-vm",storage_path = "/var/tmp", uri = "qemu:///system",min_ram_mb = 4096,min_disk_gb = 20):
+def run_preflight(domain_name = " fedora-server",storage_path = "/var/tmp", uri = "qemu:///system",min_ram_mb = 4096,min_disk_gb = 20):
     """Run all preflight checks sequentially
 
     Aborts immediately on any failure to ensure no VM operations start
     in an unsafe or misconfigured environment
+
+    returns a dictionary with the status, uri, and domain_name 
     """
     check_kvm_support()
     conn = check_libvirt_connection(uri=uri)
 
     try:
         check_system_resources(storage_path, min_ram_mb, min_disk_gb)
-        check_existing_domain(conn, domain_name)
+        check_existing_domain(conn, domain_name) #Do something if the domain already exists
     finally:
         conn.close()
 
     return {"status": "success", "uri": uri, "domain_name": domain_name}
 
+
+class TestPreflight(unittest.TestCase):
+
+    
+    @patch("os.access", return_value=True)
+    @patch("os.path.exists", return_value=True)
+    def test_check_kvm_support_success(self, mock_exists, mock_access):
+        check_kvm_support("/dev/kvm")  # Passes without raising
+
+    @patch("os.path.exists", return_value=False)
+    def test_check_kvm_support_missing_device(self, mock_exists):
+        with self.assertRaises(HardwareVirtualizationError):
+            check_kvm_support("/dev/kvm")
+
+    
+    def test_check_libvirt_connection_missing_package(self):
+        with patch.dict("sys.modules", {"libvirt": None}):
+            with self.assertRaises(DependencyError):
+                check_libvirt_connection()
+
+    def test_check_libvirt_connection_success(self):
+        mock_libvirt = MagicMock()
+        mock_conn = MagicMock()
+        mock_libvirt.open.return_value = mock_conn
+
+        with patch.dict("sys.modules", {"libvirt": mock_libvirt}):
+            conn = check_libvirt_connection("qemu:///system")
+            self.assertEqual(conn, mock_conn)
+
+    
+    @patch("shutil.disk_usage")
+    def test_check_system_resources_insufficient_disk(self, mock_disk):
+        mock_disk.return_value = MagicMock(free=10 * (1024 ** 3))  # 10 GB
+        with self.assertRaises(ResourceError):
+            check_system_resources("/var/tmp", min_ram_mb=4096, min_disk_gb=20)
+
+    def test_check_existing_domain_found(self):
+        mock_conn = MagicMock()
+        mock_dom = MagicMock()
+        mock_dom.name.return_value = "fedora-server"
+        mock_conn.listAllDomains.return_value = [mock_dom]
+
+        self.assertTrue(check_existing_domain(mock_conn, "fedora-server"))
+
+    @patch("preflight.check_existing_domain")
+    @patch("preflight.check_system_resources")
+    @patch("preflight.check_libvirt_connection")
+    @patch("preflight.check_kvm_support")
+    def test_run_preflight_success(self, mock_kvm, mock_conn, mock_res, mock_dom):
+        mock_connection = MagicMock()
+        mock_conn.return_value = mock_connection
+
+        result = run_preflight(domain_name="test-vm")
+
+        self.assertEqual(result["status"], "success")
+        mock_connection.close.assert_called_once()
+
+
 if __name__ == "__main__":
     import sys # can remove this later when not testing things
+    if len(sys.argv) > 1 and sys.argv[1].lower() == "test":
+        argv = [arg for arg in sys.argv if arg not in ("test")]
+        unittest.main(argv=argv)
     try:
         result = run_preflight()
         print(f"[PREFLIGHT OK] Host checks passed: {result}")
