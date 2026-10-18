@@ -1,97 +1,152 @@
-# Containment VM Infrastructure
+# Containment VM infrastructure
 
-This module provisions and manages the headless Fedora Server project VM using Python and `libvirt` (backed by KVM/QEMU).
+`vm.py` manages one headless Fedora KVM domain using the shared
+`containment/config/vm.toml` and host preflight module. Creation and startup
+validate host capability, domain XML, and offline QCOW2 images. The manager
+does not start a propagation experiment or prove guest/container isolation.
 
-## Host Setup (One-Time Only)
+## Run the tests first
 
-Run the host setup script **once** to install system dependencies (KVM/libvirt), configure storage permissions, and download/prepare the base Fedora Server image. Subsequent VM creations reuse this initial setup and do not require re-running this script.
-
-```bash
-chmod +x containment/host/setup_host.sh
-./containment/host/setup_host.sh
-```
-
-Note: If this is your first time setting up libvirt, refresh your shell group membership or log out and back in:
-```bash
-newgrp libvirt
-```
-
-## Python Environment Setup
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt #TODO make a project wide requirments
-```
-
-## Managing the VM
-
-All VM settings (RAM, CPUs, disk size) are configured in containment/config/vm.toml
-
-### Create and Define VM
-Creates the copy-on-write qcow2 overlay disk and defines the domain in libvirt
+From the repository root, with Linux and Python 3.11+:
 
 ```bash
-python containment/host/vm.py
+python3 -m unittest discover -s tests -v
 ```
-### Start the VM
+
+Tests do not need Conda, libvirt, QEMU, or privileged commands. See
+[tests/README.md](../../tests/README.md) for selection and coverage commands.
+
+## Optional project Python environment
+
+The repository has one [environment.yml](../../environment.yml). It is separate
+from host provisioning and is not needed to run the mocked unit tests.
+
+For VM operations using this environment, install the host libvirt development
+headers, `pkg-config`, and a C compiler first; `libvirt-python` is built against
+the system library. On Ubuntu those packages are `libvirt-dev`, `pkg-config`,
+and `build-essential`. Then, if Conda is installed:
 
 ```bash
-python containment/host/vm.py start
+conda env create -f environment.yml
+conda activate networking-worm
 ```
 
-### Confirm it is running
-There are a variety of commands to use to check if it is running or not running
-```bash
-virsh list
-virsh list --all 
-virsh -c qemu:///system list --all
-```
+Conda does not install/configure the system libvirt daemon, KVM devices, or
+host permissions. Alternatively use system Python with `python3-libvirt`.
+The Conda environment has not been solved or installed during this refactor.
 
-### Stop the VM
-```bash
-python containment/host/vm.py stop
-```
+## Provision a verified Fedora base image
 
-## Helpful Commands
+This is an explicit operator action on an authorized Ubuntu host. The script
+installs packages, changes group/storage permissions, and enables libvirt;
+unit tests replace these operations with inert command doubles. It requires
+Bash, Python 3.11+, `curl`, and working `sudo` before execution.
 
-```bash
-# Recommended: Set default URI so you don't need -c qemu:///system every time
-export LIBVIRT_DEFAULT_URI="qemu:///system"
-```
-
-
-### Clean your VM
-You might need this if you do something bad.
-```bash
-virsh -c qemu:///system destroy fedora-server
-virsh -c qemu:///system undefine fedora-server
-rm -f /var/lib/libvirt/images/project_vms/fedora-server.qcow2
-```
-
-### Acess the console
-```bash
-virsh -c qemu:///system console fedora-server
-# Default login: root / Password: fedora
-# Press Ctrl + ] to exit console
-```
-
-
+1. Obtain the intended Fedora Server QCOW2 image URL and its signed checksum
+   from Fedora. Authenticate the checksum using Fedora's published signing
+   keys and [official verification procedure](https://fedoraproject.org/security/).
+2. Supply the verified SHA256 for that exact image. If the signed manifest uses
+   another hash algorithm, first verify the local download against that signed
+   manifest, then compute its SHA256 for this script. A digest calculated from
+   an unauthenticated download is not proof of its origin.
+3. Set `vm.base_image_path` and `vm.storage_dir` in the shared configuration.
+   Use storage managed by the host administrator and accessible to libvirt's
+   QEMU process; path traversal and security-label permissions still need
+   host-specific verification.
+4. Run the script from the repository root, substituting the verified values:
 
 ```bash
-# 1. Install required system dependencies
-sudo apt update
-sudo apt install -y libvirt-daemon-system libvirt-clients qemu-system-x86 python3-libvirt pkg-config build-essential
-pip install libvirt-python
-
-# 2. Enable and start the libvirt service
-sudo systemctl enable --now libvirtd
-
-# 3. Grant your user permission to manage VMs without sudo
-sudo usermod -aG libvirt,kvm $USER
-
-# 4. Apply group changes to your current shell session (or log out and log back in)
-newgrp libvirt
+bash containment/host/setup_host.sh \
+  --image-url 'https://YOUR-VERIFIED-FEDORA-MIRROR/IMAGE.qcow2' \
+  --sha256 'YOUR_VERIFIED_64_HEX_DIGIT_SHA256'
 ```
+
+The script downloads into a private temporary directory and checks the hash
+before customization. It prompts for a serial-console root password and passes
+it to `virt-customize` through a mode-0600 file, with shell tracing disabled.
+The password is not placed in process arguments or environment variables.
+Temporary files are removed on normal failure or exit; an uncatchable SIGKILL
+or power loss still requires inspecting abandoned temporary files.
+Customization uses `--no-network`; this controls the customization appliance,
+not the future guest's networking. See [virt-customize documentation](https://libguestfs.org/virt-customize.1.html).
+
+Publication never replaces an existing image. The script writes
+`BASE_IMAGE_PATH.sha256` containing the **post-customization** digest, which the
+VM manager checks before offline image use. The image and receipt must remain
+under trusted administrator control: a local receipt detects changes but is
+not itself a signed provenance record. Keep the authenticated Fedora checksum
+with your provisioning records. Existing images without a matching receipt
+are refused; do not bless an unknown image by simply hashing it. Provision a
+new verified base at a new configured path instead. An interrupted publication
+may leave an image without a receipt; inspect it before recovery.
+
+An existing image with a valid receipt is reused without re-running host setup
+or customization. Refresh group membership after the initial setup by logging
+out and back in. No fixed/default guest password is supplied.
+
+## Manage the VM
+
+Run from the repository root (direct script execution is also supported):
+
+```bash
+python3 -m containment.host.vm create
+python3 -m containment.host.vm start
+python3 -m containment.host.vm stop
+python3 -m containment.host.vm force-stop
+```
+
+Omitting the action means `create`. Use `--config /path/to/vm.toml` to select
+another configuration. Invalid commands fail before a manager is constructed.
+`force-stop` destroys the running VM process and can lose unflushed guest data;
+it does not delete the domain or its disk.
+
+Creation and startup call shared preflight with the full configuration,
+including its thin-disk threshold. They never fall back to software emulation.
+Stop commands only look up and stop an existing matching domain: they do not
+run resource preflight, create directories/disks, or define missing domains.
+Only libvirt's `VIR_ERR_NO_DOMAIN` means “absent”; other lookup failures abort.
+
+Existing domains must match the configured KVM identity, memory, vCPUs,
+emulator, and disk. Both live and persistent XML are inspected. Unknown device
+channels, external interfaces, QEMU XML extensions, and non-PTY consoles are
+rejected. Mismatched domains are never silently redefined. Stop also refuses a
+mismatched domain; an administrator must inspect and manage that domain
+explicitly, rather than relying on its matching name.
+
+Offline base and overlay checks require QCOW2, the configured virtual capacity
+(overlay exactly matches; base may be smaller), the expected backing file, and
+no external data files, encryption, or snapshots. `qemu-img check` runs without
+repair or force-share options. A validated new disk is published without
+replacing an existing target; a definition failure retains it for inspection
+and retry. Existing disks are never automatically repaired, resized, or deleted.
+[QEMU cautions against inspecting images being changed by another process](https://www.qemu.org/docs/master/tools/qemu-img.html).
+For an already running matching domain, create/start is a no-op after XML
+validation; it makes no claim about current disk integrity and does not perform
+offline checks on the running image.
+
+Python callers should use the connection-owning context manager:
+
+```python
+from containment.host.vm import ProjectVMManager
+
+with ProjectVMManager() as manager:
+    manager.create_and_define_vm()
+```
+
+`start_vm()` alone requires an existing domain. The CLI `start` action creates
+one if absent, then performs startup validation. No manager method changes
+host networking. Use `virsh -c qemu:///system console fedora-server` for the
+serial console and the password chosen during provisioning; Ctrl+] exits it.
+
+## Integration boundaries
+
+The strict XML policy may require a reviewed update for additional libvirt
+normalization or intentional devices. Real QEMU/libvirt validation, Fedora
+customization, security labels, and QEMU-user storage access remain integration
+checks on an authorized host. Operations assume trusted host administrators and
+no concurrent out-of-band XML/image changes; checks are not a transaction with
+libvirt and do not reserve host resources. Full network isolation verification
+and experiment startup gating remain issues #10 and #14.
 
 ## Host preflight (issue #7)
 

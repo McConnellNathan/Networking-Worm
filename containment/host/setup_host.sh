@@ -1,57 +1,147 @@
 #!/usr/bin/env bash
+# Explicit host provisioning only; unit tests replace all privileged commands.
+# Disable tracing before any password is read, even when invoked with bash -x.
+set +x
 set -euo pipefail
+umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_PATH="${SCRIPT_DIR}/../config/vm.toml"
+IMAGE_URL=""
+IMAGE_SHA256=""
 
-echo "Installing host system dependencies..."
-sudo apt update
-sudo apt install -y qemu-kvm libvirt-daemon-system libvirt-clients wget guestfs-tools
+usage() {
+    echo "Usage: $0 --image-url HTTPS_URL --sha256 VERIFIED_SHA256 [--config PATH]"
+    echo "Verify Fedora's signed CHECKSUM first; see containment/host/README.md."
+}
+while (($#)); do
+    case "$1" in
+        --image-url|--sha256|--config)
+            if (($# < 2)); then usage >&2; exit 2; fi
+            case "$1" in
+                --image-url) IMAGE_URL="$2" ;;
+                --sha256) IMAGE_SHA256="$2" ;;
+                --config) CONFIG_PATH="$2" ;;
+            esac
+            shift 2 ;;
+        --help|-h) usage; exit 0 ;;
+        *) usage >&2; exit 2 ;;
+    esac
+done
+if [[ "$IMAGE_URL" != https://* || ! "$IMAGE_SHA256" =~ ^[[:xdigit:]]{64}$ ]]; then
+    echo "An HTTPS image URL and a verified 64-digit SHA256 are required." >&2
+    exit 2
+fi
 
-echo "Adding current user to libvirt and kvm groups..."
-sudo usermod -aG libvirt,kvm "$USER"
+# Reuse shared TOML validation; pass paths as argv, never interpolate Python code.
+CONFIG_VALUES=$(python3 - "$SCRIPT_DIR" "$CONFIG_PATH" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from preflight import load_vm_config
+config = load_vm_config(sys.argv[2])["vm"]
+for key in ("base_image_path", "storage_dir"):
+    value = config.get(key)
+    if not isinstance(value, str) or not Path(value).is_absolute() or any(c in value for c in "\n\r\x00"):
+        raise SystemExit(f"Invalid absolute path: vm.{key}")
+    if Path(value) == Path("/"):
+        raise SystemExit(f"Refusing filesystem root for vm.{key}")
+    print(value)
+PY
+)
+mapfile -t CONFIG_FIELDS <<< "$CONFIG_VALUES"
+BASE_IMAGE_PATH="${CONFIG_FIELDS[0]}"
+STORAGE_DIR="${CONFIG_FIELDS[1]}"
+RECEIPT_PATH="${BASE_IMAGE_PATH}.sha256"
 
-echo "Ensuring libvirt service is active..."
-sudo systemctl enable --now libvirtd
-
-if [ ! -f "$CONFIG_PATH" ]; then
-    echo "Error: Configuration file not found at $CONFIG_PATH" >&2
+# An old/partial installation is never silently accepted or overwritten.
+if [[ -e "$BASE_IMAGE_PATH" || -L "$BASE_IMAGE_PATH" ]]; then
+    python3 - "$BASE_IMAGE_PATH" "$RECEIPT_PATH" <<'PY'
+import hashlib, re, sys
+from pathlib import Path
+image, receipt = map(Path, sys.argv[1:])
+if any(p.is_symlink() or not p.is_file() for p in (image, receipt)):
+    raise SystemExit("Existing image needs a regular image and verified checksum receipt; refusing reuse.")
+expected = receipt.read_text(encoding="ascii").strip()
+with image.open("rb") as stream:
+    actual = hashlib.file_digest(stream, "sha256").hexdigest()
+if not re.fullmatch(r"[0-9a-fA-F]{64}", expected) or actual != expected.lower():
+    raise SystemExit("Existing base-image checksum mismatch; refusing reuse.")
+PY
+    echo "Verified existing base image; no image changes made."
+    exit 0
+fi
+if [[ -e "$RECEIPT_PATH" || -L "$RECEIPT_PATH" ]]; then
+    echo "A receipt exists without its image; inspect the incomplete installation." >&2
     exit 1
 fi
 
-BASE_IMAGE_PATH=$(python3 -c "import tomllib; print(tomllib.load(open('$CONFIG_PATH', 'rb'))['vm']['base_image_path'])")
-STORAGE_DIR=$(python3 -c "import tomllib; print(tomllib.load(open('$CONFIG_PATH', 'rb'))['vm']['storage_dir'])")
+WORK_DIR=$(mktemp -d)
+PUBLISH_TEMP=""
+cleanup() {
+    if [[ -n "$PUBLISH_TEMP" ]]; then sudo rm -f -- "$PUBLISH_TEMP"; fi
+    rm -rf -- "$WORK_DIR"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-echo "Ensuring project storage directory exists with correct permissions..."
-sudo mkdir -p "$STORAGE_DIR"
-sudo chown -R "$USER:libvirt" "$STORAGE_DIR"
-sudo chmod 775 "$STORAGE_DIR"
+# Download as the invoking user and validate before running an image customizer.
+echo "Downloading and verifying the Fedora base image..."
+curl --fail --location --proto '=https' --proto-redir '=https' \
+    --output "$WORK_DIR/base.qcow2" "$IMAGE_URL"
+python3 - "$WORK_DIR/base.qcow2" "$IMAGE_SHA256" <<'PY'
+import hashlib, sys
+with open(sys.argv[1], "rb") as stream:
+    actual = hashlib.file_digest(stream, "sha256").hexdigest()
+if actual != sys.argv[2].lower():
+    raise SystemExit("Downloaded image SHA256 mismatch; no image will be installed.")
+PY
 
-echo "Using base image path from TOML: $BASE_IMAGE_PATH"
+# The script must be explicitly run by the operator; tests use inert doubles.
+echo "Installing host dependencies and configuring libvirt..."
+sudo apt update
+sudo apt install -y qemu-kvm qemu-utils libvirt-daemon-system libvirt-clients \
+    python3-libvirt guestfs-tools
+sudo usermod -aG libvirt,kvm "$USER"
+sudo systemctl enable --now libvirtd
+sudo mkdir -p -- "$STORAGE_DIR" "$(dirname "$BASE_IMAGE_PATH")"
+# Do not recursively change ownership of existing VM disks.
+sudo chown "$USER:libvirt" "$STORAGE_DIR"
+sudo chmod 2770 "$STORAGE_DIR"
 
+PASSWORD_FILE="$WORK_DIR/password"
+read -r -s -p "Enter root password for the Fedora serial console: " ROOT_PASS
+printf '\n'
+if [[ -z "$ROOT_PASS" ]]; then echo "An empty password is not permitted." >&2; exit 1; fi
+printf '%s\n' "$ROOT_PASS" > "$PASSWORD_FILE"
+unset ROOT_PASS
+# umask 077 and the private work directory keep the password file mode at 0600.
+sudo virt-customize --no-network -a "$WORK_DIR/base.qcow2" \
+    --root-password "file:$PASSWORD_FILE" \
+    --run-command 'echo "LANG=en_US.UTF-8" > /etc/locale.conf' \
+    --run-command 'touch /etc/sysconfig/firstboot' \
+    --run-command 'systemctl disable initial-setup.service initial-setup-text.service 2>/dev/null || true' \
+    --uninstall cloud-init
+rm -f -- "$PASSWORD_FILE"
+python3 - "$WORK_DIR/base.qcow2" "$WORK_DIR/base.sha256" <<'PY'
+import hashlib, sys
+with open(sys.argv[1], "rb") as stream:
+    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+with open(sys.argv[2], "w", encoding="ascii") as receipt:
+    receipt.write(digest + "\n")
+PY
 
-if [ ! -f "$BASE_IMAGE_PATH" ]; then
-    
-    sudo mkdir -p "$(dirname "$BASE_IMAGE_PATH")"
-
-    echo "[+] Downloading Fedora Server 44 QCOW2 Base Image..."
-    sudo wget https://download.fedoraproject.org/pub/fedora/linux/releases/44/Server/x86_64/images/Fedora-Server-Guest-Generic-44-1.7.x86_64.qcow2 \
-        -O "$BASE_IMAGE_PATH"
-
-    read -sp "Enter root password for Fedora base image: " ROOT_PASS
-    echo
-
-    echo "Configuring base image credentials and disabling first-boot setup..."
-    sudo virt-customize -a "$BASE_IMAGE_PATH" \
-        --root-password "password:$ROOT_PASS" \
-        --run-command 'echo "LANG=en_US.UTF-8" > /etc/locale.conf' \
-        --run-command 'touch /etc/sysconfig/firstboot' \
-        --run-command 'systemctl disable initial-setup.service initial-setup-text.service 2>/dev/null || true' \
-        --uninstall cloud-init
-
-    sudo chmod 644 "$BASE_IMAGE_PATH"
-else
-    echo "Fedora Server base image already exists at $BASE_IMAGE_PATH"
-fi
-
-echo "Host setup complete! Log out and back in (or run 'newgrp libvirt') to refresh group permissions."
+publish_file() {
+    # Stage on the destination filesystem, then link without replacing a target.
+    # An interruption between image and receipt publication leaves a refused,
+    # incomplete installation rather than an implicitly trusted base image.
+    PUBLISH_TEMP=$(sudo mktemp "$(dirname "$2")/.base.XXXXXX")
+    sudo install -m 0644 -- "$1" "$PUBLISH_TEMP"
+    sudo ln -- "$PUBLISH_TEMP" "$2"
+    sudo rm -f -- "$PUBLISH_TEMP"
+    PUBLISH_TEMP=""
+}
+publish_file "$WORK_DIR/base.qcow2" "$BASE_IMAGE_PATH"
+publish_file "$WORK_DIR/base.sha256" "$RECEIPT_PATH"
+echo "Host setup complete. Log out and back in to refresh group membership."

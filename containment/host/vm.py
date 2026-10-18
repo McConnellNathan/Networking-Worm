@@ -1,199 +1,393 @@
+"""Manage the configured headless KVM domain without running an experiment.
+
+Creation and startup require shared host preflight and offline image validation.
+Existing domains must match the configured resources and restricted device XML.
+These checks do not replace guest/container isolation verification (#10/#14).
+"""
+
+import argparse
+import hashlib
+import json
 import os
+from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
-import tomllib
-from pathlib import Path
+import tempfile
+import xml.etree.ElementTree as ET
 
-import libvirt
+if __package__:
+    from . import preflight
+else:  # Preserve direct script execution as well as python -m containment.host.vm.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from containment.host import preflight
+
+
+class VMError(RuntimeError):
+    """A VM operation or inspection failed; the original cause is chained."""
+
+
+class ImageValidationError(VMError):
+    """An image is unverified, inconsistent, or incompatible with configuration."""
+
+
+class UnsafeDomainError(VMError):
+    """An existing domain does not match the project's restricted definition."""
 
 
 class ProjectVMManager:
-    def __init__(self, config_path):
-        with open(config_path, "rb") as f:
-            self.config = tomllib.load(f)["vm"]
+    """Own a lazily opened libvirt connection for one configured VM.
 
+    Constructing the manager reads configuration only. Use it as a context
+    manager, or call close() when finished. No host checks are bypassed by
+    invoking create_disk_image(), create_and_define_vm(), or start_vm() directly.
+    """
+
+    def __init__(self, config_path=preflight.DEFAULT_CONFIG_PATH):
+        self.settings = preflight.load_vm_config(config_path)
+        self.config = self.settings["vm"]
         self.vm_name = self.config["name"]
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", self.vm_name):
+            raise preflight.ConfigurationError("VM name must be a simple filename-safe identifier.")
+        for key in ("vcpus", "base_image_path"):
+            if key not in self.config:
+                raise preflight.ConfigurationError(f"VM management requires 'vm.{key}'.")
         self.memory_kb = self.config["memory_mb"] * 1024
         self.vcpus = self.config["vcpus"]
         self.disk_size_gb = self.config["disk_size_gb"]
         self.base_image = self.config["base_image_path"]
         self.storage_dir = self.config["storage_dir"]
+        if not Path(self.base_image).is_absolute():
+            raise preflight.ConfigurationError("'vm.base_image_path' must be absolute.")
+        if Path(self.base_image) == Path(self._get_target_disk_path()):
+            raise preflight.ConfigurationError("Base image and overlay must be different files.")
+        self.uri = "qemu:///system"
+        self.conn = None
 
-        # Will run this here later
-        """
-        run_preflight(
-            domain_name=self.config["name"],
-            storage_path=self.config["storage_dir"],
-            uri="qemu:///system",
-            min_ram_mb=self.config["memory_mb"],
-            min_disk_gb=self.config["disk_size_gb"],
-        )
-        """
+    def _connection(self):
+        if self.conn is None:
+            self.conn = preflight.check_libvirt_connection(uri=self.uri)
+        return self.conn
 
-        # will use check_libvirt_connection from preflight when added
-        # self.conn = check_libvirt_connection("qemu:///system")
-        self.conn = libvirt.open("qemu:///system")
-        if not self.conn:
-            raise RuntimeError("Failed to open connection to qemu:///system")
+    def _preflight(self):
+        preflight.run_preflight(config=self.settings, uri=self.uri)
 
     def _get_target_disk_path(self):
-        return os.path.join(self.storage_dir, f"{self.vm_name}.qcow2")
+        return str(Path(self.storage_dir) / f"{self.vm_name}.qcow2")
+
+    def _qemu_img(self, *arguments):
+        executable = shutil.which("qemu-img")
+        if executable is None:
+            raise preflight.DependencyError("Required executable 'qemu-img' is not on PATH.")
+        try:
+            return subprocess.run(
+                [executable, *arguments], check=True, capture_output=True,
+                text=True, timeout=120,
+            ).stdout
+        except (OSError, subprocess.SubprocessError) as e:
+            raise ImageValidationError(f"qemu-img {arguments[0]} failed: {e}") from e
+
+    @staticmethod
+    def _regular_file(path):
+        if path.is_symlink() or not path.is_file():
+            raise ImageValidationError(f"Expected a regular, nonsymlink image file: {path}")
+
+    def _validate_image(self, path, *, overlay):
+        """Inspect one QCOW2 header before checking its structure, without repairs.
+
+        Do not enumerate an untrusted backing chain or use force-share. Verify
+        the expected backing path before allowing qemu-img check to inspect it.
+        Images in use may fail locking; callers must validate them offline.
+        """
+        self._regular_file(path)
+        try:
+            info = json.loads(self._qemu_img("info", "--output=json", "-f", "qcow2", str(path)))
+        except (ValueError, TypeError) as e:
+            raise ImageValidationError(f"Invalid qemu-img information for '{path}'.") from e
+        if not isinstance(info, dict) or info.get("format") != "qcow2":
+            raise ImageValidationError(f"Image is not QCOW2: {path}")
+        size = info.get("virtual-size")
+        required = self.disk_size_gb * 1024**3
+        if type(size) is not int or size <= 0 or (size != required if overlay else size > required):
+            raise ImageValidationError(f"Unexpected virtual capacity for '{path}': {size}; guest requires {required} bytes.")
+        if info.get("encrypted") or info.get("snapshots"):
+            raise ImageValidationError(f"Encrypted/snapshot images are not supported: {path}")
+        # External data files can hide another host path even with a valid backing file.
+        def has_external_data(value):
+            if isinstance(value, dict):
+                return any(key in ("data-file", "data-file-raw") and bool(item)
+                           or has_external_data(item) for key, item in value.items())
+            if isinstance(value, list):
+                return any(has_external_data(item) for item in value)
+            return False
+        if has_external_data(info):
+            raise ImageValidationError(f"External data files are not allowed: {path}")
+        backing = info.get("backing-filename")
+        full_backing = info.get("full-backing-filename")
+        if overlay:
+            if not isinstance(backing, str) or not backing:
+                raise ImageValidationError(f"Overlay has no backing image: {path}")
+            actual = Path(backing)
+            if not actual.is_absolute():
+                actual = path.parent / actual
+            if (actual.resolve() != Path(self.base_image).resolve()
+                    or (full_backing is not None and full_backing != str(Path(self.base_image).resolve()))
+                    or info.get("backing-filename-format") != "qcow2"):
+                raise ImageValidationError(f"Overlay does not use the configured QCOW2 base: {path}")
+        elif backing or full_backing:
+            raise ImageValidationError(f"Base image must not have a backing chain: {path}")
+        self._qemu_img("check", "--output=json", "-f", "qcow2", str(path))
+
+    def _validate_base_image(self):
+        """Require the post-customization SHA256 receipt written by setup_host.sh."""
+        base = Path(self.base_image)
+        receipt = Path(self.base_image + ".sha256")
+        self._regular_file(base)
+        self._regular_file(receipt)
+        try:
+            expected = receipt.read_text(encoding="ascii").strip()
+            with base.open("rb") as stream:
+                actual = hashlib.file_digest(stream, "sha256").hexdigest()
+        except (OSError, UnicodeError) as e:
+            raise ImageValidationError(f"Cannot verify base image '{base}': {e}") from e
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", expected) or actual != expected.lower():
+            raise ImageValidationError(f"Base image checksum mismatch: {base}")
+        self._validate_image(base, overlay=False)
 
     def create_disk_image(self):
-        """Ensures storage directory exists and creates the COW qcow2 overlay disk."""
-        overlay_path = Path(self._get_target_disk_path())
+        """Preflight, validate the base, and reuse or atomically publish an overlay."""
+        self._preflight()
+        return self._create_disk_image()
 
-        overlay_path.parent.mkdir(parents=True, exist_ok=True)
-
-        if not overlay_path.exists():
-            print(f"Creating {self.disk_size_gb}GB disk image at {overlay_path}...")
-            cmd = [
-                "qemu-img",
-                "create",
-                "-f",
-                "qcow2",
-                "-F",
-                "qcow2",
-                "-b",
-                self.base_image,
-                str(overlay_path),
-                f"{self.disk_size_gb}G",
-            ]
-            subprocess.run(cmd, check=True)
-        else:
-            print(f"Disk image already exists at {overlay_path}")
-
-        return str(overlay_path)
+    def _create_disk_image(self):
+        self._validate_base_image()
+        target = Path(self._get_target_disk_path())
+        if os.path.lexists(target):
+            self._validate_image(target, overlay=True)
+            return str(target)
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            # A hard-link publication fails if another process creates the target;
+            # qemu-img never receives the public filename for an overwrite.
+            with tempfile.TemporaryDirectory(prefix=".overlay-", dir=target.parent) as directory:
+                staging = Path(directory) / "disk.qcow2"
+                self._qemu_img("create", "-f", "qcow2", "-F", "qcow2", "-b",
+                               self.base_image, str(staging), f"{self.disk_size_gb}G")
+                self._validate_image(staging, overlay=True)
+                os.chmod(staging, 0o640)
+                os.link(staging, target)
+        except OSError as e:
+            raise ImageValidationError(f"Cannot publish overlay '{target}': {e}") from e
+        return str(target)
 
     def _generate_domain_xml(self, disk_path: str):
-        """
-        Generates minimal libvirt Domain XML.
-        Key highlights:
-        - Headless (Serial console only, graphics disabled)
-        - No default NAT network attached (isolated interface setup left for networking items)
-        """
-        xml = f"""
-        <domain type='kvm'>
-          <name>{self.vm_name}</name>
-          <memory unit='KiB'>{self.memory_kb}</memory>
-          <currentMemory unit='KiB'>{self.memory_kb}</currentMemory>
-          <vcpu placement='static'>{self.vcpus}</vcpu>
-          <os>
-            <type arch='x86_64' machine='q35'>hvm</type>
-            <boot dev='hd'/>
-          </os>
-          <features>
-            <acpi/>
-            <apic/>
-          </features>
-          <cpu mode='host-passthrough' check='none'/>
-          <clock offset='utc'/>
-          <on_poweroff>destroy</on_poweroff>
-          <on_reboot>restart</on_reboot>
-          <on_crash>destroy</on_crash>
-          <devices>
-            <emulator>/usr/bin/qemu-system-x86_64</emulator>
-            
-            <!-- Disk Device -->
-            <disk type='file' device='disk'>
-              <driver name='qemu' type='qcow2'/>
-              <source file='{disk_path}'/>
-              <target dev='vda' bus='virtio'/>
-            </disk>
+        """Generate escaped KVM XML with one disk, PTY console, and no NICs."""
+        emulator = shutil.which("qemu-system-x86_64")
+        if emulator is None:
+            raise preflight.DependencyError("Required executable 'qemu-system-x86_64' is not on PATH.")
+        root = ET.fromstring("""<domain type='kvm'>
+          <name/><memory unit='KiB'/><currentMemory unit='KiB'/>
+          <vcpu placement='static'/>
+          <os><type arch='x86_64' machine='q35'>hvm</type><boot dev='hd'/></os>
+          <features><acpi/><apic/></features>
+          <cpu mode='host-passthrough' check='none'/><clock offset='utc'/>
+          <on_poweroff>destroy</on_poweroff><on_reboot>restart</on_reboot>
+          <on_crash>destroy</on_crash><devices><emulator/>
+            <disk type='file' device='disk'><driver name='qemu' type='qcow2'/>
+              <source/><target dev='vda' bus='virtio'/></disk>
+            <serial type='pty'><target port='0'/></serial>
+            <console type='pty'><target type='serial' port='0'/></console>
+            <rng model='virtio'><backend model='random'>/dev/urandom</backend></rng>
+          </devices></domain>""")
+        for tag, value in (("name", self.vm_name), ("memory", self.memory_kb),
+                           ("currentMemory", self.memory_kb), ("vcpu", self.vcpus)):
+            root.find(tag).text = str(value)
+        root.find("devices/emulator").text = emulator
+        root.find("devices/disk/source").set("file", disk_path)
+        return ET.tostring(root, encoding="unicode")
 
-            <!-- Headless Serial Console Setup -->
-            <serial type='pty'>
-              <target port='0'/>
-            </serial>
-            <console type='pty'>
-              <target type='serial' port='0'/>
-            </console>
+    def _validate_domain_xml(self, xml):
+        """Reject unknown device channels and mismatched configured resources.
 
-            <rng model='virtio'>
-              <backend model='random'>/dev/urandom</backend>
-            </rng>
-          </devices>
-        </domain>
+        Libvirt may add UUIDs, addresses, controllers, labels, and a balloon.
+        This deliberately narrow policy rejects provisioning NICs and QEMU XML
+        extensions instead of attempting to prove arbitrary XML safe.
         """
-        return xml.strip()
+        try:
+            root = ET.fromstring(xml)
+        except (ET.ParseError, TypeError) as e:
+            raise UnsafeDomainError("Cannot parse existing domain XML.") from e
+        allowed = set("domain name uuid memory currentMemory vcpu os type boot features acpi apic cpu clock timer on_poweroff on_reboot on_crash devices emulator disk driver source target serial console rng backend controller model memballoon alias address resource partition seclabel label imagelabel baselabel backingStore format".split())
+        if any(node.tag not in allowed for node in root.iter()):
+            raise UnsafeDomainError("Domain contains an unexpected device, network interface, or XML extension.")
+        if root.tag != "domain" or root.get("type") != "kvm" or root.findtext("name") != self.vm_name:
+            raise UnsafeDomainError("Domain identity or virtualization type differs from configuration.")
+        for tag, required in (("memory", self.memory_kb), ("currentMemory", self.memory_kb), ("vcpu", self.vcpus)):
+            nodes = root.findall(tag)
+            if len(nodes) != 1 or nodes[0].text != str(required):
+                raise UnsafeDomainError(f"Domain {tag} differs from configuration.")
+            if tag != "vcpu" and nodes[0].get("unit", "KiB") not in ("KiB", "kib"):
+                raise UnsafeDomainError("Domain memory units must be KiB.")
+        ostype = root.find("os/type")
+        if ostype is None or ostype.text != "hvm" or ostype.get("arch") != "x86_64":
+            raise UnsafeDomainError("Domain architecture differs from configuration.")
+        devices = root.findall("devices")
+        if len(devices) != 1 or any(node.tag not in {"emulator", "disk", "serial", "console", "rng", "controller", "memballoon"} for node in devices[0]):
+            raise UnsafeDomainError("Domain contains unexpected devices.")
+        if root.findtext("devices/emulator") != shutil.which("qemu-system-x86_64"):
+            raise UnsafeDomainError("Domain emulator differs from the validated executable.")
+        disks = root.findall("devices/disk")
+        if len(disks) != 1:
+            raise UnsafeDomainError("Domain must have exactly one project disk.")
+        disk = disks[0]
+        source, driver, target = disk.find("source"), disk.find("driver"), disk.find("target")
+        if (disk.get("type") != "file" or disk.get("device") != "disk"
+                or source is None or source.get("file") != self._get_target_disk_path()
+                or set(source.attrib) - {"file", "index"}
+                or driver is None or driver.get("type") != "qcow2"
+                or target is None or target.get("dev") != "vda" or target.get("bus") != "virtio"):
+            raise UnsafeDomainError("Domain disk differs from the configured QCOW2 overlay.")
+        for backing in disk.findall("backingStore"):
+            if (not len(backing) or backing.get("type") != "file"
+                    or backing.find("source") is None
+                    or backing.find("source").get("file") != self.base_image
+                    or set(backing.find("source").attrib) - {"file", "index"}
+                    or backing.find("format") is None or backing.find("format").get("type") != "qcow2"
+                    or any(len(child) for child in backing.findall("backingStore"))):
+                raise UnsafeDomainError("Domain has an unexpected backing chain.")
+        for channel in root.findall("devices/serial") + root.findall("devices/console"):
+            if channel.get("type") != "pty":
+                raise UnsafeDomainError("Only local PTY consoles are permitted.")
+        for backend in root.findall("devices/rng/backend"):
+            if backend.get("model") != "random" or backend.text != "/dev/urandom":
+                raise UnsafeDomainError("Unexpected RNG backend.")
+
+    def _validate_domain(self, domain):
+        import libvirt
+        try:
+            # Validate both definitions: a safe live VM can have an unsafe next boot.
+            for flags in (0, libvirt.VIR_DOMAIN_XML_INACTIVE):
+                self._validate_domain_xml(domain.XMLDesc(flags))
+        except libvirt.libvirtError as e:
+            raise VMError(f"Cannot inspect domain '{self.vm_name}': {e}") from e
 
     def get_domain(self):
-        """Attempts to look up the existing VM domain."""
-        # will use check_existing_domain later
+        """Return the named domain, or None only for VIR_ERR_NO_DOMAIN."""
+        conn = self._connection()
+        import libvirt
         try:
-            return self.conn.lookupByName(self.vm_name)
-        except libvirt.libvirtError:
-            return None
+            return conn.lookupByName(self.vm_name)
+        except libvirt.libvirtError as e:
+            if e.get_error_code() == libvirt.VIR_ERR_NO_DOMAIN:
+                return None
+            raise VMError(f"Cannot look up domain '{self.vm_name}': {e}") from e
 
     def create_and_define_vm(self):
-        """Idempotent definition of the project VM."""
-        # This is handled in preflight already
+        """Preflight and validate before reusing a domain or defining a new one."""
+        self._preflight()
         domain = self.get_domain()
         if domain is not None:
-            print(
-                f"Domain '{self.vm_name}' already exists in libvirt. Skipping creation."
-            )
+            self._validate_domain(domain)
+            import libvirt
+            try:
+                active = domain.isActive()
+            except libvirt.libvirtError as e:
+                raise VMError(f"Cannot inspect domain state '{self.vm_name}': {e}") from e
+            if not active:
+                self._validate_base_image()
+                self._validate_image(Path(self._get_target_disk_path()), overlay=True)
             return domain
-
-        disk_path = self.create_disk_image()
-        xml_desc = self._generate_domain_xml(disk_path)
-
-        print(f"Defining VM '{self.vm_name}' with libvirt...")
-        domain = self.conn.defineXML(xml_desc)
-        if not domain:
-            raise RuntimeError("Failed to define libvirt domain from XML.")
-
-        print(f"Domain '{self.vm_name}' defined successfully.")
+        disk_path = self._create_disk_image()
+        xml = self._generate_domain_xml(disk_path)
+        self._validate_domain_xml(xml)
+        import libvirt
+        try:
+            domain = self.conn.defineXML(xml)
+        except libvirt.libvirtError as e:
+            raise VMError(f"Cannot define domain '{self.vm_name}': {e}") from e
+        if domain is None:
+            raise VMError("Libvirt returned no domain after definition.")
         return domain
 
     def start_vm(self):
+        """Validate the domain and offline disk before starting; never create it."""
+        self._preflight()
         domain = self.get_domain()
-        if not domain:
-            raise RuntimeError(
-                f"Cannot start VM: Domain '{self.vm_name}' does not exist."
-            )
-
-        if domain.isActive():
-            print(f"Domain '{self.vm_name}' is already running.")
-        else:
-            print(f"Starting domain '{self.vm_name}'...")
+        if domain is None:
+            raise VMError(f"Cannot start missing domain '{self.vm_name}'.")
+        self._validate_domain(domain)
+        import libvirt
+        try:
+            if domain.isActive():
+                print(f"Domain '{self.vm_name}' is already running; disk inspection requires it offline.")
+                return
+            self._validate_base_image()
+            self._validate_image(Path(self._get_target_disk_path()), overlay=True)
             domain.create()
+        except libvirt.libvirtError as e:
+            raise VMError(f"Cannot start domain '{self.vm_name}': {e}") from e
 
     def stop_vm(self, force: bool = False):
+        """Stop an existing matching domain without preflight or disk creation."""
         domain = self.get_domain()
-        if not domain or not domain.isActive():
-            print(f"Domain '{self.vm_name}' is not running.")
+        if domain is None:
+            print(f"Domain '{self.vm_name}' does not exist; nothing to stop.")
             return
-
-        if force:
-            print(f"Force stopping (destroying) domain '{self.vm_name}'...")
-            domain.destroy()
-        else:
-            print(f"Requesting graceful shutdown for domain '{self.vm_name}'...")
-            domain.shutdown()
+        self._validate_domain(domain)
+        import libvirt
+        try:
+            if domain.isActive():
+                if force:
+                    domain.destroy()
+                else:
+                    domain.shutdown()
+        except libvirt.libvirtError as e:
+            raise VMError(f"Cannot stop domain '{self.vm_name}': {e}") from e
 
     def close(self):
-        if self.conn:
-            self.conn.close()
+        """Release the owned connection once; repeated calls do nothing."""
+        conn, self.conn = self.conn, None
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception as e:
+                raise VMError(f"Cannot close libvirt connection: {e}") from e
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        try:
+            self.close()
+        except VMError as close_error:
+            if exc is None:
+                raise
+            exc.add_note(str(close_error))
+        return False
+
+
+def main(argv=None):
+    """Dispatch before mutation; stop commands never take the creation path."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", nargs="?", default="create", choices=("create", "start", "stop", "force-stop"))
+    parser.add_argument("--config", type=Path, default=preflight.DEFAULT_CONFIG_PATH)
+    args = parser.parse_args(argv)
+    try:
+        with ProjectVMManager(args.config) as manager:
+            if args.action in ("create", "start"):
+                manager.create_and_define_vm()
+                if args.action == "start":
+                    manager.start_vm()
+            else:
+                manager.stop_vm(force=args.action == "force-stop")
+    except (preflight.PreflightError, VMError) as e:
+        print(f"[VM FAIL] {e}", file=sys.stderr)
+        for note in getattr(e, "__notes__", ()):
+            print(note, file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    config_file = os.path.join(os.path.dirname(__file__), "..", "config", "vm.toml")
-
-    manager = ProjectVMManager(config_file)
-
-    try:
-        domain = manager.create_and_define_vm()
-
-        if len(sys.argv) > 1:
-            action = sys.argv[1].lower()
-            if action == "start":
-                manager.start_vm()
-            elif action == "stop":
-                manager.stop_vm(force=False)
-            elif action == "force-stop":
-                manager.stop_vm(force=True)
-            else:
-                print(f"Unknown command: {action}. Options: start, stop, force-stop")
-    finally:
-        manager.close()
+    sys.exit(main())
