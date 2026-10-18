@@ -1,10 +1,10 @@
 import os
+import subprocess
 import sys
 import tomllib
-import xml.etree.ElementTree as ET
-import libvirt
-import subprocess
 from pathlib import Path
+
+import libvirt
 
 
 class ProjectVMManager:
@@ -43,19 +43,21 @@ class ProjectVMManager:
         """Ensures storage directory exists and creates the COW qcow2 overlay disk."""
         overlay_path = Path(self._get_target_disk_path())
 
-        
         overlay_path.parent.mkdir(parents=True, exist_ok=True)
 
-        
         if not overlay_path.exists():
             print(f"Creating {self.disk_size_gb}GB disk image at {overlay_path}...")
             cmd = [
-                "qemu-img", "create",
-                "-f", "qcow2",
-                "-F", "qcow2",
-                "-b", self.base_image,
+                "qemu-img",
+                "create",
+                "-f",
+                "qcow2",
+                "-F",
+                "qcow2",
+                "-b",
+                self.base_image,
                 str(overlay_path),
-                f"{self.disk_size_gb}G"
+                f"{self.disk_size_gb}G",
             ]
             subprocess.run(cmd, check=True)
         else:
@@ -117,7 +119,7 @@ class ProjectVMManager:
 
     def get_domain(self):
         """Attempts to look up the existing VM domain."""
-        # will use check_existing_domain later 
+        # will use check_existing_domain later
         try:
             return self.conn.lookupByName(self.vm_name)
         except libvirt.libvirtError:
@@ -125,10 +127,12 @@ class ProjectVMManager:
 
     def create_and_define_vm(self):
         """Idempotent definition of the project VM."""
-        # This is handled in preflight already 
+        # This is handled in preflight already
         domain = self.get_domain()
         if domain is not None:
-            print(f"Domain '{self.vm_name}' already exists in libvirt. Skipping creation.")
+            print(
+                f"Domain '{self.vm_name}' already exists in libvirt. Skipping creation."
+            )
             return domain
 
         disk_path = self.create_disk_image()
@@ -145,7 +149,9 @@ class ProjectVMManager:
     def start_vm(self):
         domain = self.get_domain()
         if not domain:
-            raise RuntimeError(f"Cannot start VM: Domain '{self.vm_name}' does not exist.")
+            raise RuntimeError(
+                f"Cannot start VM: Domain '{self.vm_name}' does not exist."
+            )
 
         if domain.isActive():
             print(f"Domain '{self.vm_name}' is already running.")
@@ -172,9 +178,7 @@ class ProjectVMManager:
 
 
 if __name__ == "__main__":
-    config_file = os.path.join(
-        os.path.dirname(__file__), "..", "config", "vm.toml"
-    )
+    config_file = os.path.join(os.path.dirname(__file__), "..", "config", "vm.toml")
 
     manager = ProjectVMManager(config_file)
 
