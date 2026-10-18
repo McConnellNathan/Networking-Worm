@@ -4,39 +4,34 @@ import sys
 import unittest
 from unittest.mock import MagicMock, patch
 
+
 class PreflightError(Exception):
     """Base exception for host preflight validation failures."""
-    pass
 
 
 class DependencyError(PreflightError):
     """Raised when required host packages or libraries are missing."""
-    pass
 
 
 class PermissionError(PreflightError):
     """Raised when the current user lacks required host permissions."""
-    pass
 
 
 class HardwareVirtualizationError(PreflightError):
     """Raised when KVM/hardware acceleration is unavailable."""
-    pass
 
 
 class ResourceError(PreflightError):
     """Raised when available system RAM or disk space is insufficient."""
-    pass
 
 
 class DomainConflictError(PreflightError):
     """Raised when a libvirt domain with the project name already exists."""
-    pass
 
 
 def check_kvm_support(dev_path="/dev/kvm"):
     """Verifies that /dev/kvm exists and is accessible.
-    
+
     Does not allow silent fallback to QEMU software emulation.
     """
 
@@ -54,7 +49,7 @@ def check_kvm_support(dev_path="/dev/kvm"):
 
 def check_libvirt_connection(uri="qemu:///system"):
     """Validates libvirt Python package availability and host connection
-    
+
     Distinguishes missing python bindings from daemon connectivity issues
     """
     try:
@@ -71,33 +66,34 @@ def check_libvirt_connection(uri="qemu:///system"):
             raise PermissionError(f"Failed to open connection to libvirt URI '{uri}'.")
         return conn
     except libvirt.libvirtError as e:
-        raise PermissionError(
-            f"Unable to connect to libvirt at '{uri}': {e}"
-        ) from e
+        raise PermissionError(f"Unable to connect to libvirt at '{uri}': {e}") from e
 
 
-def check_system_resources(storage_path,min_ram_mb = 4096,min_disk_gb = 20):
+def check_system_resources(storage_path, min_ram_mb=4096, min_disk_gb=20):
     """Validates host free disk space and system memory"""
-    
+
     try:
         usage = shutil.disk_usage(storage_path)
-        free_gb = usage.free / (1024 ** 3)
+        free_gb = usage.free / (1024**3)
         if free_gb < min_disk_gb:
             raise ResourceError(
                 f"Insufficient disk space on '{storage_path}'. "
                 f"Required: {min_disk_gb} GB, Available: {free_gb:.2f} GB"
             )
     except FileNotFoundError as e:
-        raise ResourceError(f"Storage target directory does not exist: {storage_path}") from e
+        raise ResourceError(
+            f"Storage target directory does not exist: {storage_path}"
+        ) from e
 
     # System memory check
     try:
         import psutil
-        total_ram_mb = psutil.virtual_memory().total / (1024 ** 2)
+
+        total_ram_mb = psutil.virtual_memory().total / (1024**2)
     except ImportError:
         try:
             mem_bytes = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
-            total_ram_mb = mem_bytes / (1024 ** 2)
+            total_ram_mb = mem_bytes / (1024**2)
         except (ValueError, AttributeError) as e:
             raise ResourceError("Unable to determine physical host memory.") from e
 
@@ -110,7 +106,7 @@ def check_system_resources(storage_path,min_ram_mb = 4096,min_disk_gb = 20):
 
 def check_existing_domain(conn: object, domain_name: str) -> bool:
     """Checks whether a domain named for the project already exists in libvirt
-    
+
     Inspects both active and inactive domains without altering state
 
     Will return true or false based on if domain is present already
@@ -122,7 +118,14 @@ def check_existing_domain(conn: object, domain_name: str) -> bool:
     except Exception as e:
         raise PreflightError(f"Failed to query existing libvirt domains: {e}") from e
 
-def run_preflight(domain_name="fedora-server", storage_path="/var/tmp", uri="qemu:///system", min_ram_mb=4096, min_disk_gb=20):
+
+def run_preflight(
+    domain_name="fedora-server",
+    storage_path="/var/tmp",
+    uri="qemu:///system",
+    min_ram_mb=4096,
+    min_disk_gb=20,
+):
     """Run all preflight checks sequentially.
 
     Aborts immediately on any failure to ensure no VM operations start
@@ -148,8 +151,6 @@ def run_preflight(domain_name="fedora-server", storage_path="/var/tmp", uri="qem
 
 
 class TestPreflight(unittest.TestCase):
-
-    
     @patch("os.access", return_value=True)
     @patch("os.path.exists", return_value=True)
     def test_check_kvm_support_success(self, mock_exists, mock_access):
@@ -160,11 +161,11 @@ class TestPreflight(unittest.TestCase):
         with self.assertRaises(HardwareVirtualizationError):
             check_kvm_support("/dev/kvm")
 
-    
     def test_check_libvirt_connection_missing_package(self):
-        with patch.dict("sys.modules", {"libvirt": None}):
-            with self.assertRaises(DependencyError):
-                check_libvirt_connection()
+        with patch.dict("sys.modules", {"libvirt": None}), self.assertRaises(
+            DependencyError
+        ):
+            check_libvirt_connection()
 
     def test_check_libvirt_connection_success(self):
         mock_libvirt = MagicMock()
@@ -175,10 +176,9 @@ class TestPreflight(unittest.TestCase):
             conn = check_libvirt_connection("qemu:///system")
             self.assertEqual(conn, mock_conn)
 
-    
     @patch("shutil.disk_usage")
     def test_check_system_resources_insufficient_disk(self, mock_disk):
-        mock_disk.return_value = MagicMock(free=10 * (1024 ** 3))  # 10 GB
+        mock_disk.return_value = MagicMock(free=10 * (1024**3))  # 10 GB
         with self.assertRaises(ResourceError):
             check_system_resources("/var/tmp", min_ram_mb=4096, min_disk_gb=20)
 
