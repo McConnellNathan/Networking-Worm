@@ -11,6 +11,10 @@ The tests require Linux and Python 3.11 or newer. They use the standard-library
 `unittest` framework, so no additional test dependencies are needed. QEMU,
 KVM hardware, libvirt, psutil, and a local `vm.toml` are not required: host
 interfaces are mocked and configuration fixtures are supplied by the tests.
+Setup-script tests also require Bash. They run a copied script with inert
+privileged/network command doubles and refuse writes outside a temporary
+directory. They never execute real `sudo`, download an image, or customize a VM.
+The optional root `environment.yml` is not required to run this suite.
 
 ## Run a smaller selection
 
@@ -18,6 +22,13 @@ Run only the preflight test file:
 
 ```bash
 python3 -m unittest discover -s tests -p 'test_preflight.py' -v
+```
+
+Select the VM manager or provisioning script in the same way:
+
+```bash
+python3 -m unittest discover -s tests -p 'test_vm.py' -v
+python3 -m unittest discover -s tests -p 'test_setup_host.py' -v
 ```
 
 Run one test by matching its name with `-k`:
@@ -53,7 +64,37 @@ available RAM and storage checks, existing-domain lookup, early failure,
 resource cleanup, and CLI behavior. Temporary directories exercise filesystem
 handling, and strict libvirt doubles reject unexpected VM lifecycle calls.
 
+VM manager tests exercise preflight gating, existing-domain XML policy,
+lookup error classification, offline QCOW2 validation, checksum receipts,
+publication races, lifecycle dispatch, and cleanup. Setup-script tests verify
+download integrity, private password-file handling, atomic publication, and
+refusal to trust legacy images. Their fake VM operations only record calls.
+
 The tests do not create or start VMs. Passing them does not prove that a real
 host supports KVM or that an experiment is network-isolated. See the
 [host preflight documentation](../containment/host/README.md) for manual host
 validation and the distinction from isolation verification.
+
+## Coverage without additional packages
+
+Use Python's standard-library tracer from the repository root:
+
+```bash
+python3 -m trace --count --summary --missing \
+  --coverdir /tmp/networking-worm-coverage --ignore-dir /usr \
+  --module unittest discover -s tests -q
+```
+
+This measures Python executable-line coverage, not branch coverage. The Bash
+script and its subprocess doubles are not included in the Python percentage;
+their behavior is checked by `test_setup_host.py`. Reports are written under
+the supplied temporary directory. If using the optional environment's
+`coverage` package, an alternative with branch measurement is:
+
+```bash
+python3 -m coverage run --branch --source=containment.host -m unittest discover -s tests
+python3 -m coverage report -m
+```
+
+See [PR #19 validation record](PR19-validation.md) for the original failing test
+results, final coverage, and outstanding real-host integration requirements.

@@ -193,6 +193,7 @@ venv.bak/
 .agents/*
 Agents.md
 skills-lock.json
+.devcontainer/*
 
 # mypy
 .mypy_cache/
