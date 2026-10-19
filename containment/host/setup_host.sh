@@ -166,7 +166,7 @@ if [[ -z "$ROOT_PASS" ]]; then echo "An empty password is not permitted." >&2; e
 printf '%s\n' "$ROOT_PASS" > "$PASSWORD_FILE"
 unset ROOT_PASS
 # umask 077 and the private work directory keep the password file mode at 0600.
-sudo virt-customize --no-network -a "$WORK_DIR/base.qcow2" \
+virt-customize --no-network -a "$WORK_DIR/base.qcow2" \
     --root-password "file:$PASSWORD_FILE" \
     --run-command 'echo "LANG=en_US.UTF-8" > /etc/locale.conf' \
     --run-command 'touch /etc/sysconfig/firstboot' \

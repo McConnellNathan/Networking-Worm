@@ -21,10 +21,11 @@ root = pathlib.Path(os.environ["FIXTURE_ROOT"])
 log = pathlib.Path(os.environ["COMMAND_LOG"])
 args = sys.argv[1:]
 name = pathlib.Path(sys.argv[0]).name
+via_sudo = name == "sudo"
 if name == "sudo":
     name, args = args[0], args[1:]
 with log.open("a") as stream:
-    stream.write(json.dumps({"command": name, "args": args}) + "\n")
+    stream.write(json.dumps({"command": name, "args": args, "via_sudo": via_sudo}) + "\n")
 def safe(value):
     path = pathlib.Path(value)
     if not path.is_absolute():
@@ -171,10 +172,11 @@ class SetupHostTests(unittest.TestCase):
         result = self.run_setup()
         self.assertEqual(result.returncode, 0, result.stderr)
         events = self.events()
-        self.assertIn({"command": "apt", "args": ["update"]}, events)
+        self.assertIn({"command": "apt", "args": ["update"], "via_sudo": True}, events)
         self.assertIn(
             {
                 "command": "apt",
+                "via_sudo": True,
                 "args": [
                     "install",
                     "-y",
@@ -189,7 +191,7 @@ class SetupHostTests(unittest.TestCase):
             events,
         )
         self.assertIn(
-            {"command": "systemctl", "args": ["enable", "--now", "libvirtd"]}, events
+            {"command": "systemctl", "args": ["enable", "--now", "libvirtd"], "via_sudo": True}, events
         )
         self.assertFalse(any(e.get("command") == "dnf" for e in events))
 
@@ -201,6 +203,7 @@ class SetupHostTests(unittest.TestCase):
         self.assertIn(
             {
                 "command": "dnf",
+                "via_sudo": True,
                 "args": [
                     "install",
                     "-y",
@@ -217,6 +220,7 @@ class SetupHostTests(unittest.TestCase):
         self.assertIn(
             {
                 "command": "systemctl",
+                "via_sudo": True,
                 "args": [
                     "enable",
                     "--now",
@@ -234,7 +238,14 @@ class SetupHostTests(unittest.TestCase):
         self.os_release.write_text('ID=derivative\nID_LIKE="debian"\n')
         result = self.run_setup()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn({"command": "apt", "args": ["update"]}, self.events())
+        self.assertIn({"command": "apt", "args": ["update"], "via_sudo": True}, self.events())
+
+    def test_fedora_customization_runs_as_invoking_user(self):
+        self.os_release.write_text("ID=fedora\n")
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        customize = next(e for e in self.events() if e.get("command") == "virt-customize")
+        self.assertFalse(customize["via_sudo"])
 
     def test_missing_package_manager_fails_before_download(self):
         self.os_release.write_text("ID=fedora\n")
