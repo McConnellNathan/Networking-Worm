@@ -20,20 +20,7 @@ need to match the Fedora Server guest.
 > authorizing a propagation experiment. Do not run the benign propagation
 > workload until the later isolation checks from issues #10 and #14 pass.
 
-### 1. Clone the repository and enter it
-
-```bash
-git clone <REPOSITORY-URL>
-cd Networking-Worm
-```
-
-For development on this feature branch:
-
-```bash
-git switch feature/8-create-fedora-server-vm
-```
-
-### 2. Run the unit tests
+### 1. Run the unit tests
 
 The unit tests mock privileged host operations, libvirt, and QEMU where
 appropriate, so they can be run before provisioning the real VM:
@@ -46,7 +33,7 @@ bash -n containment/host/setup_host.sh
 Do not treat unit-test success as proof that the host can actually launch the
 VM. A real `qemu:///system` start test is still required on each host class.
 
-### 3. Check the VM configuration
+### 2. Check the VM configuration
 
 The VM is configured in:
 
@@ -71,7 +58,7 @@ Review the configuration before provisioning a new lab machine:
 cat containment/config/vm.toml
 ```
 
-### 4. Obtain and verify the Fedora Server image
+### 3. Obtain and verify the Fedora Server image
 
 Use the official Fedora Server x86_64 QCOW2 image and independently verify its
 published checksum/signature before giving the digest to the setup script.
@@ -94,7 +81,7 @@ Before using that example on a new machine, confirm that the intended Fedora
 image and checksum are still the ones the project wants to use. Do not trust a
 digest copied from an unauthenticated download.
 
-### 5. What the host setup script does
+### 4. What the host setup script does
 
 `containment/host/setup_host.sh` performs the host-side provisioning needed by
 the VM manager.
@@ -130,19 +117,113 @@ Verified existing base image; no image changes made.
 After the first setup on a new host, log out and back in if needed so new
 `libvirt`/`kvm` group membership takes effect.
 
-### 6. Verify host preflight
+### 5. Run the host preflight
 
-Run:
+The preflight is the first real host validation step. Run it after
+`setup_host.sh` and before creating or starting the VM:
 
 ```bash
 python3 containment/host/preflight.py
 ```
 
-A successful preflight should confirm that the host has usable KVM/libvirt
-support and enough configured resources. The preflight is inspection-only; it
-does not define or start the VM.
+It is inspection-only: preflight does **not** create disks, define a domain,
+start a VM, modify networking, or change host configuration.
 
-Useful manual checks are:
+By default it reads:
+
+```text
+containment/config/vm.toml
+```
+
+You can use another configuration file when needed:
+
+```bash
+python3 containment/host/preflight.py --config /path/to/vm.toml
+```
+
+You can also override the minimum free-space requirement:
+
+```bash
+python3 containment/host/preflight.py --min-disk-gb 5
+```
+
+#### What preflight checks
+
+Preflight fails at the first failed requirement and returns a nonzero exit
+status. It checks:
+
+1. **Configuration**
+   - the VM name is present and valid;
+   - memory and disk sizes are positive;
+   - `storage_dir` is an absolute path;
+   - optional values such as vCPUs and the base-image path are valid when
+     present.
+
+2. **QEMU availability**
+   - `qemu-system-x86_64` exists on `PATH`;
+   - the VM will use hardware-assisted KVM rather than silently falling back to
+     software emulation.
+
+3. **KVM access**
+   - `/dev/kvm` exists;
+   - the invoking user can open it for read/write access;
+   - the KVM API responds successfully.
+
+4. **Libvirt access**
+   - a local libvirt connection can be opened;
+   - the default connection is `qemu:///system`;
+   - libvirt reports x86_64 KVM support for the QEMU executable being used.
+
+5. **Available memory**
+   - the host has at least the configured amount of currently available RAM;
+   - the check uses available memory rather than total installed memory.
+
+6. **Available disk space**
+   - the configured storage filesystem has enough free space for the project's
+     thin-provisioned QCOW2 policy;
+   - by default the threshold is 10% of `disk_size_gb`, so the current 30 GiB
+     configuration requires at least 3 GiB free;
+   - `--min-disk-gb` or `[preflight].min_disk_gb` can raise this threshold.
+
+7. **Storage path sanity**
+   - the configured storage path is suitable for the local host check;
+   - if the final directory does not yet exist, preflight checks the nearest
+     existing parent;
+   - conflicting files or dangling symlinks in the storage path are rejected.
+
+8. **Existing domain status**
+   - preflight checks whether the configured VM name already exists in libvirt;
+   - an existing domain is reported as `domain_exists: true`, not treated as
+     an error.
+
+9. **Nested virtualization indicator**
+   - when the CPU exposes the `hypervisor` flag, preflight reports
+     `nested_host: detected`;
+   - otherwise it reports `unknown`;
+   - this is informational and does not replace the actual KVM checks above.
+
+A successful run prints a result similar to:
+
+```text
+status: success
+uri: qemu:///system
+domain_name: fedora-server
+domain_exists: false
+kvm_available: true
+nested_host: unknown
+storage_path: /var/lib/libvirt/images/project_vms
+memory_mb: 4096
+disk_size_gb: 30
+min_disk_gb: 3.0
+```
+
+The exact `domain_exists` and `nested_host` values may differ by machine.
+
+If preflight fails, fix that host requirement before proceeding to
+`vm create` or `vm start`. Do not bypass a KVM, libvirt, memory, or storage
+failure just to get the VM running.
+
+Useful manual checks after preflight are:
 
 ```bash
 virsh -c qemu:///system list --all
@@ -165,7 +246,7 @@ ls -lZ /var/lib/libvirt/images/project_vms/
 The project storage and VM images should use the normal libvirt image context,
 typically `virt_image_t` on Fedora.
 
-### 7. Create the Fedora Server VM
+### 6. Create the Fedora Server VM
 
 Create or reuse the configured VM:
 
@@ -199,7 +280,7 @@ The overlay lives at:
 The overlay is copy-on-write, so its physical file size can initially be much
 smaller than the configured 30 GiB virtual capacity.
 
-### 8. Start the VM
+### 7. Start the VM
 
 Run:
 
@@ -243,7 +324,7 @@ virsh -c qemu:///system dumpxml fedora-server
 Do not manually add NAT, bridge, macvtap/direct, or other external interfaces
 to the experiment VM.
 
-### 9. Open the Fedora serial console
+### 8. Open the Fedora serial console
 
 Connect with:
 
@@ -271,7 +352,7 @@ Ctrl + ]
 The host controls the experiment VM through libvirt; an external guest NIC or
 host-to-guest SSH connection is not required for normal VM lifecycle control.
 
-### 10. Stop the VM
+### 9. Stop the VM
 
 Request a normal shutdown:
 
@@ -300,7 +381,7 @@ python3 -m containment.host.vm force-stop
 `force-stop` destroys the running VM process and may lose unflushed guest
 data. Prefer the normal `stop` command.
 
-### 11. Normal lifecycle commands
+### 10. Normal lifecycle commands
 
 Once a host is provisioned, the common workflow is:
 
