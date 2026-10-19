@@ -13,34 +13,28 @@ From the repository root, with Linux and Python 3.11+:
 python3 -m unittest discover -s tests -v
 ```
 
-Tests do not need Conda, libvirt, QEMU, or privileged commands. See
+Tests do not need libvirt, QEMU, or privileged commands. See
 [tests/README.md](../../tests/README.md) for selection and coverage commands.
-
-## Optional project Python environment
-
-The repository has one [environment.yml](../../environment.yml). It is separate
-from host provisioning and is not needed to run the mocked unit tests.
-
-For VM operations using this environment, install the host libvirt development
-headers, `pkg-config`, and a C compiler first; `libvirt-python` is built against
-the system library. On Ubuntu those packages are `libvirt-dev`, `pkg-config`,
-and `build-essential`. Then, if Conda is installed:
-
-```bash
-conda env create -f environment.yml
-conda activate networking-worm
-```
-
-Conda does not install/configure the system libvirt daemon, KVM devices, or
-host permissions. Alternatively use system Python with `python3-libvirt`.
-The Conda environment has not been solved or installed during this refactor.
 
 ## Provision a verified Fedora base image
 
-This is an explicit operator action on an authorized Ubuntu host. The script
-installs packages, changes group/storage permissions, and enables libvirt;
-unit tests replace these operations with inert command doubles. It requires
+This is an explicit operator action on an authorized Ubuntu, Debian, or Fedora
+host. The script installs packages, changes group/storage permissions, and
+enables libvirt; unit tests replace these operations with inert command doubles. It requires
 Bash, Python 3.11+, `curl`, and working `sudo` before execution.
+
+The script reads `/etc/os-release` to select the host package manager. Ubuntu
+and Debian use `apt` with `qemu-kvm`, `qemu-utils`,
+`libvirt-daemon-system`, `libvirt-clients`, `python3-libvirt`, and
+`guestfs-tools`; it enables `libvirtd`. Fedora uses `dnf` with `qemu-kvm`,
+`qemu-img`, `libvirt-daemon-kvm`, `libvirt-client`, `python3-libvirt`, and
+`guestfs-tools`; it enables the modular `virtqemud.socket`,
+`virtlogd.socket`, and `virtlockd.socket` units. The Fedora package set
+provides `qemu-system-x86_64`, `qemu-img`, `virsh`, and `virt-customize`,
+which the script checks after installation. For new images, unsupported
+distributions or missing package managers stop with an error before download.
+See the [libvirt daemon guide](https://libvirt.org/daemons.html) for the service
+layout.
 
 1. Obtain the intended Fedora Server QCOW2 image URL and its signed checksum
    from Fedora. Authenticate the checksum using Fedora's published signing

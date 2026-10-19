@@ -8,15 +8,14 @@ synthetic image bytes are used; no host setup or VM operation is performed.
 import hashlib
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
-
+from pathlib import Path
 
 # This executable implements only the commands used by the setup script.
-FAKE_COMMAND = r'''#!/usr/bin/env python3
+FAKE_COMMAND = r"""#!/usr/bin/env python3
 import hashlib, json, os, pathlib, shutil, stat, sys, tempfile
 root = pathlib.Path(os.environ["FIXTURE_ROOT"])
 log = pathlib.Path(os.environ["COMMAND_LOG"])
@@ -33,7 +32,7 @@ def safe(value):
     if not path.resolve().is_relative_to(root.resolve()):
         raise SystemExit("refusing nonfixture path")
     return path
-if name in ("apt", "usermod", "systemctl", "chown", "chmod"):
+if name in ("apt", "dnf", "usermod", "systemctl", "chown", "chmod"):
     pass
 elif name == "mkdir":
     for item in args:
@@ -75,7 +74,7 @@ elif name == "rm":
             safe(value).unlink(missing_ok=True)
 else:
     raise SystemExit("unexpected command: " + name)
-'''
+"""
 
 
 class SetupHostTests(unittest.TestCase):
@@ -91,46 +90,187 @@ class SetupHostTests(unittest.TestCase):
         shutil.copyfile(source / "preflight.py", host / "preflight.py")
         self.base = self.root / "images" / "base.qcow2"
         self.storage = self.root / "images" / "guests"
-        config = {"name": "fixture", "memory_mb": 2048, "vcpus": 2,
-                  "disk_size_gb": 30, "base_image_path": str(self.base),
-                  "storage_dir": str(self.storage)}
+        config = {
+            "name": "fixture",
+            "memory_mb": 2048,
+            "vcpus": 2,
+            "disk_size_gb": 30,
+            "base_image_path": str(self.base),
+            "storage_dir": str(self.storage),
+        }
         self.config = config_dir / "vm.toml"
-        self.config.write_text("[vm]\n" + "\n".join(f"{k} = {json.dumps(v)}" for k, v in config.items()))
+        self.config.write_text(
+            "[vm]\n" + "\n".join(f"{k} = {json.dumps(v)}" for k, v in config.items())
+        )
         self.bin = self.root / "bin"
         self.bin.mkdir()
-        for name in ("sudo", "curl", "wget", "virt-customize", "apt", "usermod", "systemctl"):
+        for name in (
+            "sudo",
+            "curl",
+            "wget",
+            "virt-customize",
+            "apt",
+            "dnf",
+            "usermod",
+            "systemctl",
+            "qemu-system-x86_64",
+            "qemu-img",
+            "virsh",
+        ):
             executable = self.bin / name
             executable.write_text(FAKE_COMMAND)
             executable.chmod(0o755)
         self.log = self.root / "commands.jsonl"
         self.scratch = self.root / "tmp"
         self.scratch.mkdir()
-        self.env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ["PATH"],
-                        FIXTURE_ROOT=str(self.root), COMMAND_LOG=str(self.log),
-                        TMPDIR=str(self.scratch), USER="fixture-user", PYTHONDONTWRITEBYTECODE="1")
+        self.env = dict(
+            os.environ,
+            PATH=str(self.bin) + os.pathsep + os.environ["PATH"],
+            FIXTURE_ROOT=str(self.root),
+            COMMAND_LOG=str(self.log),
+            TMPDIR=str(self.scratch),
+            USER="fixture-user",
+            PYTHONDONTWRITEBYTECODE="1",
+        )
         self.sha256 = hashlib.sha256(b"fixture downloaded image").hexdigest()
+        self.os_release = self.root / "os-release"
+        self.os_release.write_text("ID=ubuntu\n")
+        self.env["HOST_OS_RELEASE"] = str(self.os_release)
 
     def run_setup(self, *, sha256=None, extra_env=None, tracing=False):
         env = self.env | (extra_env or {})
-        command = ["bash"] + (["-x"] if tracing else []) + [str(self.script),
-            "--image-url", "https://example.invalid/fixture.qcow2",
-            "--sha256", sha256 or self.sha256]
-        return subprocess.run(command, input="fixture-password-123\n", text=True,
-                              capture_output=True, env=env, cwd=self.root, timeout=15)
+        command = (
+            ["bash"]
+            + (["-x"] if tracing else [])
+            + [
+                str(self.script),
+                "--image-url",
+                "https://example.invalid/fixture.qcow2",
+                "--sha256",
+                sha256 or self.sha256,
+            ]
+        )
+        return subprocess.run(
+            command,
+            input="fixture-password-123\n",
+            text=True,
+            capture_output=True,
+            env=env,
+            cwd=self.root,
+            timeout=15,
+        )
 
     def events(self):
-        return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+        return (
+            [json.loads(line) for line in self.log.read_text().splitlines()]
+            if self.log.exists()
+            else []
+        )
+
+    def test_ubuntu_uses_apt_and_libvirtd(self):
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        events = self.events()
+        self.assertIn({"command": "apt", "args": ["update"]}, events)
+        self.assertIn(
+            {
+                "command": "apt",
+                "args": [
+                    "install",
+                    "-y",
+                    "qemu-kvm",
+                    "qemu-utils",
+                    "libvirt-daemon-system",
+                    "libvirt-clients",
+                    "python3-libvirt",
+                    "guestfs-tools",
+                ],
+            },
+            events,
+        )
+        self.assertIn(
+            {"command": "systemctl", "args": ["enable", "--now", "libvirtd"]}, events
+        )
+        self.assertFalse(any(e.get("command") == "dnf" for e in events))
+
+    def test_fedora_uses_dnf_and_modular_libvirt_sockets(self):
+        self.os_release.write_text("ID=fedora\n")
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        events = self.events()
+        self.assertIn(
+            {
+                "command": "dnf",
+                "args": [
+                    "install",
+                    "-y",
+                    "qemu-kvm",
+                    "qemu-img",
+                    "libvirt-daemon-kvm",
+                    "libvirt-client",
+                    "python3-libvirt",
+                    "guestfs-tools",
+                ],
+            },
+            events,
+        )
+        self.assertIn(
+            {
+                "command": "systemctl",
+                "args": [
+                    "enable",
+                    "--now",
+                    "virtqemud.socket",
+                    "virtlogd.socket",
+                    "virtlockd.socket",
+                ],
+            },
+            events,
+        )
+        self.assertFalse(any(e.get("command") == "apt" for e in events))
+        self.assertTrue(self.base.exists())
+
+    def test_debian_family_uses_apt(self):
+        self.os_release.write_text('ID=derivative\nID_LIKE="debian"\n')
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn({"command": "apt", "args": ["update"]}, self.events())
+
+    def test_missing_package_manager_fails_before_download(self):
+        self.os_release.write_text("ID=fedora\n")
+        (self.bin / "dnf").unlink()
+        for name in ("bash", "python3", "dirname"):
+            (self.bin / name).symlink_to(shutil.which(name))
+        result = self.run_setup(extra_env={"PATH": str(self.bin)})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "Required host package manager 'dnf' is unavailable", result.stderr
+        )
+        self.assertFalse(any(e.get("command") == "curl" for e in self.events()))
+
+    def test_unsupported_distribution_fails_before_download_or_install(self):
+        self.os_release.write_text("ID=arch\n")
+        result = self.run_setup()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Unsupported host distribution", result.stderr)
+        self.assertFalse(
+            any(e.get("command") in ("curl", "apt", "dnf") for e in self.events())
+        )
 
     def test_checksum_mismatch_prevents_customization_and_publication(self):
         result = self.run_setup(sha256="0" * 64)
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(self.base.exists())
-        self.assertFalse(any(e.get("command") == "virt-customize" for e in self.events()))
+        self.assertFalse(
+            any(e.get("command") == "virt-customize" for e in self.events())
+        )
 
     def test_password_never_appears_in_arguments_or_trace(self):
         result = self.run_setup(tracing=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn("fixture-password-123", result.stdout + result.stderr + self.log.read_text())
+        self.assertNotIn(
+            "fixture-password-123", result.stdout + result.stderr + self.log.read_text()
+        )
         secrets = [e for e in self.events() if "secret_path" in e]
         self.assertEqual(len(secrets), 1)
         self.assertEqual(secrets[0]["secret_mode"], 0o600)
@@ -168,11 +308,18 @@ class SetupHostTests(unittest.TestCase):
     def test_verified_existing_image_is_reused(self):
         self.base.parent.mkdir()
         self.base.write_bytes(b"already customized")
-        Path(str(self.base) + ".sha256").write_text(hashlib.sha256(self.base.read_bytes()).hexdigest())
+        Path(str(self.base) + ".sha256").write_text(
+            hashlib.sha256(self.base.read_bytes()).hexdigest()
+        )
         result = self.run_setup()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.base.read_bytes(), b"already customized")
-        self.assertFalse(any(e.get("command") in ("curl", "wget", "virt-customize") for e in self.events()))
+        self.assertFalse(
+            any(
+                e.get("command") in ("curl", "wget", "virt-customize")
+                for e in self.events()
+            )
+        )
 
 
 if __name__ == "__main__":

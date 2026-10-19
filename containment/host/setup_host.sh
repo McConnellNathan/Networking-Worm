@@ -76,6 +76,40 @@ if [[ -e "$RECEIPT_PATH" || -L "$RECEIPT_PATH" ]]; then
     exit 1
 fi
 
+# Read only os-release data fields; do not execute its contents as shell code.
+OS_RELEASE_FILE="${HOST_OS_RELEASE:-/etc/os-release}"
+if [[ ! -f "$OS_RELEASE_FILE" ]]; then
+    echo "Cannot identify host distribution: missing $OS_RELEASE_FILE" >&2
+    exit 1
+fi
+host_id=""
+host_id_like=""
+while IFS='=' read -r key value; do
+    value="${value#\"}"; value="${value%\"}"
+    value="${value#\'}"; value="${value%\'}"
+    case "$key" in
+        ID) host_id="$value" ;;
+        ID_LIKE) host_id_like="$value" ;;
+    esac
+done < "$OS_RELEASE_FILE"
+case "$host_id" in
+    ubuntu|debian) package_manager=apt ;;
+    fedora) package_manager=dnf ;;
+    *)
+        if [[ " $host_id_like " =~ [[:space:]]debian[[:space:]]|[[:space:]]ubuntu[[:space:]] ]]; then
+            package_manager=apt
+        elif [[ " $host_id_like " =~ [[:space:]]fedora[[:space:]] ]]; then
+            package_manager=dnf
+        else
+            echo "Unsupported host distribution: ${host_id:-unknown}" >&2
+            exit 1
+        fi ;;
+esac
+if ! command -v "$package_manager" >/dev/null 2>&1; then
+    echo "Required host package manager '$package_manager' is unavailable." >&2
+    exit 1
+fi
+
 WORK_DIR=$(mktemp -d)
 PUBLISH_TEMP=""
 cleanup() {
@@ -100,11 +134,26 @@ PY
 
 # The script must be explicitly run by the operator; tests use inert doubles.
 echo "Installing host dependencies and configuring libvirt..."
-sudo apt update
-sudo apt install -y qemu-kvm qemu-utils libvirt-daemon-system libvirt-clients \
-    python3-libvirt guestfs-tools
+if [[ "$package_manager" == apt ]]; then
+    sudo apt update
+    sudo apt install -y qemu-kvm qemu-utils libvirt-daemon-system libvirt-clients \
+        python3-libvirt guestfs-tools
+else
+    sudo dnf install -y qemu-kvm qemu-img libvirt-daemon-kvm libvirt-client \
+        python3-libvirt guestfs-tools
+    for required_command in qemu-system-x86_64 qemu-img virsh virt-customize; do
+        if ! command -v "$required_command" >/dev/null 2>&1; then
+            echo "Fedora host package installation did not provide $required_command." >&2
+            exit 1
+        fi
+    done
+fi
 sudo usermod -aG libvirt,kvm "$USER"
-sudo systemctl enable --now libvirtd
+if [[ "$package_manager" == apt ]]; then
+    sudo systemctl enable --now libvirtd
+else
+    sudo systemctl enable --now virtqemud.socket virtlogd.socket virtlockd.socket
+fi
 sudo mkdir -p -- "$STORAGE_DIR" "$(dirname "$BASE_IMAGE_PATH")"
 # Do not recursively change ownership of existing VM disks.
 sudo chown "$USER:libvirt" "$STORAGE_DIR"
