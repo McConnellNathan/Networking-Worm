@@ -210,7 +210,8 @@ class ProjectVMManager:
     def _validate_domain_xml(self, xml):
         """Reject unknown device channels and mismatched configured resources.
 
-        Libvirt may add UUIDs, addresses, controllers, labels, and a balloon.
+        Libvirt may add UUIDs, addresses, controllers, labels, a balloon,
+        PS/2 inputs, disabled audio, and an iTCO watchdog.
         This deliberately narrow policy rejects provisioning NICs and QEMU XML
         extensions instead of attempting to prove arbitrary XML safe.
         """
@@ -218,7 +219,7 @@ class ProjectVMManager:
             root = ET.fromstring(xml)
         except (ET.ParseError, TypeError) as e:
             raise UnsafeDomainError("Cannot parse existing domain XML.") from e
-        allowed = set("domain name uuid memory currentMemory vcpu os type boot features acpi apic cpu clock timer on_poweroff on_reboot on_crash devices emulator disk driver source target serial console rng backend controller model memballoon alias address resource partition seclabel label imagelabel baselabel backingStore format".split())
+        allowed = set("domain name uuid memory currentMemory vcpu os type boot features acpi apic cpu clock timer on_poweroff on_reboot on_crash devices emulator disk driver source target serial console rng backend controller model memballoon input audio watchdog alias address resource partition seclabel label imagelabel baselabel backingStore format".split())
         if any(node.tag not in allowed for node in root.iter()):
             raise UnsafeDomainError("Domain contains an unexpected device, network interface, or XML extension.")
         if root.tag != "domain" or root.get("type") != "kvm" or root.findtext("name") != self.vm_name:
@@ -229,12 +230,43 @@ class ProjectVMManager:
                 raise UnsafeDomainError(f"Domain {tag} differs from configuration.")
             if tag != "vcpu" and nodes[0].get("unit", "KiB") not in ("KiB", "kib"):
                 raise UnsafeDomainError("Domain memory units must be KiB.")
-        ostype = root.find("os/type")
-        if ostype is None or ostype.text != "hvm" or ostype.get("arch") != "x86_64":
+        ostypes = root.findall("os/type")
+        if len(ostypes) != 1 or ostypes[0].text != "hvm" or ostypes[0].get("arch") != "x86_64":
             raise UnsafeDomainError("Domain architecture differs from configuration.")
+        machine = ostypes[0].get("machine", "")
+        if machine != "q35" and not re.fullmatch(r"pc-q35-[0-9]+(?:\.[0-9]+)*", machine):
+            raise UnsafeDomainError("Domain machine must be Q35.")
+        boots = root.findall("os/boot")
+        if len(boots) != 1 or boots[0].get("dev") != "hd":
+            raise UnsafeDomainError("Domain must boot from the project disk.")
+        cpus = root.findall("cpu")
+        if len(cpus) != 1 or cpus[0].get("mode") != "host-passthrough":
+            raise UnsafeDomainError("Domain CPU mode differs from configuration.")
         devices = root.findall("devices")
-        if len(devices) != 1 or any(node.tag not in {"emulator", "disk", "serial", "console", "rng", "controller", "memballoon"} for node in devices[0]):
+        if len(devices) != 1 or any(node.tag not in {"emulator", "disk", "serial", "console", "rng", "controller", "memballoon", "input", "audio", "watchdog"} for node in devices[0]):
             raise UnsafeDomainError("Domain contains unexpected devices.")
+        inputs = root.findall("devices/input")
+        if (len(inputs) > 2
+                or len(root.findall(".//input")) != len(inputs)
+                or len({(node.get("type"), node.get("bus")) for node in inputs}) != len(inputs)
+                or any(set(node.attrib) != {"type", "bus"}
+                       or (node.get("type"), node.get("bus")) not in
+                       {("mouse", "ps2"), ("keyboard", "ps2")}
+                       or any(child.tag not in {"alias", "address"} for child in node)
+                       for node in inputs)):
+            raise UnsafeDomainError("Domain contains unexpected input devices.")
+        audio = root.findall("devices/audio")
+        if (len(audio) > 1 or len(root.findall(".//audio")) != len(audio)
+                or any(node.get("type") != "none" or set(node.attrib) - {"type", "id"}
+                       or len(node) for node in audio)):
+            raise UnsafeDomainError("Domain contains unexpected audio devices.")
+        watchdogs = root.findall("devices/watchdog")
+        if (len(watchdogs) > 1 or len(root.findall(".//watchdog")) != len(watchdogs)
+                or any(node.get("model") != "itco" or node.get("action") != "reset"
+                       or set(node.attrib) != {"model", "action"}
+                       or any(child.tag not in {"alias", "address"} for child in node)
+                       for node in watchdogs)):
+            raise UnsafeDomainError("Domain contains unexpected watchdog devices.")
         if root.findtext("devices/emulator") != shutil.which("qemu-system-x86_64"):
             raise UnsafeDomainError("Domain emulator differs from the validated executable.")
         disks = root.findall("devices/disk")

@@ -8,6 +8,7 @@ synthetic image bytes are used; no host setup or VM operation is performed.
 import hashlib
 import json
 import os
+import stat
 import shutil
 import subprocess
 import tempfile
@@ -33,8 +34,10 @@ def safe(value):
     if not path.resolve().is_relative_to(root.resolve()):
         raise SystemExit("refusing nonfixture path")
     return path
-if name in ("apt", "dnf", "usermod", "systemctl", "chown", "chmod"):
+if name in ("apt", "dnf", "usermod", "systemctl", "chown", "restorecon"):
     pass
+elif name == "chmod":
+    safe(args[-1]).chmod(int(args[-2], 8))
 elif name == "mkdir":
     for item in args:
         if not item.startswith("-"):
@@ -81,6 +84,7 @@ else:
 class SetupHostTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root.chmod(0o711)
         host = self.root / "containment" / "host"
         config_dir = host.parent / "config"
         host.mkdir(parents=True)
@@ -90,6 +94,7 @@ class SetupHostTests(unittest.TestCase):
         shutil.copyfile(source / "setup_host.sh", self.script)
         shutil.copyfile(source / "preflight.py", host / "preflight.py")
         self.base = self.root / "images" / "base.qcow2"
+        self.base.parent.mkdir(mode=0o711)
         self.storage = self.root / "images" / "guests"
         config = {
             "name": "fixture",
@@ -121,12 +126,14 @@ class SetupHostTests(unittest.TestCase):
             executable = self.bin / name
             executable.write_text(FAKE_COMMAND)
             executable.chmod(0o755)
+        for name in ("bash", "python3", "dirname", "mktemp", "rm"):
+            (self.bin / name).symlink_to(shutil.which(name))
         self.log = self.root / "commands.jsonl"
         self.scratch = self.root / "tmp"
         self.scratch.mkdir()
         self.env = dict(
             os.environ,
-            PATH=str(self.bin) + os.pathsep + os.environ["PATH"],
+            PATH=str(self.bin),
             FIXTURE_ROOT=str(self.root),
             COMMAND_LOG=str(self.log),
             TMPDIR=str(self.scratch),
@@ -167,6 +174,64 @@ class SetupHostTests(unittest.TestCase):
             if self.log.exists()
             else []
         )
+
+    def assert_storage_search_only(self):
+        mode = stat.S_IMODE(self.storage.stat().st_mode)
+        self.assertEqual(mode, 0o2771)
+        chmod_events = [e for e in self.events() if e.get("command") == "chmod"]
+        self.assertTrue(chmod_events)
+        for event in chmod_events:
+            self.assertEqual(int(event["args"][-2], 8) & 0o007, 0o001)
+
+    def test_ubuntu_storage_allows_search_without_world_listing_or_write(self):
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_storage_search_only()
+
+    def test_fedora_uses_the_same_storage_permission_policy(self):
+        self.os_release.write_text("ID=fedora\n")
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_storage_search_only()
+
+    def test_inaccessible_storage_parent_fails_clearly(self):
+        self.base.parent.chmod(0o700)
+        result = self.run_setup()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Parent directory lacks search permission", result.stderr)
+        self.assertFalse(self.base.exists())
+
+    def test_restorecon_labels_fedora_storage_when_available(self):
+        restorecon = self.bin / "restorecon"
+        restorecon.write_text(FAKE_COMMAND)
+        restorecon.chmod(0o755)
+        self.os_release.write_text("ID=fedora\n")
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            {"command": "restorecon", "args": [str(self.storage)], "via_sudo": True},
+            self.events(),
+        )
+        self.assertIn(
+            {"command": "restorecon", "args": [str(self.base), str(self.base) + ".sha256"], "via_sudo": True},
+            self.events(),
+        )
+
+    def test_missing_restorecon_does_not_block_ubuntu(self):
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any(e.get("command") == "restorecon" for e in self.events()))
+
+    def test_verified_existing_image_repairs_storage_without_overwrite(self):
+        self.storage.mkdir(mode=0o2770)
+        self.storage.chmod(0o2770)
+        self.base.write_bytes(b"already customized")
+        Path(str(self.base) + ".sha256").write_text(hashlib.sha256(self.base.read_bytes()).hexdigest())
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_storage_search_only()
+        self.assertEqual(self.base.read_bytes(), b"already customized")
+        self.assertFalse(any(e.get("command") in ("curl", "virt-customize") for e in self.events()))
 
     def test_ubuntu_uses_apt_and_libvirtd(self):
         result = self.run_setup()
@@ -250,9 +315,7 @@ class SetupHostTests(unittest.TestCase):
     def test_missing_package_manager_fails_before_download(self):
         self.os_release.write_text("ID=fedora\n")
         (self.bin / "dnf").unlink()
-        for name in ("bash", "python3", "dirname"):
-            (self.bin / name).symlink_to(shutil.which(name))
-        result = self.run_setup(extra_env={"PATH": str(self.bin)})
+        result = self.run_setup()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(
             "Required host package manager 'dnf' is unavailable", result.stderr
@@ -310,14 +373,14 @@ class SetupHostTests(unittest.TestCase):
         self.assertEqual(list(self.scratch.iterdir()), [])
 
     def test_legacy_image_without_receipt_is_rejected(self):
-        self.base.parent.mkdir()
+        self.base.parent.mkdir(exist_ok=True)
         self.base.write_bytes(b"unknown existing image")
         result = self.run_setup()
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.base.read_bytes(), b"unknown existing image")
 
     def test_verified_existing_image_is_reused(self):
-        self.base.parent.mkdir()
+        self.base.parent.mkdir(exist_ok=True)
         self.base.write_bytes(b"already customized")
         Path(str(self.base) + ".sha256").write_text(
             hashlib.sha256(self.base.read_bytes()).hexdigest()

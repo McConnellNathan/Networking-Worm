@@ -45,8 +45,9 @@ layout.
    an unauthenticated download is not proof of its origin.
 3. Set `vm.base_image_path` and `vm.storage_dir` in the shared configuration.
    Use storage managed by the host administrator and accessible to libvirt's
-   QEMU process; path traversal and security-label permissions still need
-   host-specific verification.
+   QEMU process. The script checks that every parent of the base image and
+   project storage allows search (execute) access to other users; inspect and
+   correct a restrictive parent before rerunning if this check fails.
 4. Run the script from the repository root, substituting the verified values:
 
 ```bash
@@ -64,6 +65,17 @@ or power loss still requires inspecting abandoned temporary files.
 Customization uses `--no-network`; this controls the customization appliance,
 not the future guest's networking. See [virt-customize documentation](https://libguestfs.org/virt-customize.1.html).
 
+The project storage directory is owned by the invoking user and `libvirt`
+group with mode `2771`: the owner and group can manage files, while other
+users can only traverse the directory, without listing or writing it. System
+libvirt may run QEMU under a different unprivileged account on Fedora and
+Ubuntu, so the script does not hard-code that account. Libvirt manages access
+to the disk itself; the overlay remains mode `0640`. See [libvirt's directory
+permission guidance](https://www.libvirt.org/drvqemu.html#securitydac).
+When `restorecon` is available, setup restores the standard SELinux context
+on the project directory and newly published base image and receipt. It does
+not recursively relabel existing VM disks or change AppArmor policy.
+
 Publication never replaces an existing image. The script writes
 `BASE_IMAGE_PATH.sha256` containing the **post-customization** digest, which the
 VM manager checks before offline image use. The image and receipt must remain
@@ -74,8 +86,10 @@ are refused; do not bless an unknown image by simply hashing it. Provision a
 new verified base at a new configured path instead. An interrupted publication
 may leave an image without a receipt; inspect it before recovery.
 
-An existing image with a valid receipt is reused without re-running host setup
-or customization. Refresh group membership after the initial setup by logging
+An existing image with a valid receipt is reused without reinstalling packages
+or customizing the image. Rerunning setup also repairs the project directory's
+ownership, mode, and available SELinux context without replacing existing
+images. Refresh group membership after the initial setup by logging
 out and back in. No fixed/default guest password is supplied.
 
 ## Manage the VM

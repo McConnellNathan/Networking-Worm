@@ -54,6 +54,27 @@ BASE_IMAGE_PATH="${CONFIG_FIELDS[0]}"
 STORAGE_DIR="${CONFIG_FIELDS[1]}"
 RECEIPT_PATH="${BASE_IMAGE_PATH}.sha256"
 
+configure_storage() {
+    sudo mkdir -p -- "$STORAGE_DIR" "$(dirname "$BASE_IMAGE_PATH")"
+    # Libvirt adjusts disk ownership, but its QEMU user still needs search
+    # permission on every parent directory, including the base-image path.
+    python3 - "$STORAGE_DIR" "$BASE_IMAGE_PATH" <<'PY'
+import stat, sys
+from pathlib import Path
+for configured in map(Path, sys.argv[1:]):
+    for parent in (configured.parent, *configured.parent.parents):
+        if not parent.is_dir() or not parent.stat().st_mode & stat.S_IXOTH:
+            raise SystemExit(f"Parent directory lacks search permission for libvirt QEMU: {parent}")
+PY
+    # Do not recursively change ownership of existing VM disks.
+    # Keep owner/group management and setgid inheritance; others get search only.
+    sudo chown "$USER:libvirt" "$STORAGE_DIR"
+    sudo chmod 2771 "$STORAGE_DIR"
+    if command -v restorecon >/dev/null 2>&1; then
+        sudo restorecon "$STORAGE_DIR"
+    fi
+}
+
 # An old/partial installation is never silently accepted or overwritten.
 if [[ -e "$BASE_IMAGE_PATH" || -L "$BASE_IMAGE_PATH" ]]; then
     python3 - "$BASE_IMAGE_PATH" "$RECEIPT_PATH" <<'PY'
@@ -68,6 +89,7 @@ with image.open("rb") as stream:
 if not re.fullmatch(r"[0-9a-fA-F]{64}", expected) or actual != expected.lower():
     raise SystemExit("Existing base-image checksum mismatch; refusing reuse.")
 PY
+    configure_storage
     echo "Verified existing base image; no image changes made."
     exit 0
 fi
@@ -154,10 +176,7 @@ if [[ "$package_manager" == apt ]]; then
 else
     sudo systemctl enable --now virtqemud.socket virtlogd.socket virtlockd.socket
 fi
-sudo mkdir -p -- "$STORAGE_DIR" "$(dirname "$BASE_IMAGE_PATH")"
-# Do not recursively change ownership of existing VM disks.
-sudo chown "$USER:libvirt" "$STORAGE_DIR"
-sudo chmod 2770 "$STORAGE_DIR"
+configure_storage
 
 PASSWORD_FILE="$WORK_DIR/password"
 read -r -s -p "Enter root password for the Fedora serial console: " ROOT_PASS
@@ -193,4 +212,7 @@ publish_file() {
 }
 publish_file "$WORK_DIR/base.qcow2" "$BASE_IMAGE_PATH"
 publish_file "$WORK_DIR/base.sha256" "$RECEIPT_PATH"
+if command -v restorecon >/dev/null 2>&1; then
+    sudo restorecon "$BASE_IMAGE_PATH" "$RECEIPT_PATH"
+fi
 echo "Host setup complete. Log out and back in to refresh group membership."

@@ -126,6 +126,54 @@ class VMTests(unittest.TestCase):
         self.domain.XMLDesc.return_value = manager._generate_domain_xml(str(self.overlay))
         return manager
 
+    def normalized_domain_root(self):
+        fixture = Path(__file__).parent / "fixtures" / "fedora_q35_libvirt_normalized.xml"
+        root = ET.parse(fixture).getroot()
+        root.find("name").text = self.config["vm"]["name"]
+        root.find("devices/emulator").text = "/usr/bin/qemu-system-x86_64"
+        root.find("devices/disk/source").set("file", str(self.overlay))
+        root.find("devices/disk/backingStore/source").set("file", str(self.base))
+        return root
+
+    def test_fedora_libvirt_normalized_q35_xml_is_accepted(self):
+        manager = self.existing()
+        root = self.normalized_domain_root()
+        xml = ET.tostring(root, encoding="unicode")
+        manager._validate_domain_xml(xml)
+        self.domain.XMLDesc.return_value = xml
+        manager.start_vm()
+        self.domain.create.assert_called_once_with()
+        root.find("os/type").set("machine", "pc-q35-9.2")
+        manager._validate_domain_xml(ET.tostring(root, encoding="unicode"))
+
+    def test_fedora_libvirt_normalized_q35_unsafe_mutations_are_rejected(self):
+        manager = self.make_manager()
+        mutations = {
+            "network interface": lambda r: ET.SubElement(r.find("devices"), "interface", type="network"),
+            "host device": lambda r: ET.SubElement(r.find("devices"), "hostdev", mode="subsystem"),
+            "host audio": lambda r: r.find("devices/audio").set("type", "alsa"),
+            "USB mouse": lambda r: r.find("devices/input[@type='mouse']").set("bus", "usb"),
+            "unexpected input type": lambda r: r.find("devices/input[@type='keyboard']").set("type", "tablet"),
+            "watchdog model": lambda r: r.find("devices/watchdog").set("model", "ib700"),
+            "watchdog action": lambda r: r.find("devices/watchdog").set("action", "poweroff"),
+            "non-Q35 machine": lambda r: r.find("os/type").set("machine", "pc-i440fx-10.2"),
+            "invalid Q35 version": lambda r: r.find("os/type").set("machine", "pc-q35-unsafe"),
+            "CPU mode": lambda r: r.find("cpu").set("mode", "host-model"),
+            "CD boot": lambda r: r.find("os/boot").set("dev", "cdrom"),
+            "graphics": lambda r: ET.SubElement(r.find("devices"), "graphics", type="vnc"),
+            "extra channel": lambda r: ET.SubElement(r.find("devices"), "channel", type="unix"),
+            "extra disk": lambda r: ET.SubElement(r.find("devices"), "disk", type="file"),
+            "QEMU extension": lambda r: ET.SubElement(
+                r, "{http://libvirt.org/schemas/domain/qemu/1.0}commandline"
+            ),
+        }
+        for name, mutate in mutations.items():
+            with self.subTest(name=name):
+                root = self.normalized_domain_root()
+                mutate(root)
+                with self.assertRaises(self.vm.UnsafeDomainError):
+                    manager._validate_domain_xml(ET.tostring(root, encoding="unicode"))
+
     def test_failed_preflight_blocks_creation(self):
         self.preflight.side_effect = preflight.ResourceError("not enough RAM")
         with self.assertRaises(preflight.PreflightError):
