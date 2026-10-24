@@ -185,12 +185,49 @@ if [[ -z "$ROOT_PASS" ]]; then echo "An empty password is not permitted." >&2; e
 printf '%s\n' "$ROOT_PASS" > "$PASSWORD_FILE"
 unset ROOT_PASS
 # umask 077 and the private work directory keep the password file mode at 0600.
-virt-customize --no-network -a "$WORK_DIR/base.qcow2" \
-    --root-password "file:$PASSWORD_FILE" \
-    --run-command 'echo "LANG=en_US.UTF-8" > /etc/locale.conf' \
-    --run-command 'touch /etc/sysconfig/firstboot' \
-    --run-command 'systemctl disable initial-setup.service initial-setup-text.service 2>/dev/null || true' \
+GUEST_DIR="${SCRIPT_DIR}/../guest"
+CUSTOMIZE_ARGS=(
+    --no-network
+    -a "$WORK_DIR/base.qcow2"
+    --root-password "file:$PASSWORD_FILE"
+    --run-command 'echo "LANG=en_US.UTF-8" > /etc/locale.conf'
+    --run-command 'touch /etc/sysconfig/firstboot'
+    --run-command 'mkdir -p /etc/containment'
+    --write '/etc/containment/mode:experiment'
+    --chmod '0644:/etc/containment/mode'
+)
+if [[ -d "$GUEST_DIR" ]]; then
+    if [[ -f "${GUEST_DIR}/guest_control.py" ]]; then
+        CUSTOMIZE_ARGS+=(
+            --copy-in "${GUEST_DIR}/guest_control.py:/usr/local/bin/"
+            --chmod '0755:/usr/local/bin/guest_control.py'
+            --run-command 'ln -sf /usr/local/bin/guest_control.py /usr/local/bin/guest-control && ln -sf /usr/local/bin/guest_control.py /usr/local/bin/containment-guest-control'
+        )
+    elif [[ -f "${GUEST_DIR}/containment-guest-control" ]]; then
+        CUSTOMIZE_ARGS+=(
+            --copy-in "${GUEST_DIR}/containment-guest-control:/usr/local/bin/"
+            --chmod '0755:/usr/local/bin/containment-guest-control'
+        )
+    fi
+    if [[ -f "${GUEST_DIR}/containment-experiment.service" ]]; then
+        CUSTOMIZE_ARGS+=(
+            --copy-in "${GUEST_DIR}/containment-experiment.service:/etc/systemd/system/"
+            --chmod '0644:/etc/systemd/system/containment-experiment.service'
+        )
+    fi
+    if [[ -f "${GUEST_DIR}/provision.sh" ]]; then
+        CUSTOMIZE_ARGS+=(
+            --copy-in "${GUEST_DIR}/provision.sh:/root/"
+            --chmod '0755:/root/provision.sh'
+        )
+    fi
+fi
+CUSTOMIZE_ARGS+=(
+    --run-command 'systemctl disable initial-setup.service initial-setup-text.service 2>/dev/null || true'
+    --run-command 'systemctl disable containment-experiment.service 2>/dev/null || true'
     --uninstall cloud-init
+)
+virt-customize "${CUSTOMIZE_ARGS[@]}"
 rm -f -- "$PASSWORD_FILE"
 python3 - "$WORK_DIR/base.qcow2" "$WORK_DIR/base.sha256" <<'PY'
 import hashlib, sys

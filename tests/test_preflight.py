@@ -291,6 +291,8 @@ class ConfigurationTests(unittest.TestCase):
             "disk_size_gb": (0, False, -2, float("inf")),
             "vcpus": (0, True, 1.5),
             "base_image_path": ("", 1),
+            "mode": ("", 1, "invalid_mode"),
+            "provisioning_network": ("", 1),
         }
         for key, values in cases.items():
             for value in values:
@@ -308,6 +310,8 @@ class ConfigurationTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(pf.ConfigurationError):
                 pf.validate_config(config)
         pf.validate_config({**CONFIG, "preflight": {"min_disk_gb": 2.5}})
+        pf.validate_config({**CONFIG, "vm": {**CONFIG["vm"], "mode": "provisioning", "provisioning_network": "custom"}})
+        pf.validate_config({**CONFIG, "vm": {**CONFIG["vm"], "mode": "experiment"}})
 
     def test_import_does_not_read_config(self):
         # A fresh interpreter avoids sys.modules caching concealing import I/O.

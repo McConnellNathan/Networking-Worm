@@ -392,7 +392,7 @@ python3 containment/host/preflight.py
 # Create/reuse the VM and its COW overlay.
 python3 -m containment.host.vm create
 
-# Start it.
+# Start it in experiment mode (isolated, 0 NICs).
 python3 -m containment.host.vm start
 
 # Connect to the headless guest.
@@ -404,6 +404,93 @@ python3 -m containment.host.vm stop
 
 The CLI `start` path can create the configured domain when it is absent, but
 using `create` explicitly first makes initial provisioning easier to inspect.
+
+### 11. Guest provisioning workflow (temporary network access)
+
+### 11. Guest provisioning and experiment isolation workflow
+
+The project uses a **Two-Key Turn** defense-in-depth design to ensure worm propagation code can never touch an active network:
+1. **Outer Boundary (Host Hardware)**: QEMU physically attaches or removes the virtual network adapter.
+2. **Inner Boundary (Guest Software)**: The guest OS tracks `/etc/containment/mode` and verifies zero default routes and zero external interfaces before allowing experiment services to launch.
+
+#### Phase 1: Provision the Guest (Temporary Network Access)
+
+Run this once when setting up a fresh VM to install Podman and required packages:
+
+```bash
+# 1. On the host: Ensure libvirt's default NAT network is active
+sudo virsh -c qemu:///system net-start default 2>/dev/null || true
+
+# 2. On the host: Start the VM in provisioning mode (attaches a single virtio NAT NIC)
+python3 -m containment.host.vm start --mode provisioning
+
+# 3. On the host: Verify status (shows "configured_mode": "provisioning", "isolated": false)
+python3 -m containment.host.vm status --mode provisioning
+
+# 4. On the host: Connect to the guest serial console (log in as root)
+virsh -c qemu:///system console fedora-server
+
+# 5. Inside the guest:
+#    Run the automated setup to install Python 3, Podman, and networking tools:
+bash /root/provision.sh
+
+#    (Optional) Pre-cache container images for offline experiment use:
+bash /root/provision.sh --cache-image docker.io/library/alpine:latest
+
+#    Verify installation:
+guest-control status
+
+# 6. Exit the console back to host:
+#    Press: Ctrl + ]
+```
+
+#### Phase 2: Transition to Isolated Experiment Mode
+
+Once packages are installed, disconnect the VM and lock it down for offline experiments:
+
+```bash
+# 1. On the host: Stop the VM
+python3 -m containment.host.vm stop
+
+# 2. On the host: Detach the provisioning NIC (locks domain into experiment mode)
+python3 -m containment.host.vm detach-nic
+
+# 3. On the host: Start the VM in verified isolated experiment mode (0 NICs)
+python3 -m containment.host.vm start
+
+# 4. On the host: Verify domain isolation from the outside
+python3 -m containment.host.vm status
+# Output shows: "configured_mode": "experiment", "isolated": true, "interfaces": []
+
+# 5. On the host: Connect to the guest console
+virsh -c qemu:///system console fedora-server
+
+# 6. Inside the guest: Turn the second key (transition guest mode to experiment)
+guest-control set-mode experiment
+
+# 7. Inside the guest: Verify that isolation checks pass
+guest-control check-experiment-mode
+# Expected output: [ISOLATION OK] Verified isolated experiment mode.
+
+# 8. Inside the guest: Verify routing and interfaces
+ip route   # (Empty - no default gateway)
+ip link    # (Only 1: lo: - no external interfaces)
+guest-control status
+```
+
+#### How to Reset the VM from Scratch
+
+If you ever want to discard all guest modifications and start completely fresh:
+```bash
+# 1. Stop and remove the VM domain
+python3 -m containment.host.vm force-stop
+virsh -c qemu:///system undefine fedora-server --nvram 2>/dev/null || true
+
+# 2. Delete the overlay disk (erases all guest changes; base image remains untouched)
+sudo rm -f /var/lib/libvirt/images/project_vms/fedora-server.qcow2
+
+# 3. Repeat Phase 1 above
+```
 
 ### Troubleshooting
 
@@ -474,6 +561,22 @@ echo $status
 ```
 
 A successful command returns `0`.
+
+#### `Requested operation is not valid: network 'default' is not active`
+
+If starting the VM in provisioning mode (`--mode provisioning`), libvirt's virtual NAT network must be active on the host so QEMU can connect the temporary provisioning NIC.
+
+Start it with:
+
+```bash
+virsh -c qemu:///system net-start default
+```
+
+To enable autostart on host boot:
+
+```bash
+virsh -c qemu:///system net-autostart default
+```
 
 #### VM starts but the experiment is not ready
 
@@ -581,11 +684,16 @@ Provisioning and experimentation are intentionally separate states.
 
 Provisioning may temporarily require package/network access to install Fedora updates, Python, Podman, tools, or container images. The benign propagation service must remain disabled during this phase.
 
+- **Host representation**: The VM domain XML may attach a single approved virtio NAT network interface (`--mode provisioning`).
+- **Guest representation**: `/etc/containment/mode` is set to `provisioning`.
+- **Safety invariant**: Propagation services (`containment-experiment.service`) are disabled and fail closed if invoked during provisioning mode.
+- **Image caching**: Container images required for the experiment can be pulled or loaded into local Podman storage (`cache_images.sh`) while temporary access exists.
+
 ### Experiment mode
 
 Before any propagation test begins, the provisioning/external interface must be detached.
 
-The preferred experiment-mode state is for the Fedora VM to have **no external virtual NIC attached at all**. Because all experimental hosts live as containers inside the VM, the VM itself does not require Internet or campus-LAN connectivity to perform the experiment.
+The experiment-mode state requires the Fedora VM to have **no external virtual NIC attached at all**. Because all experimental hosts live as containers inside the VM, the VM itself does not require Internet or campus-LAN connectivity to perform the experiment.
 
 The experiment must not use:
 
@@ -596,6 +704,31 @@ The experiment must not use:
 - an external default route.
 
 The physical host controls the VM through libvirt rather than through an SSH network connection to the guest.
+
+### Mode comparison summary
+
+| Control | Provisioning Mode | Experiment Mode (Required for Runs) |
+| :--- | :--- | :--- |
+| **VM Virtual NICs** | 1 approved virtio NAT NIC | **0 (Zero interfaces attached)** |
+| **Guest Default Route** | Allowed for download | **Forbidden** (`0.0.0.0/0` blocked) |
+| **Propagation Service** | **Disabled & blocked** | Enabled only after isolation verified |
+| **Mode State File** | `/etc/containment/mode` = `provisioning` | `/etc/containment/mode` = `experiment` |
+| **Host CLI Switch** | `python3 -m containment.host.vm set-mode provisioning` | `python3 -m containment.host.vm detach-nic` |
+| **Guest Isolation Check** | `containment-guest-control get-mode` | `containment-guest-control check-experiment-mode` |
+
+### Guest-side containment enforcement
+
+The guest OS includes a dedicated containment manager:
+
+1. **`containment-guest-control`** (`/usr/local/bin/containment-guest-control`):
+   - Reads `/etc/containment/mode`.
+   - Inspects `/proc/net/route` to ensure zero default gateways exist before allowing experiment mode.
+   - Inspects `/sys/class/net` to confirm no active external NICs (`eth*`, `enp*`, `ens*`) are present.
+   - Starts and stops internal Podman experiment containers.
+2. **`containment-experiment.service`** (`/etc/systemd/system/containment-experiment.service`):
+   - A systemd unit running with `ExecStartPre=/usr/local/bin/containment-guest-control check-experiment-mode`.
+   - Blocks automatically if any external interface or default route exists.
+   - Kept disabled during provisioning mode to prevent auto-start.
 
 ## Containment layers
 

@@ -93,6 +93,9 @@ class SetupHostTests(unittest.TestCase):
         self.script = host / "setup_host.sh"
         shutil.copyfile(source / "setup_host.sh", self.script)
         shutil.copyfile(source / "preflight.py", host / "preflight.py")
+        guest_source = Path(__file__).resolve().parents[1] / "containment" / "guest"
+        if guest_source.exists():
+            shutil.copytree(guest_source, host.parent / "guest")
         self.base = self.root / "images" / "base.qcow2"
         self.base.parent.mkdir(mode=0o711)
         self.storage = self.root / "images" / "guests"
@@ -358,6 +361,15 @@ class SetupHostTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         expected = hashlib.sha256(b"fixture downloaded image customized").hexdigest()
         self.assertEqual(Path(str(self.base) + ".sha256").read_text().strip(), expected)
+
+    def test_customization_installs_guest_containment_controls(self):
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        command = next(e for e in self.events() if e.get("command") == "virt-customize")
+        args = command["args"]
+        self.assertIn("/etc/containment/mode:experiment", " ".join(args))
+        self.assertIn("containment-guest-control", " ".join(args))
+        self.assertIn("containment-experiment.service", " ".join(args))
         self.assertEqual(list(self.scratch.iterdir()), [])
 
     def test_download_failure_leaves_no_public_image(self):

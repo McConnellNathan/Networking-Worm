@@ -667,6 +667,88 @@ class VMTests(unittest.TestCase):
         process.assert_not_called()
         self.conn.defineXML.assert_not_called()
 
+    def test_default_mode_is_experiment(self):
+        manager = self.make_manager()
+        self.assertEqual(manager.mode, self.vm.MODE_EXPERIMENT)
+
+    def test_invalid_mode_raises_configuration_error(self):
+        with self.assertRaises(preflight.ConfigurationError):
+            self.vm.ProjectVMManager(self.path, mode="invalid_mode")
+
+    def test_provisioning_mode_generates_isolated_nat_interface(self):
+        manager = self.vm.ProjectVMManager(self.path, mode=self.vm.MODE_PROVISIONING)
+        xml = manager._generate_domain_xml(str(self.overlay))
+        root = ET.fromstring(xml)
+        interfaces = root.findall(".//interface")
+        self.assertEqual(len(interfaces), 1)
+        self.assertEqual(interfaces[0].get("type"), "network")
+        self.assertEqual(interfaces[0].find("source").get("network"), "default")
+        self.assertEqual(interfaces[0].find("model").get("type"), "virtio")
+
+    def test_provisioning_mode_accepts_valid_provisioning_xml(self):
+        manager = self.vm.ProjectVMManager(self.path, mode=self.vm.MODE_PROVISIONING)
+        xml = manager._generate_domain_xml(str(self.overlay))
+        # Should validate without raising
+        manager._validate_domain_xml(xml)
+
+    def test_experiment_mode_rejects_provisioning_xml(self):
+        prov_manager = self.vm.ProjectVMManager(self.path, mode=self.vm.MODE_PROVISIONING)
+        prov_xml = prov_manager._generate_domain_xml(str(self.overlay))
+        exp_manager = self.vm.ProjectVMManager(self.path, mode=self.vm.MODE_EXPERIMENT)
+        with self.assertRaises(self.vm.UnsafeDomainError):
+            exp_manager._validate_domain_xml(prov_xml)
+
+    def test_provisioning_mode_rejects_multiple_interfaces(self):
+        manager = self.vm.ProjectVMManager(self.path, mode=self.vm.MODE_PROVISIONING)
+        xml = manager._generate_domain_xml(str(self.overlay))
+        root = ET.fromstring(xml)
+        ET.SubElement(root.find("devices"), "interface", type="network")
+        with self.assertRaises(self.vm.UnsafeDomainError):
+            manager._validate_domain_xml(ET.tostring(root, encoding="unicode"))
+
+    def test_provisioning_mode_rejects_bridge_interface(self):
+        manager = self.vm.ProjectVMManager(self.path, mode=self.vm.MODE_PROVISIONING)
+        xml = manager._generate_domain_xml(str(self.overlay))
+        root = ET.fromstring(xml)
+        iface = root.find("devices/interface")
+        iface.set("type", "bridge")
+        with self.assertRaises(self.vm.UnsafeDomainError):
+            manager._validate_domain_xml(ET.tostring(root, encoding="unicode"))
+
+    def test_set_mode_experiment_redefines_domain_without_nic(self):
+        manager = self.existing()
+        manager.mode = self.vm.MODE_PROVISIONING
+        self.domain.isActive.return_value = False
+        manager.set_mode(self.vm.MODE_EXPERIMENT)
+        self.assertEqual(manager.mode, self.vm.MODE_EXPERIMENT)
+        self.conn.defineXML.assert_called()
+        defined_xml = self.conn.defineXML.call_args[0][0]
+        root = ET.fromstring(defined_xml)
+        self.assertEqual(root.findall(".//interface"), [])
+
+    def test_detach_provisioning_nic_transitions_to_experiment_mode(self):
+        manager = self.existing()
+        manager.mode = self.vm.MODE_PROVISIONING
+        self.domain.isActive.return_value = False
+        manager.detach_provisioning_nic()
+        self.assertEqual(manager.mode, self.vm.MODE_EXPERIMENT)
+        self.conn.defineXML.assert_called()
+
+    def test_set_mode_refuses_live_transition_to_experiment(self):
+        manager = self.existing()
+        manager.mode = self.vm.MODE_PROVISIONING
+        self.domain.isActive.return_value = True
+        with self.assertRaises(self.vm.VMError) as ctx:
+            manager.set_mode(self.vm.MODE_EXPERIMENT)
+        self.assertIn("while running", str(ctx.exception))
+
+    def test_status_reports_mode_and_isolation(self):
+        manager = self.existing()
+        status = manager.status()
+        self.assertEqual(status["configured_mode"], self.vm.MODE_EXPERIMENT)
+        self.assertTrue(status["isolated"])
+        self.assertEqual(status["interfaces"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -131,6 +131,14 @@ def validate_config(config):
     if "base_image_path" in vm:
         _nonempty_string(vm["base_image_path"], "vm.base_image_path")
 
+    if "mode" in vm:
+        mode = _nonempty_string(vm["mode"], "vm.mode")
+        if mode not in ("experiment", "provisioning"):
+            raise ConfigurationError("vm.mode must be 'experiment' or 'provisioning'.")
+
+    if "provisioning_network" in vm:
+        _nonempty_string(vm["provisioning_network"], "vm.provisioning_network")
+
     settings = config.get("preflight", {})
 
     if not isinstance(settings, Mapping):
