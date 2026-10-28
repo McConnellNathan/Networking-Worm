@@ -372,6 +372,17 @@ class SetupHostTests(unittest.TestCase):
         self.assertIn("containment-experiment.service", " ".join(args))
         self.assertEqual(list(self.scratch.iterdir()), [])
 
+    def test_customization_copies_containers_directory_when_present(self):
+        containers_dir = (self.root / "containers").resolve()
+        containers_dir.mkdir()
+        (containers_dir / "node").mkdir()
+        (containers_dir / "node" / "Containerfile").write_text("FROM alpine:3.20.3\n")
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        command = next(e for e in self.events() if e.get("command") == "virt-customize")
+        args_str = " ".join(command["args"])
+        self.assertIn(f"--copy-in {containers_dir}:/root/", args_str)
+
     def test_download_failure_leaves_no_public_image(self):
         result = self.run_setup(extra_env={"DOWNLOAD_FAIL": "1"})
         self.assertNotEqual(result.returncode, 0)

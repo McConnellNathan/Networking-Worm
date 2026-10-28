@@ -476,6 +476,19 @@ guest-control check-experiment-mode
 ip route   # (Empty - no default gateway)
 ip link    # (Only 1: lo: - no external interfaces)
 guest-control status
+
+# 9. Inside the guest: Verify rootless Podman container execution as 'experiment' user
+su - experiment
+podman images
+podman run --rm experiment-node:latest whoami
+# Expected output: nodeuser (proves in-container execution is non-root)
+
+podman run --rm experiment-node:latest id
+# Expected output: uid=1000(nodeuser) gid=1000(nodeuser)
+
+# Verify offline loopback ping
+podman run --rm --network none experiment-node:latest ping -c 1 127.0.0.1
+exit
 ```
 
 #### How to Reset the VM from Scratch
@@ -489,10 +502,45 @@ virsh -c qemu:///system undefine fedora-server --nvram 2>/dev/null || true
 # 2. Delete the overlay disk (erases all guest changes; base image remains untouched)
 sudo rm -f /var/lib/libvirt/images/project_vms/fedora-server.qcow2
 
-# 3. Repeat Phase 1 above
+# 3. Create fresh overlay and stage updated guest files
+python3 -m containment.host.vm create
+sudo virt-customize -a /var/lib/libvirt/images/project_vms/fedora-server.qcow2 \
+  --copy-in containment/guest/guest_control.py:/usr/local/bin/ \
+  --chmod 0755:/usr/local/bin/guest_control.py \
+  --run-command "ln -sf /usr/local/bin/guest_control.py /usr/local/bin/guest-control && ln -sf /usr/local/bin/guest_control.py /usr/local/bin/containment-guest-control" \
+  --copy-in containment/guest/provision.sh:/root/ \
+  --chmod 0755:/root/provision.sh \
+  --copy-in containers:/root/
+
+# 4. Ensure libvirt default NAT network is active (for provisioning mode)
+virsh -c qemu:///system net-start default 2>/dev/null || true
+
+# 5. Repeat Phase 1 (Provisioning) and Phase 2 (Experiment isolation) above
 ```
 
 ### Troubleshooting
+
+#### `Requested operation is not valid: network 'default' is not active`
+
+When starting the VM in provisioning mode (`--mode provisioning`), QEMU connects to libvirt's host NAT network. If this network was stopped or not set to autostart:
+
+```bash
+virsh -c qemu:///system net-start default
+virsh -c qemu:///system net-autostart default
+```
+
+Verify it is active with `virsh -c qemu:///system net-list`.
+
+#### `crun: write to /proc/sys/net/ipv4/ping_group_range: Invalid argument`
+
+In rootless containers, subordinate user namespaces map 65,536 IDs (0–65535). Writing an unmapped GID (such as $2^{31}-1$) into `/proc/sys/net/ipv4/ping_group_range` is rejected by the Linux kernel with `EINVAL`. The valid range for rootless Podman containers is `0 65534`, configured in `/etc/containers/containers.conf.d/99-ping.conf`:
+
+```toml
+[containers]
+default_sysctls = [
+  "net.ipv4.ping_group_range=0 65534",
+]
+```
 
 #### `Domain contains an unexpected device ...`
 
