@@ -1,0 +1,48 @@
+{
+  "name": "Local Coding Agent",
+
+   "build": {
+    "dockerfile": "Containerfile",
+    "context": ".."
+  },
+
+  "workspaceFolder": "/workspace",
+
+  "runArgs": [
+    "--network=host",
+    "--security-opt=no-new-privileges"
+  ],
+
+  "containerEnv": {
+    "HOME": "/home/agent",
+    "SSH_AUTH_SOCK": "/ssh-agent"
+  },
+
+  "mounts": [
+    "source=${localWorkspaceFolder},target=/workspace,type=bind",
+    "source=${localEnv:HOME}/.local/share/local-code-agent/home,target=/home/agent,type=bind",
+    "source=${localEnv:SSH_AUTH_SOCK},target=/ssh-agent,type=bind"
+  ],
+
+  "remoteUser": "agent",
+
+  "customizations": {
+    "vscode": {
+      "extensions": [
+          "abhishekkumaar.bracket-pair-colorisation-blinker",
+          "editorconfig.editorconfig",
+          "inci-august.august-themes",
+          "mathematic.vscode-pdf",
+          "ms-vscode-remote.remote-containers",
+          "ms-vscode.vs-keybindings",
+          "openai.chatgpt",
+          "openai.codex-audio",
+          "raymondcamden.languagetool",
+          "yusifaliyevpro.vscicons"
+      ]
+    }
+  }
+
+
+      
+}
