@@ -1,0 +1,35 @@
+# Containerfile: Segmented Boundary Router
+# Issue #12: Reproducible Internal Podman Topologies
+#
+# PURPOSE & PLAN:
+# -----------------------------------------------------------------------------
+# This file will define the container image for the dual-homed boundary router
+# and firewall node bridging Subnet A and Subnet B in the segmented topology.
+#
+# PLANNED DIRECTIVES:
+# -----------------------------------------------------------------------------
+#
+# 1. Base Image:
+#    - FROM docker.io/library/alpine:3.20.3
+#    - Pin to identical verified Alpine release as the node container image.
+#
+# 2. Package Installation:
+#    - RUN apk add --no-cache bash iproute2 iptables python3 tcpdump
+#    - Provides routing table management (iproute2), filtering rules (iptables),
+#      diagnostic packet capture (tcpdump), and diagnostic scripting (python3/bash).
+#
+# 3. Directory & File Layout:
+#    - RUN mkdir -p /app/router /var/log/experiment && chmod 0755 /app/router /var/log/experiment
+#    - COPY entrypoint.sh /app/router/entrypoint.sh
+#    - RUN chmod 0755 /app/router/entrypoint.sh
+#
+# 4. Storage & Persistent Logging:
+#    - VOLUME ["/var/log/experiment"]
+#    - Declares persistent volume mount for audit trail and firewall packet logs.
+#
+# 5. Security Invariants:
+#    - Strictly NO 'EXPOSE' directives (no published container ports).
+#    - Strictly NO SSH daemon or sudo installation.
+#
+# 6. Entrypoint:
+#    - ENTRYPOINT ["/app/router/entrypoint.sh"]

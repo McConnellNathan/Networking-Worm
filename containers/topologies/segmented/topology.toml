@@ -1,0 +1,17 @@
+# Topology: Segmented Internal Network with Controlled Router Boundary
+# Issue #12: Reproducible Internal Podman Topologies
+#
+# PURPOSE & PLAN:
+# -----------------------------------------------------------------------------
+# This file will declare the segmented internal network topology for CS 585
+# experimental trials, dividing nodes across two distinct subnets joined by a
+# controlled dual-homed router/firewall container.
+#
+# ARCHITECTURE:
+# -----------------------------------------------------------------------------
+# - Subnet A: 'net-a' (10.0.1.0/24) containing node-a (10.0.1.10) and node-b (10.0.1.11).
+# - Subnet B: 'net-b' (10.0.2.0/24) containing node-c (10.0.2.10) and node-d (10.0.2.11).
+# - Boundary Router: 'boundary-router' dual-homed on net-a (10.0.1.1) and net-b (10.0.2.1).
+# - Strict isolation: Both networks created with '--internal' flag (no external routing).
+# - Router filtering modes: 'drop' (full isolation), 'filter' (port inspection), 'allow' (routed).
+#

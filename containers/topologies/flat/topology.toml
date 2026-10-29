@@ -1,0 +1,14 @@
+# Topology: Flat Internal Network
+# Issue #12: Reproducible Internal Podman Topologies
+#
+# PURPOSE & PLAN:
+# -----------------------------------------------------------------------------
+# This file will declare the baseline unsegmented flat internal network topology
+# for CS 585 experimental trials.
+#
+# ARCHITECTURE:
+# -----------------------------------------------------------------------------
+# - Single internal Podman bridge network: 'flat-net' (10.0.1.0/24).
+# - 4 experimental nodes: node-a, node-b, node-c, node-d.
+# - DNS resolution enabled across all 4 nodes by container name.
+# - Strict isolation: '--internal' flag prevents any routing to host or external LAN.
