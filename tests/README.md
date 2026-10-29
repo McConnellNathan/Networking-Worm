@@ -39,6 +39,7 @@ python -m pytest tests/integration --run-local-integration -q
 | [unit/test_executor.py](unit/test_executor.py) | Process launch failures become failure results | Mocked `Popen` |
 | [unit/test_node.py](unit/test_node.py) | Startup order, explicit submission, failed peers, cleanup, CLI defaults and validation | Mocked server/client components |
 | [integration/test_local_protocol.py](integration/test_local_protocol.py) | Literal execution, stdout, separate PID, timeout cleanup, handshake and request identity | Real local sockets and child processes |
+| [integration/test_connection_lifecycle.py](integration/test_connection_lifecycle.py) | Invalid replies require explicit reconnect; pending handshakes reserve and release capacity | Scripted TCP peer and real server |
 
 [conftest.py](conftest.py) registers `--run-local-integration` and skips marked
 tests unless it is present. [../pytest.ini](../pytest.ini) sets the discovery
@@ -69,6 +70,7 @@ For a focused execution check:
 
 ```bash
 python -m pytest tests/integration/test_local_protocol.py --run-local-integration -k timeout -q
+python -m pytest tests/integration/test_connection_lifecycle.py --run-local-integration -q
 ```
 
 Pytest generates individual cases from `parametrize`, which keeps related examples
@@ -112,7 +114,16 @@ been established for the application.
   client message must register an allowed ID; requests must match that ID.
 - `Client(host, port, node_id, timeout=...)`: `connect()` returns `HelloAck`,
   `send_code(source)` returns a correlated `ExecuteResponse`, and `close()`
-  releases the connection. Each request receives a distinct request ID.
+  releases the connection. Each request receives a distinct request ID. A response
+  timeout, malformed/truncated reply, EOF, or request-ID mismatch closes the
+  connection and raises `OSError` (including connection/timeout errors) or
+  `ProtocolError`. Submission on an invalid connection raises `ConnectionError`
+  until explicit reconnection. Valid execution-failure responses allow reuse.
+- The capacity test configures `Server(max_clients=1, handshake_timeout=5, ...)`.
+  Pending handshakes count toward capacity, excess sockets close promptly, and
+  disconnection releases the slot. Admission retries allow asynchronous cleanup;
+  they do not retry code execution. Client invalidation uses events to release a
+  late reply only after the timeout, with finite socket and thread deadlines.
 - `node.Node(node_id, peers=[(host, port), ...], ...)`: `start()`,
   `send_code(peer_id, source)`, `close()`. It composes module-level `Server` and
   `Client`, starts its server first, sends no work automatically, and closes failed
@@ -125,7 +136,7 @@ been established for the application.
 
 This intentionally small suite prioritizes framing, identity, execution results,
 timeouts, and lifecycle behavior. It is not complete acceptance coverage for
-process-group cleanup, shutdown races, concurrency limits, or demo orchestration;
+process-group cleanup, shutdown races, concurrent execution, or demo orchestration;
 add focused regressions for those when implementing their lifecycle paths.
 The integration tests run no VMs, containers, scanning, forwarding, or experiment
 topology. They do not establish isolation or a security sandbox for submitted code.

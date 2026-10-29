@@ -86,7 +86,7 @@ def server():
 
 
 def test_client_handshake_and_repeated_requests_return_correlated_statuses(server, capfd):
-    """Reuse one connection for successful and failed work with distinct request IDs."""
+    """A valid execution failure keeps the connection usable for subsequent work."""
     from protocol.client import Client
 
     client = Client(*server.address, node_id="a", timeout=3)
@@ -94,11 +94,12 @@ def test_client_handshake_and_repeated_requests_return_correlated_statuses(serve
         assert client.connect().node_id == "b"
         first = client.send_code("print('remote hello')")
         second = client.send_code("raise ValueError('remote failure')")
-        assert (first.status, second.status) == ("success", "failure")
-        assert first.request_id != second.request_id
-        assert first.node_id == second.node_id == "b"
+        third = client.send_code("print('after failure')")
+        assert (first.status, second.status, third.status) == ("success", "failure", "success")
+        assert len({first.request_id, second.request_id, third.request_id}) == 3
+        assert first.node_id == second.node_id == third.node_id == "b"
         assert second.error
-        assert capfd.readouterr().out == "remote hello\n"
+        assert capfd.readouterr().out == "remote hello\nafter failure\n"
     finally:
         client.close()
 
