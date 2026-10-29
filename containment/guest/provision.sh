@@ -111,6 +111,10 @@ if [[ -n "$CONTAINERS_SRC" ]]; then
     if command -v podman >/dev/null 2>&1; then
         echo "Building experiment-node container image as 'experiment' user..."
         su - experiment -c "podman build -t experiment-node:0.1.0 -t experiment-node:latest /home/experiment/containers/node"
+        if [[ -f /home/experiment/containers/topologies/segmented/router/Containerfile ]]; then
+            echo "Building boundary-router container image as 'experiment' user..."
+            su - experiment -c "podman build -t boundary-router:0.1.0 -t boundary-router:latest /home/experiment/containers/topologies/segmented/router"
+        fi
     fi
 fi
 
