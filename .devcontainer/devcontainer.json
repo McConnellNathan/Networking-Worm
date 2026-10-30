@@ -1,30 +1,30 @@
 {
-  "name": "Local Coding Agent",
-
-   "build": {
+  "$schema": "https://raw.githubusercontent.com/devcontainers/spec/main/schemas/devContainer.base.schema.json",
+  "name": "Agent Dev — Base — Full Access (Trusted Host)",
+  "build": {
     "dockerfile": "Containerfile",
-    "context": ".."
+    "context": "..",
+    "args": {
+      "UID": "1000",
+      "GID": "1000"
+    }
   },
-
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind,relabel=shared",
   "workspaceFolder": "/workspace",
-
+  "remoteUser": "agent",
   "runArgs": [
-    "--network=host",
-    "--security-opt=no-new-privileges"
+    "--security-opt=no-new-privileges",
+    "--network=host"
   ],
-
   "containerEnv": {
     "HOME": "/home/agent",
     "SSH_AUTH_SOCK": "/ssh-agent"
   },
-
   "mounts": [
-    "source=${localWorkspaceFolder},target=/workspace,type=bind",
-    "source=${localEnv:HOME}/.local/share/local-code-agent/home,target=/home/agent,type=bind",
+    "source=agent-home-${localWorkspaceFolderBasename},target=/home/agent,type=volume",
+    "source=${localEnv:HOME}/.config/agent-shared,target=/opt/agent-shared,type=bind,readonly,relabel=shared",
     "source=${localEnv:SSH_AUTH_SOCK},target=/ssh-agent,type=bind"
   ],
-
-  "remoteUser": "agent",
 
   "customizations": {
     "vscode": {
@@ -38,11 +38,21 @@
           "openai.chatgpt",
           "openai.codex-audio",
           "raymondcamden.languagetool",
-          "yusifaliyevpro.vscicons"
-      ]
+          "yusifaliyevpro.vscicons",
+          "sst-dev.opencode"
+      ],
+    "settings": {
+        "terminal.integrated.profiles.linux": {
+          "fish": {
+            "path": "/usr/bin/fish"
+          }
+        },
+        "terminal.integrated.defaultProfile.linux": "fish"
+      }
     }
-  }
-
+  },
+  "postCreateCommand": "bash /opt/agent-shared/devcontainer/scripts/setup-links.sh",
+  "postStartCommand": "bash /opt/agent-shared/devcontainer/scripts/setup-links.sh"
 
       
 }
