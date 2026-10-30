@@ -56,8 +56,8 @@ RUN uv tool install graphifyy \
 RUN groupadd --gid "${GID}" "${USERNAME}" \
     && useradd --uid "${UID}" --gid "${GID}" \
         --create-home --shell /usr/bin/fish "${USERNAME}" \
-    && mkdir -p /workspace \
-    && chown -R "${USERNAME}:${USERNAME}" /workspace
+    && mkdir -p "/home/${USERNAME}/.vscode-server" /workspace \
+    && chown -R "${USERNAME}:${USERNAME}" "/home/${USERNAME}" /workspace
 
 USER ${USERNAME}
 WORKDIR /workspace

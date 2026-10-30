@@ -20,6 +20,7 @@
     "HOME": "/home/agent",
     "SSH_AUTH_SOCK": "/ssh-agent"
   },
+
   "mounts": [
     "source=agent-home-${localWorkspaceFolderBasename},target=/home/agent,type=volume",
     "source=${localEnv:HOME}/.config/agent-shared,target=/opt/agent-shared,type=bind,readonly,relabel=shared",
