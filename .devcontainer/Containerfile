@@ -1,4 +1,6 @@
-FROM registry.fedoraproject.org/fedora:43
+# Standalone Fedora development image based on the author's original container.
+# Change the Fedora base tag and package set for the target project's needs.
+FROM registry.fedoraproject.org/fedora:44
 
 ARG USERNAME=agent
 ARG UID=1000
@@ -16,6 +18,7 @@ RUN dnf install -y \
     bash \
     git \
     curl \
+    wget \
     ca-certificates \
     openssh-clients \
     which \
@@ -28,12 +31,12 @@ RUN dnf install -y \
     tar \
     gzip \
     unzip \
+    xz \
     nodejs \
     npm \
-    xz \
-    uv \
     python3 \
     python3-pip \
+    uv \
     python3-pytest \
     gcc \
     gcc-c++ \

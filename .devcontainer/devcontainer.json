@@ -20,29 +20,29 @@
     "HOME": "/home/agent",
     "SSH_AUTH_SOCK": "/ssh-agent"
   },
-
   "mounts": [
-    "source=agent-home-${localWorkspaceFolderBasename},target=/home/agent,type=volume",
+    "source=agent-home-${localWorkspaceFolderBasename},target=/home/agent,type=volume,U=true",
     "source=${localEnv:HOME}/.config/agent-shared,target=/opt/agent-shared,type=bind,readonly,relabel=shared",
     "source=${localEnv:SSH_AUTH_SOCK},target=/ssh-agent,type=bind"
   ],
-
   "customizations": {
     "vscode": {
       "extensions": [
-          "abhishekkumaar.bracket-pair-colorisation-blinker",
-          "editorconfig.editorconfig",
-          "inci-august.august-themes",
-          "mathematic.vscode-pdf",
-          "ms-vscode-remote.remote-containers",
-          "ms-vscode.vs-keybindings",
-          "openai.chatgpt",
-          "openai.codex-audio",
-          "raymondcamden.languagetool",
-          "yusifaliyevpro.vscicons",
-          "sst-dev.opencode"
+        "abhishekkumaar.bracket-pair-colorisation-blinker",
+        "editorconfig.editorconfig",
+        "inci-august.august-themes",
+        "mathematic.vscode-pdf",
+        "ms-azuretools.vscode-containers",
+        "ms-vscode-remote.remote-containers",
+        "ms-vscode.vs-keybindings",
+        "openai.chatgpt",
+        "openai.codex-audio",
+        "raymondcamden.languagetool",
+        "sst-dev.opencode",
+        "yusifaliyevpro.vscicons"
+        
       ],
-    "settings": {
+      "settings": {
         "terminal.integrated.profiles.linux": {
           "fish": {
             "path": "/usr/bin/fish"
@@ -52,8 +52,6 @@
       }
     }
   },
-  "postCreateCommand": "bash /opt/agent-shared/devcontainer/scripts/setup-links.sh",
-  "postStartCommand": "bash /opt/agent-shared/devcontainer/scripts/setup-links.sh"
-
-      
+  "postCreateCommand": "bash /opt/agent-shared/scripts/setup-links.sh",
+  "postStartCommand": "bash /opt/agent-shared/scripts/setup-links.sh"
 }
