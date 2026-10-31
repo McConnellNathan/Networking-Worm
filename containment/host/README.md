@@ -141,6 +141,26 @@ with ProjectVMManager() as manager:
     manager.create_and_define_vm()
 ```
 
+### Provisioning vs. Experiment Mode Commands
+
+```bash
+# Ensure libvirt default NAT network is active (required for provisioning mode)
+virsh -c qemu:///system net-start default 2>/dev/null || true
+
+# Check current VM definition, running state, mode, and isolation
+python3 -m containment.host.vm status
+
+# Start the VM in provisioning mode (with a temporary virtio NAT NIC)
+python3 -m containment.host.vm start --mode provisioning
+
+# Detach the provisioning NIC and transition back to experiment mode
+python3 -m containment.host.vm detach-nic
+
+# Switch between modes explicitly
+python3 -m containment.host.vm set-mode experiment
+python3 -m containment.host.vm set-mode provisioning
+```
+
 `start_vm()` alone requires an existing domain. The CLI `start` action creates
 one if absent, then performs startup validation. No manager method changes
 host networking. Use `virsh -c qemu:///system console fedora-server` for the

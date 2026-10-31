@@ -1,0 +1,17 @@
+[Unit]
+Description=Networking-Worm Internal Experiment Environment
+Documentation=https://github.com/McConnellNathan/Networking-Worm
+After=network.target
+# Refuse to start if mode file is missing or in provisioning mode
+ConditionPathExists=/etc/containment/mode
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Fail-closed check: verify mode is experiment and zero external routes exist
+ExecStartPre=/usr/local/bin/guest-control check-experiment-mode
+ExecStart=/bin/true
+
+[Install]
+# Kept disabled during provisioning; enabled only when transitioning to experiment mode.
+WantedBy=multi-user.target

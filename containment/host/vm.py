@@ -36,6 +36,11 @@ class UnsafeDomainError(VMError):
     """An existing domain does not match the project's restricted definition."""
 
 
+MODE_EXPERIMENT = "experiment"
+MODE_PROVISIONING = "provisioning"
+VALID_MODES = (MODE_EXPERIMENT, MODE_PROVISIONING)
+
+
 class ProjectVMManager:
     """Own a lazily opened libvirt connection for one configured VM.
 
@@ -44,7 +49,7 @@ class ProjectVMManager:
     invoking create_disk_image(), create_and_define_vm(), or start_vm() directly.
     """
 
-    def __init__(self, config_path=preflight.DEFAULT_CONFIG_PATH):
+    def __init__(self, config_path=preflight.DEFAULT_CONFIG_PATH, mode=None):
         self.settings = preflight.load_vm_config(config_path)
         self.config = self.settings["vm"]
         self.vm_name = self.config["name"]
@@ -62,6 +67,12 @@ class ProjectVMManager:
             raise preflight.ConfigurationError("'vm.base_image_path' must be absolute.")
         if Path(self.base_image) == Path(self._get_target_disk_path()):
             raise preflight.ConfigurationError("Base image and overlay must be different files.")
+        self.mode = mode if mode is not None else self.config.get("mode", MODE_EXPERIMENT)
+        if self.mode not in VALID_MODES:
+            raise preflight.ConfigurationError(
+                f"Invalid mode '{self.mode}'; must be '{MODE_EXPERIMENT}' or '{MODE_PROVISIONING}'."
+            )
+        self.provisioning_network = self.config.get("provisioning_network", "default")
         self.uri = "qemu:///system"
         self.conn = None
 
@@ -181,13 +192,18 @@ class ProjectVMManager:
             raise ImageValidationError(f"Cannot publish overlay '{target}': {e}") from e
         return str(target)
 
-    def _generate_domain_xml(self, disk_path: str):
-        """Generate escaped KVM XML with one disk, PTY console, and no NICs."""
+    def _generate_domain_xml(self, disk_path: str, uuid: str = None):
+        """Generate escaped KVM XML with one disk, PTY console, and zero or one NIC.
+
+        In experiment mode, zero network interfaces are generated.
+        In provisioning mode, attaches a single isolated virtio NAT interface.
+        """
         emulator = shutil.which("qemu-system-x86_64")
         if emulator is None:
             raise preflight.DependencyError("Required executable 'qemu-system-x86_64' is not on PATH.")
-        root = ET.fromstring("""<domain type='kvm'>
-          <name/><memory unit='KiB'/><currentMemory unit='KiB'/>
+        uuid_element = f"<uuid>{uuid}</uuid>" if uuid else ""
+        root = ET.fromstring(f"""<domain type='kvm'>
+          <name/>{uuid_element}<memory unit='KiB'/><currentMemory unit='KiB'/>
           <vcpu placement='static'/>
           <os><type arch='x86_64' machine='q35'>hvm</type><boot dev='hd'/></os>
           <features><acpi/><apic/></features>
@@ -205,23 +221,30 @@ class ProjectVMManager:
             root.find(tag).text = str(value)
         root.find("devices/emulator").text = emulator
         root.find("devices/disk/source").set("file", disk_path)
+        if self.mode == MODE_PROVISIONING:
+            devices = root.find("devices")
+            iface = ET.SubElement(devices, "interface", type="network")
+            ET.SubElement(iface, "source", network=self.provisioning_network)
+            ET.SubElement(iface, "model", type="virtio")
         return ET.tostring(root, encoding="unicode")
 
-    def _validate_domain_xml(self, xml):
+    def _validate_domain_xml(self, xml, allow_any_mode: bool = False):
         """Reject unknown device channels and mismatched configured resources.
 
         Libvirt may add UUIDs, addresses, controllers, labels, a balloon,
         PS/2 inputs, disabled audio, and an iTCO watchdog.
-        This deliberately narrow policy rejects provisioning NICs and QEMU XML
-        extensions instead of attempting to prove arbitrary XML safe.
+        In experiment mode, all network interfaces are strictly prohibited.
+        In provisioning mode, exactly one approved virtio NAT NIC is permitted.
         """
         try:
             root = ET.fromstring(xml)
         except (ET.ParseError, TypeError) as e:
             raise UnsafeDomainError("Cannot parse existing domain XML.") from e
         allowed = set("domain name uuid memory currentMemory vcpu os type boot features acpi apic cpu clock timer on_poweroff on_reboot on_crash devices emulator disk driver source target serial console rng backend controller model memballoon input audio watchdog alias address resource partition seclabel label imagelabel baselabel backingStore format".split())
-        if any(node.tag not in allowed for node in root.iter()):
-            raise UnsafeDomainError("Domain contains an unexpected device, network interface, or XML extension.")
+        allowed.update(("interface", "mac", "link"))
+        unexpected = sorted({node.tag for node in root.iter() if node.tag not in allowed})
+        if unexpected:
+            raise UnsafeDomainError(f"Domain contains unexpected XML element(s): {', '.join(unexpected)}.")
         if root.tag != "domain" or root.get("type") != "kvm" or root.findtext("name") != self.vm_name:
             raise UnsafeDomainError("Domain identity or virtualization type differs from configuration.")
         for tag, required in (("memory", self.memory_kb), ("currentMemory", self.memory_kb), ("vcpu", self.vcpus)):
@@ -243,8 +266,38 @@ class ProjectVMManager:
         if len(cpus) != 1 or cpus[0].get("mode") != "host-passthrough":
             raise UnsafeDomainError("Domain CPU mode differs from configuration.")
         devices = root.findall("devices")
-        if len(devices) != 1 or any(node.tag not in {"emulator", "disk", "serial", "console", "rng", "controller", "memballoon", "input", "audio", "watchdog"} for node in devices[0]):
+        allowed_device_tags = {"emulator", "disk", "serial", "console", "rng", "controller", "memballoon", "input", "audio", "watchdog", "interface"}
+        if len(devices) != 1 or any(node.tag not in allowed_device_tags for node in devices[0]):
             raise UnsafeDomainError("Domain contains unexpected devices.")
+        interfaces = root.findall(".//interface")
+        if not allow_any_mode and self.mode == MODE_EXPERIMENT:
+            if interfaces:
+                raise UnsafeDomainError(
+                    f"Experiment mode prohibits network interfaces, but found {len(interfaces)} attached interface(s). "
+                    "Run 'python3 -m containment.host.vm detach-nic' to detach the interface, "
+                    "or specify '--mode provisioning' if you intend to run in provisioning mode."
+                )
+        elif not allow_any_mode and self.mode == MODE_PROVISIONING:
+            if len(interfaces) != 1:
+                raise UnsafeDomainError(f"Provisioning mode permits exactly one provisioning interface, found {len(interfaces)}.")
+            iface = interfaces[0]
+            source = iface.find("source")
+            model = iface.find("model")
+            if (iface.get("type") != "network"
+                    or source is None or source.get("network") != self.provisioning_network
+                    or model is None or model.get("type") != "virtio"):
+                raise UnsafeDomainError("Provisioning interface differs from approved virtio NAT network configuration.")
+        else:
+            if len(interfaces) > 1:
+                raise UnsafeDomainError(f"Domain contains unexpected interface count: {len(interfaces)}.")
+            if len(interfaces) == 1:
+                iface = interfaces[0]
+                source = iface.find("source")
+                model = iface.find("model")
+                if (iface.get("type") != "network"
+                        or source is None or source.get("network") != self.provisioning_network
+                        or model is None or model.get("type") != "virtio"):
+                    raise UnsafeDomainError("Provisioning interface differs from approved virtio NAT network configuration.")
         inputs = root.findall("devices/input")
         if (len(inputs) > 2
                 or len(root.findall(".//input")) != len(inputs)
@@ -295,12 +348,12 @@ class ProjectVMManager:
             if backend.get("model") != "random" or backend.text != "/dev/urandom":
                 raise UnsafeDomainError("Unexpected RNG backend.")
 
-    def _validate_domain(self, domain):
+    def _validate_domain(self, domain, allow_any_mode: bool = False):
         import libvirt
         try:
             # Validate both definitions: a safe live VM can have an unsafe next boot.
             for flags in (0, libvirt.VIR_DOMAIN_XML_INACTIVE):
-                self._validate_domain_xml(domain.XMLDesc(flags))
+                self._validate_domain_xml(domain.XMLDesc(flags), allow_any_mode=allow_any_mode)
         except libvirt.libvirtError as e:
             raise VMError(f"Cannot inspect domain '{self.vm_name}': {e}") from e
 
@@ -320,15 +373,24 @@ class ProjectVMManager:
         self._preflight()
         domain = self.get_domain()
         if domain is not None:
-            self._validate_domain(domain)
             import libvirt
             try:
                 active = domain.isActive()
             except libvirt.libvirtError as e:
                 raise VMError(f"Cannot inspect domain state '{self.vm_name}': {e}") from e
+
+            # If existing domain is shut off and in experiment mode, but caller requested
+            # provisioning mode, synchronize the domain to provisioning mode.
+            if self.mode == MODE_PROVISIONING and not active:
+                try:
+                    self._validate_domain(domain)
+                except UnsafeDomainError:
+                    self.set_mode(MODE_PROVISIONING)
+                    domain = self.get_domain()
+
+            self._validate_domain(domain)
             if not active:
-                self._validate_base_image()
-                self._validate_image(Path(self._get_target_disk_path()), overlay=True)
+                self._create_disk_image()
             return domain
         disk_path = self._create_disk_image()
         xml = self._generate_domain_xml(disk_path)
@@ -366,7 +428,7 @@ class ProjectVMManager:
         if domain is None:
             print(f"Domain '{self.vm_name}' does not exist; nothing to stop.")
             return
-        self._validate_domain(domain)
+        self._validate_domain(domain, allow_any_mode=True)
         import libvirt
         try:
             if domain.isActive():
@@ -376,6 +438,79 @@ class ProjectVMManager:
                     domain.shutdown()
         except libvirt.libvirtError as e:
             raise VMError(f"Cannot stop domain '{self.vm_name}': {e}") from e
+
+    def set_mode(self, mode: str):
+        """Set the manager mode and synchronize domain definition if existing."""
+        if mode not in VALID_MODES:
+            raise preflight.ConfigurationError(
+                f"Invalid mode '{mode}'; must be '{MODE_EXPERIMENT}' or '{MODE_PROVISIONING}'."
+            )
+        self.mode = mode
+        domain = self.get_domain()
+        if domain is not None:
+            try:
+                active = domain.isActive()
+            except Exception as e:
+                raise VMError(f"Cannot inspect domain state '{self.vm_name}': {e}") from e
+            if active and self.mode == MODE_EXPERIMENT:
+                raise VMError(
+                    f"Cannot switch domain '{self.vm_name}' to experiment mode while running. "
+                    "Stop the domain before detaching the provisioning interface."
+                )
+            target = self._get_target_disk_path()
+            if not os.path.lexists(target):
+                self._create_disk_image()
+            try:
+                uuid = domain.UUIDString()
+            except Exception:
+                uuid = None
+            xml = self._generate_domain_xml(target, uuid=uuid)
+            self._validate_domain_xml(xml)
+            try:
+                domain = self.conn.defineXML(xml)
+            except Exception as e:
+                raise VMError(f"Failed to redefine domain '{self.vm_name}' in {self.mode} mode: {e}") from e
+            if domain is None:
+                raise VMError(f"Failed to redefine domain '{self.vm_name}' in {self.mode} mode.")
+            self._validate_domain(domain)
+        return self.mode
+
+    def detach_provisioning_nic(self):
+        """Detach the provisioning interface and enter verified experiment mode."""
+        return self.set_mode(MODE_EXPERIMENT)
+
+    def status(self):
+        """Return the domain, mode, and network isolation status."""
+        domain = self.get_domain()
+        disk_path = Path(self._get_target_disk_path())
+        result = {
+            "vm_name": self.vm_name,
+            "configured_mode": self.mode,
+            "domain_defined": domain is not None,
+            "disk_exists": disk_path.is_file(),
+            "is_active": False,
+            "interfaces": [],
+            "isolated": False,
+        }
+        if domain is not None:
+            try:
+                result["is_active"] = domain.isActive()
+                xml = domain.XMLDesc(0)
+                root = ET.fromstring(xml)
+                interfaces = []
+                for iface in root.findall(".//interface"):
+                    source = iface.find("source")
+                    model = iface.find("model")
+                    interfaces.append({
+                        "type": iface.get("type"),
+                        "network": source.get("network") if source is not None else None,
+                        "model": model.get("type") if model is not None else None,
+                    })
+                result["interfaces"] = interfaces
+                result["isolated"] = len(interfaces) == 0
+            except Exception as e:
+                raise VMError(f"Cannot inspect domain status '{self.vm_name}': {e}") from e
+        return result
 
     def close(self):
         """Release the owned connection once; repeated calls do nothing."""
@@ -402,17 +537,34 @@ class ProjectVMManager:
 def main(argv=None):
     """Dispatch before mutation; stop commands never take the creation path."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", nargs="?", default="create", choices=("create", "start", "stop", "force-stop"))
+    parser.add_argument("action", nargs="?", default="create",
+                        choices=("create", "start", "stop", "force-stop", "detach-nic", "set-mode", "status"))
+    parser.add_argument("--mode", choices=VALID_MODES, default=None,
+                        help="Operating mode: 'experiment' (default, isolated) or 'provisioning'")
     parser.add_argument("--config", type=Path, default=preflight.DEFAULT_CONFIG_PATH)
+    parser.add_argument("target_mode", nargs="?", choices=VALID_MODES, default=None,
+                        help="Target mode for 'set-mode' action")
     args = parser.parse_args(argv)
     try:
-        with ProjectVMManager(args.config) as manager:
+        with ProjectVMManager(args.config, mode=args.mode) as manager:
             if args.action in ("create", "start"):
                 manager.create_and_define_vm()
                 if args.action == "start":
                     manager.start_vm()
-            else:
-                manager.stop_vm(force=args.action == "force-stop")
+            elif args.action == "stop":
+                manager.stop_vm(force=False)
+            elif args.action == "force-stop":
+                manager.stop_vm(force=True)
+            elif args.action == "detach-nic":
+                manager.detach_provisioning_nic()
+                print(f"[VM OK] Detached provisioning NIC; '{manager.vm_name}' is in experiment mode.")
+            elif args.action == "set-mode":
+                target = args.target_mode or args.mode or MODE_EXPERIMENT
+                manager.set_mode(target)
+                print(f"[VM OK] Domain '{manager.vm_name}' set to {target} mode.")
+            elif args.action == "status":
+                status = manager.status()
+                print(f"[VM STATUS] {json.dumps(status, indent=2)}")
     except (preflight.PreflightError, VMError) as e:
         print(f"[VM FAIL] {e}", file=sys.stderr)
         for note in getattr(e, "__notes__", ()):
