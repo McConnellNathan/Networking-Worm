@@ -19,9 +19,21 @@ import xml.etree.ElementTree as ET
 
 if __package__:
     from . import preflight
+    from .isolation import (
+        IsolationError,
+        audit_domain_interfaces,
+        format_isolation_summary,
+        verify_domain_isolation,
+    )
 else:  # Preserve direct script execution as well as python -m containment.host.vm.
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from containment.host import preflight
+    from containment.host.isolation import (
+        IsolationError,
+        audit_domain_interfaces,
+        format_isolation_summary,
+        verify_domain_isolation,
+    )
 
 
 class VMError(RuntimeError):
@@ -32,7 +44,7 @@ class ImageValidationError(VMError):
     """An image is unverified, inconsistent, or incompatible with configuration."""
 
 
-class UnsafeDomainError(VMError):
+class UnsafeDomainError(VMError, IsolationError):
     """An existing domain does not match the project's restricted definition."""
 
 
@@ -269,35 +281,15 @@ class ProjectVMManager:
         allowed_device_tags = {"emulator", "disk", "serial", "console", "rng", "controller", "memballoon", "input", "audio", "watchdog", "interface"}
         if len(devices) != 1 or any(node.tag not in allowed_device_tags for node in devices[0]):
             raise UnsafeDomainError("Domain contains unexpected devices.")
-        interfaces = root.findall(".//interface")
-        if not allow_any_mode and self.mode == MODE_EXPERIMENT:
-            if interfaces:
-                raise UnsafeDomainError(
-                    f"Experiment mode prohibits network interfaces, but found {len(interfaces)} attached interface(s). "
-                    "Run 'python3 -m containment.host.vm detach-nic' to detach the interface, "
-                    "or specify '--mode provisioning' if you intend to run in provisioning mode."
-                )
-        elif not allow_any_mode and self.mode == MODE_PROVISIONING:
-            if len(interfaces) != 1:
-                raise UnsafeDomainError(f"Provisioning mode permits exactly one provisioning interface, found {len(interfaces)}.")
-            iface = interfaces[0]
-            source = iface.find("source")
-            model = iface.find("model")
-            if (iface.get("type") != "network"
-                    or source is None or source.get("network") != self.provisioning_network
-                    or model is None or model.get("type") != "virtio"):
-                raise UnsafeDomainError("Provisioning interface differs from approved virtio NAT network configuration.")
-        else:
-            if len(interfaces) > 1:
-                raise UnsafeDomainError(f"Domain contains unexpected interface count: {len(interfaces)}.")
-            if len(interfaces) == 1:
-                iface = interfaces[0]
-                source = iface.find("source")
-                model = iface.find("model")
-                if (iface.get("type") != "network"
-                        or source is None or source.get("network") != self.provisioning_network
-                        or model is None or model.get("type") != "virtio"):
-                    raise UnsafeDomainError("Provisioning interface differs from approved virtio NAT network configuration.")
+        try:
+            verify_domain_isolation(
+                xml,
+                mode=self.mode,
+                allowed_network=self.provisioning_network,
+                allow_any_mode=allow_any_mode,
+            )
+        except IsolationError as exc:
+            raise UnsafeDomainError(str(exc)) from exc
         inputs = root.findall("devices/input")
         if (len(inputs) > 2
                 or len(root.findall(".//input")) != len(inputs)
@@ -418,6 +410,12 @@ class ProjectVMManager:
                 return
             self._validate_base_image()
             self._validate_image(Path(self._get_target_disk_path()), overlay=True)
+            report = verify_domain_isolation(
+                domain.XMLDesc(0),
+                mode=self.mode,
+                allowed_network=self.provisioning_network,
+            )
+            print(format_isolation_summary(report))
             domain.create()
         except libvirt.libvirtError as e:
             raise VMError(f"Cannot start domain '{self.vm_name}': {e}") from e
@@ -477,7 +475,15 @@ class ProjectVMManager:
 
     def detach_provisioning_nic(self):
         """Detach the provisioning interface and enter verified experiment mode."""
-        return self.set_mode(MODE_EXPERIMENT)
+        mode = self.set_mode(MODE_EXPERIMENT)
+        domain = self.get_domain()
+        if domain is not None:
+            try:
+                report = verify_domain_isolation(domain.XMLDesc(0), mode=MODE_EXPERIMENT)
+                print(format_isolation_summary(report))
+            except Exception:
+                pass
+        return mode
 
     def status(self):
         """Return the domain, mode, and network isolation status."""
@@ -496,16 +502,7 @@ class ProjectVMManager:
             try:
                 result["is_active"] = domain.isActive()
                 xml = domain.XMLDesc(0)
-                root = ET.fromstring(xml)
-                interfaces = []
-                for iface in root.findall(".//interface"):
-                    source = iface.find("source")
-                    model = iface.find("model")
-                    interfaces.append({
-                        "type": iface.get("type"),
-                        "network": source.get("network") if source is not None else None,
-                        "model": model.get("type") if model is not None else None,
-                    })
+                interfaces = audit_domain_interfaces(xml)
                 result["interfaces"] = interfaces
                 result["isolated"] = len(interfaces) == 0
             except Exception as e:
