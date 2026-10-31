@@ -1,0 +1,26 @@
+# Minimal, reproducible router/firewall image for segmented CS 585 topologies.
+# Pinned to alpine:3.20.3 matching node container image.
+FROM docker.io/library/alpine:3.20.3
+
+# Install routing table management, packet filtering, and diagnostic tools
+RUN apk add --no-cache \
+    bash \
+    iproute2 \
+    iptables \
+    python3 \
+    tcpdump
+
+# Create router application and experiment log directories
+RUN mkdir -p /app/router /var/log/experiment && \
+    chmod 0755 /app/router /var/log/experiment
+
+# Copy router entrypoint script
+COPY entrypoint.sh /app/router/entrypoint.sh
+RUN chmod 0755 /app/router/entrypoint.sh
+
+WORKDIR /app/router
+
+# Persistent volume for experiment and firewall logs
+VOLUME ["/var/log/experiment"]
+
+ENTRYPOINT ["/app/router/entrypoint.sh"]

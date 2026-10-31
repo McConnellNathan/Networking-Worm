@@ -1,0 +1,43 @@
+# Topology: Flat Internal Network
+
+[topology]
+name = "flat"
+description = "Baseline four-node unsegmented flat internal network"
+experiment_id = "default"
+
+[networks.flat-net]
+subnet = "10.0.1.0/24"
+gateway = "10.0.1.1"
+internal = true
+
+[nodes.node-a]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.10"
+hostname = "node-a"
+volumes = ["experiment-logs-node-a:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-a", EXPERIMENT_ID = "default" }
+
+[nodes.node-b]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.11"
+hostname = "node-b"
+volumes = ["experiment-logs-node-b:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-b", EXPERIMENT_ID = "default" }
+
+[nodes.node-c]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.12"
+hostname = "node-c"
+volumes = ["experiment-logs-node-c:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-c", EXPERIMENT_ID = "default" }
+
+[nodes.node-d]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.13"
+hostname = "node-d"
+volumes = ["experiment-logs-node-d:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-d", EXPERIMENT_ID = "default" }
