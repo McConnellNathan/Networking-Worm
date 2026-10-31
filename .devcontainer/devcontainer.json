@@ -55,4 +55,3 @@
   "postCreateCommand": "bash /opt/agent-shared/scripts/setup-links.sh",
   "postStartCommand": "bash /opt/agent-shared/scripts/setup-links.sh"
 }
-2
