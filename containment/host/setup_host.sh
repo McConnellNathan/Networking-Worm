@@ -222,12 +222,6 @@ if [[ -d "$GUEST_DIR" ]]; then
         )
     fi
 fi
-if [[ -d "${SCRIPT_DIR}/../../containers" ]]; then
-    CONTAINERS_DIR="$(cd "${SCRIPT_DIR}/../../containers" && pwd)"
-    CUSTOMIZE_ARGS+=(
-        --copy-in "${CONTAINERS_DIR}:/root/"
-    )
-fi
 CUSTOMIZE_ARGS+=(
     --run-command 'systemctl disable initial-setup.service initial-setup-text.service 2>/dev/null || true'
     --run-command 'systemctl disable containment-experiment.service 2>/dev/null || true'
