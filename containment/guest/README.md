@@ -56,7 +56,7 @@ A systemd unit for the internal experiment environment:
 - The unit is disabled by default during provisioning.
 
 ### 3. `provision.sh`
-A single script that automates package installation (`python3`, `podman`, `iproute`, `iputils`, `tcpdump`), configures the dedicated non-root `experiment` user, sets up rootless Podman with systemd lingering, builds the `experiment-node` container image, installs guest control scripts, and optionally caches container images for offline experiment execution:
+A single script that automates package installation (`python3`, `podman`, `iproute`, `iputils`, `tcpdump`), installs guest control scripts, and optionally caches container images for offline experiment execution:
 
 ```bash
 # Standard package installation & guest control setup
@@ -64,27 +64,4 @@ bash containment/guest/provision.sh
 
 # Provision and cache container images in one step
 bash containment/guest/provision.sh --cache-image docker.io/library/alpine:latest
-```
-
-### 4. Rootless Podman & Dedicated `experiment` User
-To enforce defense-in-depth, experimental nodes never run under the guest's root user:
-- **Dedicated Non-Root User**: `experiment` (UID 1001, GID 1001, no `sudo` / `wheel` membership).
-- **Subordinate UID/GID Allocations**: Configured in `/etc/subuid` and `/etc/subgid` (e.g. `experiment:100000:65536`) to grant a private subordinate namespace for rootless containers.
-- **Systemd Lingering**: Enabled via `loginctl enable-linger experiment` so user systemd services and rootless Podman containers remain active after logout or headless startup.
-- **Node Container Image**: The `experiment-node:0.1.0` image is built into the `experiment` user's rootless container storage. Within each node container, processes run as `nodeuser` (UID 1000).
-
-To interact with rootless Podman as the `experiment` user:
-```bash
-su - experiment
-podman images
-podman run --rm experiment-node:latest whoami
-# Output: nodeuser
-
-podman run --rm experiment-node:latest id
-# Output: uid=1000(nodeuser) gid=1000(nodeuser)
-
-podman run --rm experiment-node:latest python3 --version
-# Output: Python 3.12.x
-
-podman run --rm --network none experiment-node:latest ping -c 1 127.0.0.1
 ```
