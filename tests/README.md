@@ -1,9 +1,9 @@
 # Protocol tests
 
-These tests specify the agreed source-carrying protocol. Application modules are
-not implemented. Imports are inside tests so collection can succeed before those
-modules exist. Missing-module failures are bootstrap failures, **not behavioral
-RED evidence**. Do not skip or xfail them to make the suite green.
+These tests verify the implemented source-carrying protocol. Unit checks use
+in-memory streams and mocked boundaries; opt-in integration checks use loopback
+sockets and benign child processes. Missing-module failures are bootstrap
+failures, **not behavioral RED evidence**.
 
 ## Running the suite
 
@@ -37,6 +37,9 @@ python -m pytest tests/integration --run-local-integration -q
 | [unit/test_messages.py](unit/test_messages.py) | Frozen fields on all four message types | Dataclasses |
 | [unit/test_framing.py](unit/test_framing.py) | Round trips, adjacent frames, fragmented reads, validation, EOF, size limit | In-memory binary streams |
 | [unit/test_executor.py](unit/test_executor.py) | Process launch failures become failure results | Mocked `Popen` |
+| [unit/test_lifecycle.py](unit/test_lifecycle.py) | Thread-start failure and close racing with handshake | Mocked boundaries and synchronized threads |
+| [unit/test_validation.py](unit/test_validation.py) | Loopback-only addresses and finite positive deadlines | Constructors only |
+| [integration/test_resource_lifecycle.py](integration/test_resource_lifecycle.py) | Descendants, launch/shutdown races, concurrency, active shutdown, default timeout, admission deadline | Benign local children and sockets |
 | [unit/test_node.py](unit/test_node.py) | Startup order, explicit submission, failed peers, cleanup, CLI defaults and validation | Mocked server/client components |
 | [integration/test_local_protocol.py](integration/test_local_protocol.py) | Literal execution, stdout, separate PID, timeout cleanup, handshake and request identity | Real local sockets and child processes |
 | [integration/test_connection_lifecycle.py](integration/test_connection_lifecycle.py) | Invalid replies require explicit reconnect; pending handshakes reserve and release capacity | Scripted TCP peer and real server |
@@ -75,9 +78,8 @@ python -m pytest tests/integration/test_connection_lifecycle.py --run-local-inte
 
 Pytest generates individual cases from `parametrize`, which keeps related examples
 together without duplicating test bodies. `F` means a test failed, `E` means setup
-or teardown failed, and `s` means a test was skipped. Before implementation,
-`ModuleNotFoundError` for `protocol` or `node` is expected. No GREEN result has
-been established for the application.
+or teardown failed, and `s` means a test was skipped. The implementation and its verification record are described in
+[the messaging plan](../plan/messaging-implimentation.md#implementation-verification).
 
 ## Fixtures and cleanup
 
@@ -134,9 +136,9 @@ been established for the application.
 
 ## Coverage limits
 
-This intentionally small suite prioritizes framing, identity, execution results,
-timeouts, and lifecycle behavior. It is not complete acceptance coverage for
-process-group cleanup, shutdown races, concurrent execution, or demo orchestration;
-add focused regressions for those when implementing their lifecycle paths.
+The suite covers framing, identity, execution results, timeout delivery, process-group
+cleanup, shutdown/launch races, concurrency, bounded admission, configuration and
+CLI demo orchestration. It targets Python on Linux/POSIX. It does not prove
+containment against deliberately escaping code or verify real experiment isolation.
 The integration tests run no VMs, containers, scanning, forwarding, or experiment
-topology. They do not establish isolation or a security sandbox for submitted code.
+topology.

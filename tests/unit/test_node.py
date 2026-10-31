@@ -108,3 +108,86 @@ def test_cli_rejects_invalid_listen_ports(port):
     with pytest.raises(SystemExit) as error:
         parse_args(["--node-id", "a", "--listen-port", port])
     assert error.value.code == 2
+
+
+@pytest.mark.parametrize('options', [
+    {'node_id': ''}, {'node_id': 'a', 'host': '0.0.0.0'},
+    {'node_id': 'a', 'peers': [('192.0.2.1', 6001)]},
+    {'node_id': 'a', 'peers': [('127.0.0.1', 0)]},
+    {'node_id': 'a', 'peers': [('127.0.0.1', 6001)] * 2},
+    {'node_id': 'a', 'peers': [('127.0.0.1', 6000)]},
+])
+def test_node_rejects_invalid_configuration_before_networking(components, options):
+    node, _, _ = components
+    with pytest.raises(ValueError):
+        node.Node(**options)
+    node.Server.assert_not_called()
+    node.Client.assert_not_called()
+
+
+@pytest.mark.parametrize('peer_id', ['a', 'b'])
+def test_self_or_duplicate_peer_identity_is_closed_and_reported(components, peer_id):
+    node, _, first = components
+    second = Mock(spec=['connect', 'close', 'send_code'])
+    second.connect.return_value = Mock(node_id=peer_id)
+    node.Client.side_effect = [first, second]
+    instance = node.Node('a', peers=[('127.0.0.1', 6001), ('127.0.0.1', 6002)])
+    try:
+        instance.start()
+        assert second.close.called
+        assert ('127.0.0.1', 6002) in instance.peer_errors
+        instance.send_code('b', 'pass')
+        first.send_code.assert_called_once_with('pass')
+    finally:
+        instance.close()
+
+
+@pytest.mark.parametrize('demo', [None, 'fibonacci_10', 'hello_world', 'sum_1_to_10'])
+def test_cli_demo_is_explicit_and_sends_source_once_per_peer(monkeypatch, capsys, demo):
+    import node
+    from protocol.examples import EXAMPLES
+    instance = Mock()
+    instance.clients = {'b': Mock(), 'c': Mock()}
+    instance.send_code.return_value = Mock(status='success', error=None)
+    monkeypatch.setattr(node, 'Node', Mock(return_value=instance))
+    # End the interactive wait immediately without opening sockets.
+    monkeypatch.setattr(node, 'wait_for_shutdown', Mock())
+    args = ['--node-id', 'a']
+    if demo:
+        args += ['--demo', demo]
+    assert node.main(args) == 0
+    instance.start.assert_called_once()
+    instance.close.assert_called_once()
+    if demo:
+        assert instance.send_code.call_args_list == [
+            (('b', EXAMPLES[demo]),), (('c', EXAMPLES[demo]),),
+        ]
+        assert 'b: success' in capsys.readouterr().out
+    else:
+        instance.send_code.assert_not_called()
+
+
+def test_cli_installs_shutdown_handlers_before_startup(monkeypatch):
+    import signal
+    import node
+    installed = {}
+
+    def install(signum, handler):
+        previous = installed.get(signum, signal.SIG_DFL)
+        installed[signum] = handler
+        return previous
+
+    instance = Mock()
+    instance.clients = {}
+
+    def startup():
+        assert callable(installed.get(signal.SIGTERM)), 'startup has no SIGTERM cleanup handler'
+        installed[signal.SIGTERM](signal.SIGTERM, None)
+
+    instance.start.side_effect = startup
+    monkeypatch.setattr(node.signal, 'signal', install)
+    monkeypatch.setattr(node, 'Node', Mock(return_value=instance))
+    monkeypatch.setattr(node, 'wait_for_shutdown', Mock())
+    assert node.main(['--node-id', 'a']) == 0
+    instance.close.assert_called_once()
+    assert installed[signal.SIGTERM] == signal.SIG_DFL

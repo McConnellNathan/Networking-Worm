@@ -2,6 +2,54 @@
 
 This repository contains our networking worm class project and the experiments we build around it.
 
+## Messaging node
+
+The Python standard-library implementation in [node.py](node.py) connects explicit
+peers over loopback and executes source only on request. Python 3.10+ is required.
+Start a receiving node first:
+
+```bash
+python node.py --node-id node-b --listen-port 6001 --allow-node-id node-a
+```
+
+Then connect another node, without submitting any work:
+
+```bash
+python node.py --node-id node-a --listen-port 6000 --peer 127.0.0.1:6001
+```
+
+Repeat `--peer IP:PORT` and `--allow-node-id ID` for additional peers. An empty
+inbound allowlist denies all registrations. Listening defaults to port 6000.
+Only literal loopback IPs are accepted. Node IDs are labels, not authentication.
+Start listeners before their clients; failed peers are reported without disabling
+other connections. There is no automatic reconnection or execution retry.
+
+Work requires an explicit `Node.send_code(peer_id, source)` call or an opt-in
+`--demo hello_world`, `--demo fibonacci_10`, or `--demo sum_1_to_10` flag. A demo
+sends its literal source once per connected peer and prints the execution status;
+worker stdout/stderr appear in the receiving terminal. Both numerical demos print
+`55`. Normal startup sends no execution requests. Stop nodes with Ctrl-C or SIGTERM.
+
+`Server` exposes `max_clients` (16), `handshake_timeout` (2 seconds),
+`socket_timeout` (10 seconds per incoming frame, including idle time),
+`execution_timeout` (5 seconds), `cleanup_timeout` (2 seconds), and
+`shutdown_timeout` (4 seconds for thread joins). Pending handshakes count toward
+the connection limit. `Client(timeout=10)` serializes requests and invalidates
+its connection after transport or correlation failures. Call `connect()` explicitly
+to use a fresh connection. Shorter response deadlines can leave an uncertain
+execution outcome. Valid execution failures keep the connection usable.
+
+Submitted source runs in a fresh isolated Python interpreter with the server user's
+permissions. **This is not a security sandbox.** POSIX process groups clean up
+workers and descendants, but do not contain code that deliberately escapes them.
+Actual experiments, including loopback experiments and demos used in an experiment,
+require independently verified isolation. The development container uses host
+networking; loopback validation does not establish isolation. This implementation
+does not provision isolation or enable cross-machine experiments.
+
+See the [implementation plan](plan/messaging-implimentation.md) for the protocol
+contract and [test guide](tests/README.md) for focused and opt-in local checks.
+
 ## Team GitHub Workflow
 
 We will use **GitHub Issues** to track work and **Pull Requests (PRs)** to review changes before they are added to `main`.
