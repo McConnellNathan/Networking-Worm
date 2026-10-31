@@ -137,3 +137,50 @@ def test_pending_handshake_consumes_capacity_and_disconnect_releases_it():
             time.sleep(0.01)
     finally:
         server.close()
+
+
+@pytest.mark.parametrize('owner', ['client', 'node'])
+def test_close_interrupts_handshake_without_waiting_for_acknowledgement(owner):
+    """Cleanup must wake a blocked handshake well before its 30-second deadline."""
+    from node import Node
+    from protocol.client import Client
+    from protocol.framing import read_message
+    from protocol.messages import Hello
+
+    handshake_received = Event()
+
+    def serve(listener):
+        connection, _ = listener.accept()
+        with connection:
+            connection.settimeout(3)
+            with connection.makefile('rwb') as stream:
+                assert read_message(stream) == Hello('a')
+                handshake_received.set()
+                # Withhold HelloAck: only client-side cleanup should end this read.
+                return stream.read(1)
+
+    with socket.socket() as listener, ThreadPoolExecutor(max_workers=2) as pool:
+        listener.bind(('127.0.0.1', 0))
+        listener.listen(1)
+        listener.settimeout(3)
+        address = listener.getsockname()
+        if owner == 'client':
+            instance = Client(*address, node_id='a', timeout=30)
+            start = instance.connect
+        else:
+            instance = Node('a', port=0, peers=[address], client_timeout=30)
+            start = instance.start
+        peer = pool.submit(serve, listener)
+        startup = pool.submit(start)
+        try:
+            assert handshake_received.wait(2)
+            instance.close()
+            if owner == 'client':
+                with pytest.raises(ConnectionError):
+                    startup.result(timeout=1)
+            else:
+                startup.result(timeout=1)
+                assert instance.clients == {}
+            assert peer.result(timeout=1) == b''
+        finally:
+            instance.close()
