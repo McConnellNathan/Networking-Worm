@@ -44,7 +44,10 @@ def test_close_during_handshake_does_not_publish_a_live_connection(monkeypatch):
             pending = pool.submit(instance.connect)
             assert entered.wait(2)
             instance.close()
-            release.set()
+            try:
+                assert stream.close.called, 'close did not release the pending handshake'
+            finally:
+                release.set()
             with pytest.raises(ConnectionError):
                 pending.result(timeout=2)
         with pytest.raises(ConnectionError):

@@ -191,3 +191,42 @@ def test_cli_installs_shutdown_handlers_before_startup(monkeypatch):
     assert node.main(['--node-id', 'a']) == 0
     instance.close.assert_called_once()
     assert installed[signal.SIGTERM] == signal.SIG_DFL
+
+
+def test_close_during_start_releases_pending_peer_and_prevents_publication(components):
+    """A late HelloAck cannot resurrect a peer or continue startup after close."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    node, server, client = components
+    entered, release, transport_open = Event(), Event(), Event()
+
+    def connect():
+        entered.set()
+        assert release.wait(2)
+        transport_open.set()
+        return Mock(node_id='b')
+
+    client.connect.side_effect = connect
+    client.close.side_effect = transport_open.clear
+    instance = node.Node('a', peers=[('127.0.0.1', 6001), ('127.0.0.1', 6002)])
+    instance._reporter = Mock()
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            startup = pool.submit(instance.start)
+            assert entered.wait(2)
+            try:
+                instance.close()
+                assert client.close.called, 'close did not release the pending peer'
+            finally:
+                release.set()
+            startup.result(timeout=2)
+        assert instance.clients == {}
+        assert not transport_open.is_set(), 'late handshake left its transport open'
+        assert node.Client.call_count == 1, 'startup continued after shutdown'
+        instance._reporter.start.assert_not_called()
+        instance.close()
+        server.close.assert_called_once()
+    finally:
+        release.set()
+        instance.close()

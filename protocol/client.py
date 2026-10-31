@@ -20,6 +20,7 @@ class Client:
         self._lock = threading.Lock()
         self._state_lock = threading.Lock()
         self._stream = None
+        self._pending_stream = None
         self._peer_id = None
         self._generation = 0
 
@@ -31,7 +32,11 @@ class Client:
                 generation = self._generation
             sock = socket.create_connection(self.address, timeout=self.timeout)
             try:
-                stream = DeadlineStream(sock, self.timeout)
+                with self._state_lock:
+                    if generation != self._generation:
+                        raise ConnectionError('connection closed during setup')
+                    stream = DeadlineStream(sock, self.timeout)
+                    self._pending_stream = stream
             except (OSError, ValueError):
                 sock.close()
                 raise
@@ -43,10 +48,19 @@ class Client:
                 with self._state_lock:
                     if generation != self._generation:
                         raise ConnectionError('connection closed during handshake')
+                    self._pending_stream = None
                     self._stream, self._peer_id = stream, ack.node_id
                 return ack
-            except (OSError, ProtocolError):
-                stream.close()
+            except (OSError, ValueError) as error:
+                with self._state_lock:
+                    cancelled = generation != self._generation
+                    owns_stream = self._pending_stream is stream
+                    if owns_stream:
+                        self._pending_stream = None
+                if owns_stream:
+                    stream.close()
+                if cancelled:
+                    raise ConnectionError('connection closed during handshake') from error
                 raise
 
     def send_code(self, source):
@@ -92,10 +106,13 @@ class Client:
                 raise
 
     def close(self):
-        """Idempotently close the transport, interrupting a pending response."""
+        """Close established and pending handshake transports without waiting for a reply."""
         with self._state_lock:
             self._generation += 1
             stream, self._stream = self._stream, None
+            pending, self._pending_stream = self._pending_stream, None
             self._peer_id = None
+        if pending is not None:
+            pending.close()
         if stream is not None:
             stream.close()
