@@ -494,6 +494,28 @@ sudo rm -f /var/lib/libvirt/images/project_vms/fedora-server.qcow2
 
 ### Troubleshooting
 
+#### `Requested operation is not valid: network 'default' is not active`
+
+When starting the VM in provisioning mode (`--mode provisioning`), QEMU connects to libvirt's host NAT network. If this network was stopped or not set to autostart:
+
+```bash
+virsh -c qemu:///system net-start default
+virsh -c qemu:///system net-autostart default
+```
+
+Verify it is active with `virsh -c qemu:///system net-list`.
+
+#### `crun: write to /proc/sys/net/ipv4/ping_group_range: Invalid argument`
+
+In rootless containers, subordinate user namespaces map 65,536 IDs (0–65535). Writing an unmapped GID (such as $2^{31}-1$) into `/proc/sys/net/ipv4/ping_group_range` is rejected by the Linux kernel with `EINVAL`. The valid range for rootless Podman containers is `0 65534`, configured in `/etc/containers/containers.conf.d/99-ping.conf`:
+
+```toml
+[containers]
+default_sysctls = [
+  "net.ipv4.ping_group_range=0 65534",
+]
+```
+
 #### `Domain contains an unexpected device ...`
 
 Libvirt may normalize Q35 domain XML by adding safe platform devices such as
