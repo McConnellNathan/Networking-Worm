@@ -281,6 +281,8 @@ class VMTests(unittest.TestCase):
         manager.start_vm()
         self.domain.create.assert_called_once_with()
         self.preflight.assert_called()
+        self.assertIn("[VM ISOLATION] Verified:", self.output.getvalue())
+        self.assertIn("0 network interfaces", self.output.getvalue())
 
     def test_stop_missing_never_creates(self):
         self.make_manager().stop_vm()
