@@ -42,6 +42,8 @@ python -m pytest tests/integration --run-local-integration -q
 | [integration/test_resource_lifecycle.py](integration/test_resource_lifecycle.py) | Descendants, launch/shutdown races, concurrency, active shutdown, default timeout, admission deadline | Benign local children and sockets |
 | [unit/test_node.py](unit/test_node.py) | Startup order, explicit submission, failed peers, cleanup, CLI defaults and validation | Mocked server/client components |
 | [integration/test_local_protocol.py](integration/test_local_protocol.py) | Literal execution, stdout, separate PID, timeout cleanup, handshake and request identity | Real local sockets and child processes |
+| [unit/test_observer_store.py](unit/test_observer_store.py) | SQLite persistence, interruption, shutdown distinctions and ordered replay | Temporary database |
+| [integration/test_observer.py](integration/test_observer.py) | Infection reports, acknowledged start, preflight, late joins, replay HTTP, idle peer edges | Opt-in loopback sockets |
 | [integration/test_connection_lifecycle.py](integration/test_connection_lifecycle.py) | Invalid replies require explicit reconnect; pending handshakes reserve and release capacity | Scripted TCP peer and real server |
 
 [conftest.py](conftest.py) registers `--run-local-integration` and skips marked
@@ -142,3 +144,17 @@ CLI demo orchestration. It targets Python on Linux/POSIX. It does not prove
 containment against deliberately escaping code or verify real experiment isolation.
 The integration tests run no VMs, containers, scanning, forwarding, or experiment
 topology.
+
+
+## Observer and replay checks
+
+Run the observer's pure SQLite tests separately from its opt-in socket tests:
+
+```bash
+python -m pytest tests/unit/test_observer_store.py -q
+python -m pytest tests/integration/test_observer.py --run-local-integration -q
+```
+
+Experiment start waits for stable membership and explicit start acknowledgements.
+The observer tests shorten the preflight interval to keep tests fast; production
+uses five seconds. They do not launch real experiments, VMs, or containers.

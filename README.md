@@ -50,6 +50,60 @@ does not provision isolation or enable cross-machine experiments.
 See the [implementation plan](plan/messaging-implimentation.md) for the protocol
 contract and [test guide](tests/README.md) for focused and opt-in local checks.
 
+## Observer and experiment replay
+
+The observer is an explicitly started, **loopback-only** monitor for the benign
+infection-state demonstration. It does not scan, exploit, forward code, or
+automatically spread infections. Start it before the nodes:
+
+```bash
+python observer.py --db experiments.sqlite --report-port 7000 --http-port 7001
+```
+
+Then add `--observer 127.0.0.1:7000` to each node command:
+
+```bash
+python node.py --node-id node-b --listen-port 6001 \
+  --allow-node-id node-a --observer 127.0.0.1:7000
+python node.py --node-id node-a --listen-port 6000 \
+  --peer 127.0.0.1:6001 --observer 127.0.0.1:7000
+```
+
+Open **http://127.0.0.1:7001/** for the live directed graph and experiment
+controls. The graph shows handshaken outbound peers, current health, last
+contact, and offline state. Benign infection changes are explicit:
+`Node.send_infection(peer_id)` sets the receiving node's simulated
+health to `infected`; normal code requests never change that state.
+A failed request or idle no-op ping removes its outbound edge. An explicit
+`Node.reconnect_peer((host, port))` retries only a previously configured endpoint.
+Reporter reconnections send complete state snapshots and do not interrupt peer
+messaging.
+
+Starting an experiment requires at least one registered node and five seconds
+without a new node joining. Each selected node must acknowledge `StartRun`
+before the run becomes active. Missing or rejected acknowledgements abort the
+start. Nodes arriving later also acknowledge before joining the saved timeline.
+Ending sends `Terminate` to every connected node, including late
+arrivals. Node processes receive a stop request and clean up their own resources.
+A command acknowledgement or closed observer socket **does not prove process
+exit**; the dashboard reports those observations separately.
+
+The observer saves runs, initial snapshots, and ordered events in SQLite for
+playback after restart. Choose a saved run to play, pause, change speed, or scrub
+through the reconstructed graph. If an observer stops during a run, that run is
+marked `interrupted` instead of silently resumed; known participants
+that reconnect receive termination.
+
+This prototype is strictly localhost. Node IDs are admission labels, **not
+authentication**, and the HTTP control endpoint has no login. Use it only within
+an authorized, isolated test environment. The observer does not verify VM,
+container, or network containment, and does not establish a safe boundary for
+remote Python execution. Future topology controllers must verify the connected
+node roster and isolation before an actual propagation experiment.
+
+See [observer/replay plan](plan/observer-experiment-replay.md) and
+[tests](tests/README.md) for behavior and verification coverage.
+
 ## Team GitHub Workflow
 
 We will use **GitHub Issues** to track work and **Pull Requests (PRs)** to review changes before they are added to `main`.

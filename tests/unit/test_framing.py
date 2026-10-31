@@ -66,3 +66,16 @@ def test_oversized_frame_is_rejected():
 
     with pytest.raises(ProtocolError):
         read_message(io.BytesIO(b"x" * 65 + b"\n"), max_bytes=64)
+
+
+def test_infection_and_ping_messages_round_trip():
+    from protocol.framing import read_message, write_message
+    from protocol.messages import InfectionRequest, InfectionAck, PingRequest, PingAck
+
+    records = [InfectionRequest('r1', 'a'), InfectionAck('r1', 'b'),
+               PingRequest('r2', 'a'), PingAck('r2', 'b')]
+    stream = io.BytesIO()
+    for record in records:
+        write_message(stream, record)
+    stream.seek(0)
+    assert [read_message(stream) for _ in records] == records

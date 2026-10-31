@@ -39,3 +39,16 @@ class InfectionRequest:
 class InfectionAck:
     request_id: str
     node_id: str
+
+
+@dataclass(frozen=True)
+class PingRequest:
+    """A no-op liveness check on an admitted peer connection."""
+    request_id: str
+    node_id: str
+
+
+@dataclass(frozen=True)
+class PingAck:
+    request_id: str
+    node_id: str

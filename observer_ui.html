@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Networking Worm — Experiment Observer</title>
+  <style>
+    :root { color-scheme: dark; --bg:#080f1c; --panel:#111c2e; --panel2:#17263c; --border:#29405a; --text:#e8f0f9; --muted:#94aac1; --cyan:#56dbd0; --red:#f47787; --gold:#f7bc67; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:radial-gradient(circle at top right,#17324b 0,#080f1c 45%); color:var(--text); font:15px/1.5 system-ui,-apple-system,sans-serif; }
+    header { padding:26px clamp(18px,4vw,54px) 14px; display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:14px; }
+    h1 { font-size:clamp(22px,3vw,34px); margin:0; letter-spacing:-.03em; }
+    h2 { font-size:17px; margin:0 0 12px; }
+    .eyebrow { color:var(--cyan); font-size:12px; text-transform:uppercase; letter-spacing:.18em; font-weight:750; }
+    .subtitle { margin:4px 0 0; color:var(--muted); }
+    button,select { border:1px solid var(--border); color:var(--text); background:var(--panel2); border-radius:9px; padding:10px 14px; font:inherit; cursor:pointer; }
+    button:disabled { opacity:.45; cursor:not-allowed; }
+    button.primary { color:#06212a; background:var(--cyan); border-color:var(--cyan); font-weight:700; }
+    button.danger { color:#fff; background:#8d334a; border-color:#b04c62; }
+    button:hover:not(:disabled), select:hover { filter:brightness(1.12); }
+    .actions { display:flex; gap:8px; flex-wrap:wrap; }
+    main { padding:12px clamp(18px,4vw,54px) 38px; display:grid; gap:16px; grid-template-columns:minmax(0,2fr) minmax(270px,1fr); }
+    .panel { background:rgba(17,28,46,.94); border:1px solid var(--border); border-radius:16px; padding:20px; min-width:0; }
+    .panel.graph { min-height:485px; }
+    .panel.wide { grid-column:1/-1; }
+    .panel-heading { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px; }
+    .pill { display:inline-flex; align-items:center; border:1px solid #325d62; background:#133c42; color:var(--cyan); border-radius:999px; padding:4px 11px; font-size:12px; }
+    .pill.warn { border-color:#70523a; background:#3c2b1c; color:var(--gold); }
+    .pill.error { border-color:#7b3745; background:#3b1e29; color:var(--red); }
+    #graph { display:block; width:100%; min-height:360px; background:linear-gradient(160deg,#0d1729,#13243a); border-radius:12px; }
+    .legend { display:flex; gap:17px; flex-wrap:wrap; color:var(--muted); font-size:12px; margin-top:10px; }
+    .dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:5px; }
+    .healthy { background:var(--cyan); } .infected { background:var(--red); } .offline { background:#61748c; }
+    .list { display:grid; gap:9px; max-height:390px; overflow-y:auto; }
+    .node { background:var(--panel2); padding:10px 12px; border-radius:10px; border:1px solid var(--border); }
+    .node-head { display:flex; align-items:center; justify-content:space-between; font-weight:700; gap:12px; }
+    .detail { color:var(--muted); font-size:12px; }
+    .controls { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+    input[type=range] { flex:1; accent-color:var(--cyan); min-width:170px; }
+    .status { padding:10px 12px; border:1px solid var(--border); border-radius:10px; color:var(--muted); background:var(--panel2); min-height:46px; }
+    #timeline { margin-top:10px; max-height:160px; overflow-y:auto; color:var(--muted); font-size:13px; }
+    .event { padding:5px 0; border-bottom:1px solid #243a52; }
+    .small { color:var(--muted); font-size:12px; }
+    @media(max-width:880px) { main { grid-template-columns:1fr; } .panel.graph { min-height:0; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <div class="eyebrow">Local experiment control</div>
+      <h1>Network Observer</h1>
+      <p class="subtitle">Live directed connections, infection states, and persistent experiment replay.</p>
+    </div>
+    <div class="actions">
+      <button id="start" class="primary">Start experiment</button>
+      <button id="end" class="danger" disabled>End experiment</button>
+    </div>
+  </header>
+  <main>
+    <section class="panel graph">
+      <div class="panel-heading">
+        <h2>Network graph</h2>
+        <span id="mode" class="pill">Live</span>
+      </div>
+      <svg id="graph" viewBox="0 0 1000 500" role="img" aria-label="Directed network graph">
+        <defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto"><path d="M0 0 L0 6 L7 3 Z" fill="#7394ab"/></marker></defs>
+      </svg>
+      <div class="legend">
+        <span><i class="dot healthy"></i>Healthy</span>
+        <span><i class="dot infected"></i>Infected</span>
+        <span><i class="dot offline"></i>Offline</span>
+        <span>Arrows = outbound completed handshakes</span>
+      </div>
+    </section>
+    <section class="panel">
+      <div class="panel-heading"><h2>Node state</h2><span id="nodeCount" class="small">0 nodes</span></div>
+      <div id="nodes" class="list"></div>
+    </section>
+    <section class="panel wide">
+      <div class="panel-heading">
+        <h2>Saved experiments & replay</h2>
+        <select id="runs" aria-label="Choose live view or saved experiment"><option value="">Live network</option></select>
+      </div>
+      <div class="controls">
+        <button id="play" disabled>Play</button>
+        <label for="speed">Speed</label>
+        <select id="speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+        <input id="scrub" aria-label="Replay progress" type="range" min="0" max="0" value="0" disabled>
+        <span id="progress" class="small">Live</span>
+      </div>
+      <p id="status" class="status" role="status">Waiting for node reports…</p>
+      <div id="timeline"></div>
+    </section>
+  </main>
+  <script>
+    'use strict';
+    const $ = id => document.getElementById(id);
+    const svg = $('graph'), NS = 'http://www.w3.org/2000/svg';
+    let live = {nodes:{}, active_run:null};
+    let selected = '', run = null, frame = 0, playing = null, loading = false;
+    function elem(tag, attrs, text) {
+      const e = document.createElementNS(NS, tag);
+      Object.entries(attrs || {}).forEach(([name, value]) => e.setAttribute(name, String(value)));
+      if (text !== undefined) e.textContent = text;
+      return e;
+    }
+    function draw(nodes) {
+      while (svg.children.length > 1) svg.lastChild.remove();
+      const entries = Object.entries(nodes).sort(([a],[b]) => a.localeCompare(b));
+      if (!entries.length) {
+        svg.append(elem('text',{x:500,y:250,'text-anchor':'middle',fill:'#94aac1','font-size':22},'No nodes reported'));
+        return;
+      }
+      const positions = new Map(), radius = Math.min(178, 66 + entries.length * 18);
+      entries.forEach(([id], i) => {
+        const angle = -Math.PI / 2 + (Math.PI * 2 * i / entries.length);
+        positions.set(id, {x:500 + radius*Math.cos(angle), y:250 + radius*Math.sin(angle)});
+      });
+      entries.forEach(([id, state]) => (state.peers || []).forEach(peer => {
+        const a=positions.get(id), b=positions.get(peer);
+        if (!a || !b || peer === id) return;
+        const dx=b.x-a.x, dy=b.y-a.y, dist=Math.hypot(dx,dy), offset=39;
+        if (dist < offset*2) return;
+        const ux=dx/dist, uy=dy/dist;
+        svg.append(elem('line',{
+          x1:a.x+ux*offset, y1:a.y+uy*offset, x2:b.x-ux*offset, y2:b.y-uy*offset,
+          stroke:'#7394ab','stroke-width':2.3,'marker-end':'url(#arrow)',opacity:state.online?.85:.4
+        }));
+      }));
+      entries.forEach(([id, state]) => {
+        const {x,y}=positions.get(id);
+        const fill=!state.online?'#61748c':state.health==='infected'?'#f47787':'#56dbd0';
+        svg.append(elem('circle',{cx:x,cy:y,r:37,fill:'#111c2e',stroke:fill,'stroke-width':4,opacity:state.online?1:.6}));
+        svg.append(elem('circle',{cx:x,cy:y-6,r:7,fill}));
+        const label=id.length>16?id.slice(0,15)+'…':id;
+        svg.append(elem('text',{x,y:y+17,'text-anchor':'middle',fill:'#e8f0f9','font-size':14,'font-weight':650},label));
+      });
+    }
+    function nodeList(nodes) {
+      $('nodeCount').textContent = Object.keys(nodes).length + ' nodes';
+      $('nodes').replaceChildren();
+      Object.entries(nodes).sort(([a],[b])=>a.localeCompare(b)).forEach(([id,state]) => {
+        const outer=document.createElement('div'); outer.className='node';
+        const head=document.createElement('div'); head.className='node-head';
+        const name=document.createElement('span'); name.textContent=id;
+        const badge=document.createElement('span'); badge.className='pill '+(!state.online?'warn':state.health==='infected'?'error':'');
+        badge.textContent=!state.online?'Offline':state.health==='infected'?'Infected':'Healthy';
+        head.append(name,badge);
+        const detail=document.createElement('div'); detail.className='detail';
+        detail.textContent='Outbound peers: '+((state.peers||[]).join(', ')||'none');
+        outer.append(head,detail); $('nodes').append(outer);
+      });
+    }
+    function render(nodes) { draw(nodes); nodeList(nodes); }
+    function replayFrame() {
+      if (!run) return {};
+      const nodes=structuredClone(run.initial);
+      for (const event of run.events.slice(0,frame)) {
+        if (['state','online','join'].includes(event.kind)) nodes[event.node_id]=structuredClone(event.data);
+        else if (event.kind==='offline' && nodes[event.node_id]) { nodes[event.node_id].online=false; nodes[event.node_id].peers=[]; }
+      }
+      return nodes;
+    }
+    function renderReplay() {
+      if (!run) return;
+      $('scrub').value=String(frame);
+      $('progress').textContent=frame+' / '+run.events.length+' events';
+      $('mode').textContent=run.status+' replay';
+      render(replayFrame());
+      $('timeline').replaceChildren();
+      run.events.slice(0,frame).slice(-12).forEach(event => {
+        const row=document.createElement('div'); row.className='event';
+        row.textContent=new Date(event.at*1000).toLocaleTimeString()+' · '+event.kind+' · '+(event.node_id||'observer');
+        $('timeline').append(row);
+      });
+      const shutdown = run.shutdown || [];
+      $('status').textContent='Run '+run.id.slice(0,12)+' · '+run.status+' · '+shutdown.map(p=>p.node_id+': '+p.status+
+        (p.command_acknowledged?' (command received)':'')+(p.connection_closed?' (disconnected)':'')).join(' | ')+
+        '. Process exit cannot be confirmed by this observer.';
+    }
+    function stopPlayback() {
+      if (playing !== null) clearInterval(playing);
+      playing=null; $('play').textContent='Play';
+    }
+    function play() {
+      if (!run) return;
+      if (playing !== null) return stopPlayback();
+      if (frame>=run.events.length) frame=0;
+      const ms=750/Number($('speed').value);
+      playing=setInterval(()=>{
+        if (frame>=run.events.length) return stopPlayback();
+        frame++; renderReplay();
+      }, ms);
+      $('play').textContent='Pause';
+    }
+    async function loadRun(id) {
+      stopPlayback(); selected=id; run=null; frame=0;
+      $('play').disabled=!id; $('scrub').disabled=!id;
+      $('timeline').replaceChildren();
+      if (!id) { $('mode').textContent='Live'; render(live.nodes); showStatus(); return; }
+      const response=await fetch('/api/experiments/'+encodeURIComponent(id));
+      if (!response.ok) throw Error('Could not load experiment');
+      run=await response.json();
+      $('scrub').max=String(run.events.length);
+      renderReplay();
+    }
+    function showStatus() {
+      if (selected) return;
+      if (live.start_phase==='preflight') $('status').textContent='Preflight: waiting '+Math.ceil(live.preflight_remaining)+'s for stable node membership.';
+      else if (live.start_phase==='ack') $('status').textContent='Start sent; waiting for acknowledgements from all connected nodes…';
+      else if (live.start_error) $('status').textContent='Start failed: '+live.start_error;
+      else if (live.active_run) $('status').textContent='Active run: '+live.active_run+'. End stops every currently connected node.';
+      else $('status').textContent='Ready. Start requires at least one node and five seconds without a new join.';
+      $('mode').textContent=live.active_run?'Active run':'Live';
+    }
+    async function refresh() {
+      try {
+        const response=await fetch('/api/state', {cache:'no-store'});
+        if (!response.ok) throw Error('Observer is unavailable');
+        live=await response.json();
+        $('start').disabled=Boolean(live.active_run || live.start_phase || loading);
+        $('end').disabled=!live.active_run || loading;
+        if (!selected) { render(live.nodes); showStatus(); }
+        const runsResponse=await fetch('/api/experiments',{cache:'no-store'});
+        if (!runsResponse.ok) return;
+        const runs=await runsResponse.json();
+        const old=$('runs').value;
+        const options=[new Option('Live network',''), ...runs.map(item=>new Option(
+          item.id.slice(0,12)+' · '+item.status+' · '+new Date(item.started*1000).toLocaleString(),item.id))];
+        $('runs').replaceChildren(...options);
+        $('runs').value=old;
+        if ($('runs').value!==old) $('runs').value='';
+      } catch(error) { $('status').textContent=error.message; }
+    }
+    async function post(path) {
+      loading=true;
+      $('start').disabled=true; $('end').disabled=true;
+      try {
+        const response=await fetch(path,{method:'POST'});
+        const body=await response.json();
+        if (!response.ok) throw Error(body.error||'Experiment request failed');
+        await refresh();
+      } catch(error) { $('status').textContent=error.message; }
+      finally { loading=false; await refresh(); }
+    }
+    $('start').addEventListener('click',()=>post('/api/experiments'));
+    $('end').addEventListener('click',()=>{if(live.active_run) post('/api/experiments/'+encodeURIComponent(live.active_run)+'/end');});
+    $('runs').addEventListener('change',event=>loadRun(event.target.value).catch(error=>{$('status').textContent=error.message;}));
+    $('scrub').addEventListener('input',event=>{stopPlayback(); frame=Number(event.target.value); renderReplay();});
+    $('play').addEventListener('click',play);
+    $('speed').addEventListener('change',()=>{if(playing!==null){stopPlayback();play();}});
+    refresh(); setInterval(refresh,1000);
+  </script>
+</body>
+</html>

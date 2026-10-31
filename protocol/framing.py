@@ -2,13 +2,14 @@
 from dataclasses import asdict
 import json
 
-from .messages import Hello, HelloAck, ExecuteRequest, ExecuteResponse, InfectionRequest, InfectionAck
+from .messages import Hello, HelloAck, ExecuteRequest, ExecuteResponse, InfectionRequest, InfectionAck, PingRequest, PingAck
 
 MAX_FRAME_BYTES = 64 * 1024
 MAX_ERROR_CHARS = 1024
 TYPES = {'hello': Hello, 'hello_ack': HelloAck,
          'execute_request': ExecuteRequest, 'execute_response': ExecuteResponse,
-         'infection_request': InfectionRequest, 'infection_ack': InfectionAck}
+         'infection_request': InfectionRequest, 'infection_ack': InfectionAck,
+         'ping_request': PingRequest, 'ping_ack': PingAck}
 
 
 class ProtocolError(ValueError):
@@ -34,7 +35,7 @@ def _decode(data):
     except TypeError as error:
         raise ProtocolError('invalid message fields') from error
     validate_id(message.node_id)
-    if isinstance(message, (ExecuteRequest, ExecuteResponse, InfectionRequest, InfectionAck)):
+    if isinstance(message, (ExecuteRequest, ExecuteResponse, InfectionRequest, InfectionAck, PingRequest, PingAck)):
         validate_id(message.request_id)
     if isinstance(message, ExecuteRequest) and not isinstance(message.code_block, str):
         raise ProtocolError('code_block must be a string')

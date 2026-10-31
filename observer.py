@@ -23,7 +23,7 @@ def _json(value):
 
 
 class ExperimentStore:
-    """SQLite event log; all methods serialize access to one connection."""
+    """Thread-safe SQLite log; replay reads only the saved initial graph and events."""
 
     def __init__(self, path):
         self.path = Path(path)
@@ -32,75 +32,168 @@ class ExperimentStore:
         self._db = sqlite3.connect(self.path, check_same_thread=False)
         with self._lock, self._db:
             self._db.execute('PRAGMA foreign_keys=ON')
-            self._db.execute('CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, started REAL NOT NULL, ended REAL, initial TEXT NOT NULL)')
-            self._db.execute('CREATE TABLE IF NOT EXISTS participants (run_id TEXT NOT NULL, node_id TEXT NOT NULL, instance_id TEXT NOT NULL, termination TEXT NOT NULL DEFAULT "pending", PRIMARY KEY(run_id,instance_id), FOREIGN KEY(run_id) REFERENCES runs(id))')
-            self._db.execute('CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, at REAL NOT NULL, kind TEXT NOT NULL, node_id TEXT, data TEXT NOT NULL, FOREIGN KEY(run_id) REFERENCES runs(id))')
-            # A previous observer process cannot still own this run. Preserve its
-            # timeline and make its participant shutdown status inspectable.
-            self._db.execute('UPDATE runs SET ended=? WHERE ended IS NULL', (time.time(),))
+            self._db.execute(
+                'CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, started REAL NOT NULL, '
+                'ended REAL, initial TEXT NOT NULL, status TEXT NOT NULL DEFAULT "active")'
+            )
+            self._db.execute(
+                'CREATE TABLE IF NOT EXISTS participants (run_id TEXT NOT NULL, node_id TEXT NOT NULL, '
+                'instance_id TEXT NOT NULL, termination TEXT NOT NULL DEFAULT "pending", '
+                'command_sent INTEGER NOT NULL DEFAULT 0, acknowledged INTEGER NOT NULL DEFAULT 0, '
+                'connection_closed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(run_id,instance_id), '
+                'FOREIGN KEY(run_id) REFERENCES runs(id))'
+            )
+            self._db.execute(
+                'CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, '
+                'run_id TEXT NOT NULL, at REAL NOT NULL, kind TEXT NOT NULL, '
+                'node_id TEXT, data TEXT NOT NULL, FOREIGN KEY(run_id) REFERENCES runs(id))'
+            )
+            # Upgrade databases created before the explicit run/shutdown statuses.
+            run_columns = {row[1] for row in self._db.execute('PRAGMA table_info(runs)')}
+            if 'status' not in run_columns:
+                self._db.execute('ALTER TABLE runs ADD COLUMN status TEXT NOT NULL DEFAULT "active"')
+                self._db.execute('UPDATE runs SET status="completed" WHERE ended IS NOT NULL')
+            participant_columns = {row[1] for row in self._db.execute('PRAGMA table_info(participants)')}
+            for name in ('command_sent', 'acknowledged', 'connection_closed'):
+                if name not in participant_columns:
+                    self._db.execute(f'ALTER TABLE participants ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0')
+            # A previous observer process cannot own a still-active run.
+            self._db.execute(
+                'UPDATE runs SET ended=?, status="interrupted" WHERE ended IS NULL',
+                (time.time(),)
+            )
+            self._db.execute(
+                "UPDATE participants SET termination='unreachable' WHERE command_sent=0 "
+                "AND run_id IN (SELECT id FROM runs WHERE status='interrupted')"
+            )
 
     def active(self):
         with self._lock:
             row = self._db.execute('SELECT id FROM runs WHERE ended IS NULL').fetchone()
             return row[0] if row else None
 
-    def start(self, initial, participants):
+    def start(self, initial, participants, *, run_id=None):
         with self._lock, self._db:
             if self.active() is not None:
                 raise RuntimeError('an experiment is already active')
-            run_id = uuid.uuid4().hex
-            self._db.execute('INSERT INTO runs VALUES (?,?,NULL,?)', (run_id, time.time(), _json(initial)))
+            run_id = run_id or uuid.uuid4().hex
+            self._db.execute(
+                'INSERT INTO runs(id,started,ended,initial,status) VALUES (?,?,NULL,?,"active")',
+                (run_id, time.time(), _json(initial))
+            )
             for node_id, instance_id in participants:
-                self._db.execute('INSERT INTO participants(run_id,node_id,instance_id) VALUES (?,?,?)', (run_id, node_id, instance_id))
+                self.add_participant(run_id, node_id, instance_id)
             return run_id
 
     def add_participant(self, run_id, node_id, instance_id):
         with self._lock, self._db:
-            self._db.execute('INSERT OR IGNORE INTO participants(run_id,node_id,instance_id) VALUES (?,?,?)', (run_id, node_id, instance_id))
+            self._db.execute(
+                'INSERT OR IGNORE INTO participants(run_id,node_id,instance_id) VALUES (?,?,?)',
+                (run_id, node_id, instance_id)
+            )
 
     def participant_run(self, instance_id):
         with self._lock:
-            row = self._db.execute('SELECT run_id FROM participants WHERE instance_id=? AND run_id IN (SELECT id FROM runs WHERE ended IS NOT NULL) ORDER BY rowid DESC LIMIT 1', (instance_id,)).fetchone()
+            row = self._db.execute(
+                'SELECT run_id FROM participants WHERE instance_id=? '
+                'AND run_id IN (SELECT id FROM runs WHERE ended IS NOT NULL) '
+                'ORDER BY rowid DESC LIMIT 1', (instance_id,)
+            ).fetchone()
             return row[0] if row else None
 
     def participants(self, run_id):
         with self._lock:
-            rows = self._db.execute('SELECT node_id,instance_id,termination FROM participants WHERE run_id=? ORDER BY node_id', (run_id,)).fetchall()
+            rows = self._db.execute(
+                'SELECT node_id,instance_id,termination FROM participants WHERE run_id=? ORDER BY node_id',
+                (run_id,)
+            ).fetchall()
             return [dict(zip(('node_id', 'instance_id', 'termination'), row)) for row in rows]
 
+    def shutdown_states(self, run_id):
+        """Separate command delivery, receipt, and connection loss; never infer process exit."""
+        with self._lock:
+            rows = self._db.execute(
+                'SELECT node_id,instance_id,termination,command_sent,acknowledged,connection_closed '
+                'FROM participants WHERE run_id=? ORDER BY node_id', (run_id,)
+            ).fetchall()
+            return [
+                {'node_id': node_id, 'instance_id': instance_id, 'status': status,
+                 'command_sent': bool(sent), 'command_acknowledged': bool(ack),
+                 'connection_closed': bool(closed), 'process_exit_confirmed': False}
+                for node_id, instance_id, status, sent, ack, closed in rows
+            ]
+
     def termination(self, run_id, instance_id, status):
-        if status not in ('pending', 'acknowledged', 'unreachable', 'unconfirmed'):
+        allowed = ('pending', 'sent', 'acknowledged', 'unreachable', 'timed_out', 'connection_closed', 'unconfirmed')
+        if status not in allowed:
             raise ValueError('invalid termination status')
         with self._lock, self._db:
-            self._db.execute('UPDATE participants SET termination=? WHERE run_id=? AND instance_id=?', (status, run_id, instance_id))
+            self._db.execute(
+                'UPDATE participants SET termination=?, '
+                "command_sent=CASE WHEN ? IN ('sent','acknowledged','timed_out','connection_closed') THEN 1 ELSE command_sent END, "
+                "acknowledged=CASE WHEN ?='acknowledged' THEN 1 ELSE acknowledged END, "
+                "connection_closed=CASE WHEN ?='connection_closed' THEN 1 ELSE connection_closed END "
+                'WHERE run_id=? AND instance_id=?',
+                (status, status, status, status, run_id, instance_id)
+            )
+
+    def connection_closed(self, run_id, instance_id):
+        with self._lock, self._db:
+            self._db.execute(
+                'UPDATE participants SET connection_closed=1 WHERE run_id=? AND instance_id=?',
+                (run_id, instance_id)
+            )
 
     def record(self, run_id, kind, node_id, data, *, at=None):
         with self._lock, self._db:
-            self._db.execute('INSERT INTO events(run_id,at,kind,node_id,data) VALUES (?,?,?,?,?)', (run_id, time.time() if at is None else at, kind, node_id, _json(data)))
+            self._db.execute(
+                'INSERT INTO events(run_id,at,kind,node_id,data) VALUES (?,?,?,?,?)',
+                (run_id, time.time() if at is None else at, kind, node_id, _json(data))
+            )
 
-    def end(self, run_id, *, at=None):
+    def end(self, run_id, *, at=None, status='completed'):
+        if status not in ('completed', 'interrupted'):
+            raise ValueError('invalid final status')
         ended = time.time() if at is None else at
         with self._lock, self._db:
-            cursor = self._db.execute('UPDATE runs SET ended=? WHERE id=? AND ended IS NULL', (ended, run_id))
+            cursor = self._db.execute(
+                'UPDATE runs SET ended=?,status=? WHERE id=? AND ended IS NULL',
+                (ended, status, run_id)
+            )
             if cursor.rowcount != 1:
                 raise ValueError('run is missing or already ended')
 
     def runs(self):
         with self._lock:
-            rows = self._db.execute('SELECT id,started,ended FROM runs ORDER BY started DESC').fetchall()
-            return [dict(zip(('id', 'started', 'ended'), row)) for row in rows]
+            rows = self._db.execute(
+                'SELECT id,started,ended,status FROM runs ORDER BY started DESC'
+            ).fetchall()
+            return [dict(zip(('id', 'started', 'ended', 'status'), row)) for row in rows]
 
     def timeline(self, run_id):
         with self._lock:
-            row = self._db.execute('SELECT started,ended,initial FROM runs WHERE id=?', (run_id,)).fetchone()
+            row = self._db.execute(
+                'SELECT started,ended,initial,status FROM runs WHERE id=?', (run_id,)
+            ).fetchone()
             if row is None:
                 raise KeyError(run_id)
-            rows = self._db.execute('SELECT id,at,kind,node_id,data FROM events WHERE run_id=? ORDER BY id', (run_id,)).fetchall()
-            events = [{'id': eid, 'at': at, 'kind': kind, 'node_id': node_id, 'data': json.loads(data)} for eid, at, kind, node_id, data in rows]
-            return {'id': run_id, 'started': row[0], 'ended': row[1], 'initial': json.loads(row[2]), 'events': events, 'participants': self.participants(run_id)}
+            rows = self._db.execute(
+                'SELECT id,at,kind,node_id,data FROM events WHERE run_id=? ORDER BY id',
+                (run_id,)
+            ).fetchall()
+            events = [
+                {'id': eid, 'at': at, 'kind': kind, 'node_id': node_id, 'data': json.loads(data)}
+                for eid, at, kind, node_id, data in rows
+            ]
+            return {
+                'id': run_id, 'started': row[0], 'ended': row[1],
+                'initial': json.loads(row[2]), 'status': row[3],
+                'events': events, 'participants': self.participants(run_id),
+                'shutdown': self.shutdown_states(run_id),
+            }
 
     def frame(self, run_id, *, before_event=None, at=None):
-        """Reconstruct the graph through an event count or absolute timestamp."""
+        """Rebuild state through an event count or timestamp, ordered by event ID."""
         timeline = self.timeline(run_id)
         nodes = deepcopy(timeline['initial'])
         for index, event in enumerate(timeline['events']):
@@ -109,16 +202,16 @@ class ExperimentStore:
             if at is not None and event['at'] > at:
                 break
             node_id = event['node_id']
-            if event['kind'] in ('state', 'online'):
+            if event['kind'] in ('state', 'online', 'join'):
                 nodes[node_id] = deepcopy(event['data'])
             elif event['kind'] == 'offline' and node_id in nodes:
                 nodes[node_id]['online'] = False
+                nodes[node_id]['peers'] = []
         return nodes
 
     def close(self):
         with self._lock:
             self._db.close()
-
 
 class _NodeConnection:
     def __init__(self, sock):
@@ -153,16 +246,19 @@ def _report_state(message):
 
 
 class ObserverService:
-    """Accept node reports, control one run, and expose a local HTTP graph API."""
+    """Loopback report listener, acknowledged run controller, and HTTP replay API."""
 
     def __init__(self, *, db_path='experiments.sqlite', host='127.0.0.1', port=7000,
-                 http_port=7001, heartbeat_timeout=15, max_nodes=256):
+                 http_port=7001, heartbeat_timeout=15, max_nodes=256,
+                 preflight_quiet_seconds=5, start_timeout=3):
         self.address = endpoint(host, port, allow_zero=True)
         self.http_address = endpoint(host, http_port, allow_zero=True)
-        if heartbeat_timeout <= 0 or max_nodes < 1:
-            raise ValueError('heartbeat timeout and capacity must be positive')
+        if heartbeat_timeout <= 0 or max_nodes < 1 or preflight_quiet_seconds < 0 or start_timeout <= 0:
+            raise ValueError('observer limits and deadlines are invalid')
         self.heartbeat_timeout = heartbeat_timeout
         self.max_nodes = max_nodes
+        self.preflight_quiet_seconds = preflight_quiet_seconds
+        self.start_timeout = start_timeout
         self.store = ExperimentStore(db_path)
         self._lock = threading.RLock()
         self._condition = threading.Condition(self._lock)
@@ -177,6 +273,10 @@ class ObserverService:
         self._monitor_thread = None
         self._http_thread = None
         self._active_run = None
+        self._starting = None
+        self._late_pending = {}
+        self._last_join = time.monotonic()
+        self._last_start_error = None
 
     def start(self):
         if self._stop.is_set():
@@ -195,8 +295,7 @@ class ObserverService:
         except Exception:
             listener.close()
             raise
-        self._listener = listener
-        self._http = http
+        self._listener, self._http = listener, http
         self.address = listener.getsockname()[:2]
         self.http_address = http.server_address[:2]
         self._accept_thread = threading.Thread(target=self._accept, daemon=True)
@@ -221,14 +320,22 @@ class ObserverService:
                 self._all_connections.add(connection)
                 thread = threading.Thread(target=self._serve_node, args=(connection,), daemon=True)
                 self._handlers.add(thread)
-                thread.start()
+                try:
+                    thread.start()
+                except RuntimeError:
+                    self._handlers.discard(thread)
+                    self._all_connections.discard(connection)
+                    connection.close()
 
     def _serve_node(self, connection):
         sock = connection.sock
         sock.settimeout(.3)
         data = bytearray()
+        registration_deadline = time.monotonic() + 3
         try:
             while not self._stop.is_set():
+                if connection.node_id is None and time.monotonic() >= registration_deadline:
+                    raise ValueError('observer registration timed out')
                 try:
                     chunk = sock.recv(4096)
                 except socket.timeout:
@@ -236,25 +343,52 @@ class ObserverService:
                 if not chunk:
                     break
                 data.extend(chunk)
-                if len(data) > MAX_REPORT_BYTES:
-                    raise ValueError('report frame too large')
                 while b'\n' in data:
                     line, _, rest = data.partition(b'\n')
                     data = bytearray(rest)
+                    if len(line) > MAX_REPORT_BYTES:
+                        raise ValueError('report frame too large')
                     message = json.loads(line.decode('utf-8'))
                     if not isinstance(message, dict):
                         raise ValueError('report must be an object')
                     self._process_report(connection, message)
+                if len(data) > MAX_REPORT_BYTES:
+                    raise ValueError('report frame too large')
         except (OSError, ValueError, UnicodeError):
             logger.debug('observer node connection closed', exc_info=True)
         finally:
             connection.close()
-            with self._lock:
+            with self._condition:
                 self._all_connections.discard(connection)
                 self._handlers.discard(threading.current_thread())
                 if connection.node_id is not None and self._connections.get(connection.node_id) is connection:
                     self._connections.pop(connection.node_id, None)
                     self._mark_offline(connection.node_id)
+                if self._starting is not None and connection.instance_id in self._starting['sent']:
+                    if self._starting['phase'] == 'ack':
+                        self._starting['error'] = f'node {connection.node_id} disconnected during start'
+                self._late_pending.pop(connection.instance_id, None)
+                if connection.instance_id is not None:
+                    run_id = self._active_run or self.store.participant_run(connection.instance_id)
+                    if run_id:
+                        self.store.connection_closed(run_id, connection.instance_id)
+                self._condition.notify_all()
+
+    def _send_start(self, connection, run_id, *, initial=False):
+        """Send only to a registered instance; caller holds the condition lock."""
+        if initial:
+            self._starting['waiting'].add(connection.instance_id)
+            self._starting['sent'][connection.instance_id] = connection
+        else:
+            self._late_pending[connection.instance_id] = run_id
+        try:
+            connection.send({'type': 'start_run', 'run_id': run_id})
+        except OSError:
+            if initial:
+                self._starting['error'] = f'could not deliver start to {connection.node_id}'
+            else:
+                self._late_pending.pop(connection.instance_id, None)
+            connection.close()
 
     def _process_report(self, connection, message):
         kind = message.get('type')
@@ -262,35 +396,78 @@ class ObserverService:
             if connection.node_id is not None:
                 raise ValueError('duplicate registration')
             node_id, instance_id, state = _report_state(message)
-            with self._lock:
+            with self._condition:
                 old = self._connections.get(node_id)
                 if old is not None:
                     old.close()
                 connection.node_id, connection.instance_id = node_id, instance_id
                 self._connections[node_id] = connection
                 self._update_state(node_id, instance_id, state)
+                self._last_join = time.monotonic()
                 ended_run = self.store.participant_run(instance_id)
-            if ended_run is not None:
-                connection.send({'type': 'terminate', 'run_id': ended_run})
+                if ended_run is not None:
+                    connection.send({'type': 'terminate', 'run_id': ended_run})
+                    previous = next(
+                        (p for p in self.store.participants(ended_run)
+                         if p['instance_id'] == instance_id), None
+                    )
+                    if previous is not None and previous['termination'] != 'acknowledged':
+                        self.store.termination(ended_run, instance_id, 'sent')
+                elif self._starting is not None and self._starting['phase'] == 'ack':
+                    self._send_start(connection, self._starting['id'], initial=True)
+                elif self._active_run is not None:
+                    self._send_start(connection, self._active_run)
+                self._condition.notify_all()
             return
         if connection.node_id is None:
             raise ValueError('register before reporting')
+        if self._connections.get(connection.node_id) is not connection:
+            raise ValueError('stale node connection')
         if kind == 'state':
             node_id, instance_id, state = _report_state(message)
             if (node_id, instance_id) != (connection.node_id, connection.instance_id):
                 raise ValueError('state identity mismatch')
-            with self._lock:
+            with self._condition:
                 self._update_state(node_id, instance_id, state)
+                self._condition.notify_all()
         elif kind == 'heartbeat':
-            with self._lock:
+            with self._condition:
                 state = self._nodes[connection.node_id]
                 was_offline = not state['online']
                 state['last_seen'] = time.time()
                 state['online'] = True
                 if was_offline:
                     self._record_if_participant('online', connection.node_id, state)
+        elif kind == 'start_ack':
+            run_id = message.get('run_id')
+            accepted = message.get('accepted')
+            if not isinstance(run_id, str) or type(accepted) is not bool:
+                raise ValueError('invalid start acknowledgement')
+            with self._condition:
+                starting = self._starting
+                instance_id = connection.instance_id
+                if starting is not None and starting['phase'] == 'ack' and starting['id'] == run_id:
+                    if instance_id in starting['waiting']:
+                        starting['waiting'].remove(instance_id)
+                        if accepted:
+                            starting['accepted'].add(instance_id)
+                        else:
+                            starting['error'] = f'node {connection.node_id} rejected start'
+                    self._condition.notify_all()
+                elif self._active_run == run_id and self._late_pending.get(instance_id) == run_id:
+                    self._late_pending.pop(instance_id, None)
+                    if accepted:
+                        already_known = any(
+                            p['instance_id'] == instance_id for p in self.store.participants(run_id)
+                        )
+                        self.store.add_participant(run_id, connection.node_id, instance_id)
+                        kind = 'state' if already_known else 'join'
+                        self._record_if_participant(kind, connection.node_id, self._nodes[connection.node_id])
+                    self._condition.notify_all()
         elif kind == 'terminate_ack':
             run_id = message.get('run_id')
+            if not isinstance(run_id, str):
+                raise ValueError('invalid termination acknowledgement')
             with self._condition:
                 if any(p['instance_id'] == connection.instance_id for p in self.store.participants(run_id)):
                     self.store.termination(run_id, connection.instance_id, 'acknowledged')
@@ -317,11 +494,12 @@ class ObserverService:
         state = self._nodes.get(node_id)
         if state and state['online']:
             state['online'] = False
+            state['peers'] = []
             self._record_if_participant('offline', node_id, state)
 
     def _monitor(self):
         while not self._stop.wait(.25):
-            with self._lock:
+            with self._condition:
                 for node_id, state in list(self._nodes.items()):
                     if state['online'] and time.time() - state['last_seen'] > self.heartbeat_timeout:
                         self._mark_offline(node_id)
@@ -330,44 +508,141 @@ class ObserverService:
                             connection.close()
 
     def live_state(self):
-        with self._lock:
-            nodes = {node_id: {key: value for key, value in state.items() if key != 'instance_id'} for node_id, state in self._nodes.items()}
-            return {'nodes': deepcopy(nodes), 'active_run': self._active_run}
+        with self._condition:
+            nodes = {
+                node_id: {key: value for key, value in state.items() if key != 'instance_id'}
+                for node_id, state in self._nodes.items()
+            }
+            phase = self._starting['phase'] if self._starting is not None else None
+            remaining = None
+            if phase == 'preflight':
+                remaining = max(0, self.preflight_quiet_seconds - (time.monotonic() - self._last_join))
+            return {
+                'nodes': deepcopy(nodes), 'active_run': self._active_run,
+                'start_phase': phase, 'preflight_remaining': remaining,
+                'start_error': self._last_start_error
+            }
+
+    def preflight_connected_nodes(self):
+        """Wait for connected membership to remain stable for five seconds.
+
+        TODO: Compare these registered instances to the future run configuration
+        and its displayed connected-node list before activating an experiment.
+        """
+        with self._condition:
+            if not any(state['online'] for state in self._nodes.values()):
+                raise RuntimeError('no connected nodes for experiment')
+            deadline = time.monotonic() + max(30, self.preflight_quiet_seconds * 4)
+            while True:
+                if self._stop.is_set():
+                    raise RuntimeError('observer is closing')
+                remaining = self.preflight_quiet_seconds - (time.monotonic() - self._last_join)
+                if remaining <= 0:
+                    break
+                if time.monotonic() >= deadline:
+                    raise RuntimeError('preflight did not stabilize')
+                self._condition.wait(timeout=min(remaining, deadline - time.monotonic()))
+            snapshot = {
+                node_id: (state['instance_id'], self._connections.get(node_id))
+                for node_id, state in self._nodes.items() if state['online']
+            }
+            snapshot = {node_id: (instance, connection) for node_id, (instance, connection) in snapshot.items()
+                        if connection is not None and connection.instance_id == instance}
+            if not snapshot:
+                raise RuntimeError('no connected nodes for experiment')
+            return snapshot
 
     def start_run(self):
-        with self._lock:
-            if self._active_run is not None:
-                raise RuntimeError('an experiment is already active')
-            participants = [(node_id, state['instance_id']) for node_id, state in self._nodes.items() if state['online']]
-            initial = {node_id: {key: value for key, value in self._nodes[node_id].items() if key != 'instance_id'} for node_id, _ in participants}
-            self._active_run = self.store.start(initial, participants)
-            return self._active_run
+        with self._condition:
+            if self._active_run is not None or self._starting is not None:
+                raise RuntimeError('an experiment is already active or starting')
+            if self._stop.is_set():
+                raise RuntimeError('observer is closed')
+            self._last_start_error = None
+            self._starting = {
+                'id': uuid.uuid4().hex, 'phase': 'preflight',
+                'waiting': set(), 'sent': {}, 'accepted': set(), 'error': None
+            }
+        try:
+            snapshot = self.preflight_connected_nodes()
+            with self._condition:
+                starting = self._starting
+                starting['phase'] = 'ack'
+                for node_id, (instance_id, connection) in snapshot.items():
+                    if self._connections.get(node_id) is connection:
+                        self._send_start(connection, starting['id'], initial=True)
+                deadline = time.monotonic() + self.start_timeout
+                while not starting['error'] and starting['waiting']:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        starting['error'] = 'start acknowledgements timed out'
+                        break
+                    self._condition.wait(timeout=remaining)
+                if starting['error']:
+                    raise RuntimeError(starting['error'])
+                participants = [
+                    (connection.node_id, instance_id)
+                    for instance_id, connection in starting['sent'].items()
+                    if instance_id in starting['accepted']
+                ]
+                if not participants:
+                    raise RuntimeError('no nodes accepted experiment start')
+                initial = {
+                    node_id: {key: value for key, value in self._nodes[node_id].items() if key != 'instance_id'}
+                    for node_id, _ in participants
+                }
+                self._active_run = self.store.start(initial, participants, run_id=starting['id'])
+                self._starting = None
+                return self._active_run
+        except Exception as error:
+            with self._condition:
+                starting = self._starting
+                if starting is not None:
+                    for connection in starting['sent'].values():
+                        try:
+                            connection.send({'type': 'terminate', 'run_id': starting['id']})
+                        except OSError:
+                            connection.close()
+                self._starting = None
+                self._last_start_error = str(error)
+                self._condition.notify_all()
+            raise
 
     def end_run(self, run_id, *, timeout=2):
         with self._condition:
             if run_id != self._active_run:
                 raise ValueError('run is not active')
-            participants = self.store.participants(run_id)
+            # A node that joined after activation must also receive termination.
+            for node_id, connection in self._connections.items():
+                state = self._nodes.get(node_id)
+                if state and state['online']:
+                    self.store.add_participant(run_id, node_id, connection.instance_id)
             self.store.end(run_id)
             self._active_run = None
-            for participant in participants:
+            self._late_pending.clear()
+            for participant in self.store.participants(run_id):
                 connection = self._connections.get(participant['node_id'])
                 if connection is None or connection.instance_id != participant['instance_id']:
                     self.store.termination(run_id, participant['instance_id'], 'unreachable')
                     continue
                 try:
                     connection.send({'type': 'terminate', 'run_id': run_id})
+                    self.store.termination(run_id, participant['instance_id'], 'sent')
                 except OSError:
                     self.store.termination(run_id, participant['instance_id'], 'unreachable')
             deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
-                if all(p['termination'] != 'pending' for p in self.store.participants(run_id)):
+                if all(p['termination'] != 'sent' for p in self.store.participants(run_id)):
                     break
-                self._condition.wait(timeout=deadline - time.monotonic())
+                self._condition.wait(timeout=max(0, deadline - time.monotonic()))
             for participant in self.store.participants(run_id):
-                if participant['termination'] == 'pending':
-                    self.store.termination(run_id, participant['instance_id'], 'unconfirmed')
-            return {'id': run_id, 'participants': {p['node_id']: p['termination'] for p in self.store.participants(run_id)}}
+                if participant['termination'] == 'sent':
+                    self.store.termination(run_id, participant['instance_id'], 'timed_out')
+            return {
+                'id': run_id,
+                'participants': {p['node_id']: p['termination'] for p in self.store.participants(run_id)},
+                'shutdown': self.store.shutdown_states(run_id),
+            }
 
     def _http_handler(self):
         service = self
@@ -380,6 +655,7 @@ class ObserverService:
                 body = _json(value).encode('utf-8')
                 self.send_response(status)
                 self.send_header('Content-Type', 'application/json; charset=utf-8')
+                self.send_header('Cache-Control', 'no-store')
                 self.send_header('Content-Length', str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -398,8 +674,11 @@ class ObserverService:
                 elif path == '/api/experiments':
                     self.respond(200, service.store.runs())
                 elif path.startswith('/api/experiments/'):
+                    parts = path.strip('/').split('/')
+                    if len(parts) != 3:
+                        return self.respond(404, {'error': 'not found'})
                     try:
-                        self.respond(200, service.store.timeline(path.split('/')[-1]))
+                        self.respond(200, service.store.timeline(parts[-1]))
                     except KeyError:
                         self.respond(404, {'error': 'run not found'})
                 else:
@@ -420,9 +699,27 @@ class ObserverService:
         return Handler
 
     def close(self):
-        if self._stop.is_set():
-            return
-        self._stop.set()
+        with self._condition:
+            if self._stop.is_set():
+                return
+            self._stop.set()
+            if self._starting is not None:
+                self._starting['error'] = 'observer is closing'
+            if self._active_run is not None:
+                run_id = self._active_run
+                self.store.end(run_id, status='interrupted')
+                self._active_run = None
+                for participant in self.store.participants(run_id):
+                    connection = self._connections.get(participant['node_id'])
+                    if connection is not None and connection.instance_id == participant['instance_id']:
+                        try:
+                            connection.send({'type': 'terminate', 'run_id': run_id})
+                            self.store.termination(run_id, participant['instance_id'], 'sent')
+                        except OSError:
+                            self.store.termination(run_id, participant['instance_id'], 'unreachable')
+                    else:
+                        self.store.termination(run_id, participant['instance_id'], 'unreachable')
+            self._condition.notify_all()
         if self._listener is not None:
             self._listener.close()
         if self._http is not None:
@@ -437,3 +734,30 @@ class ObserverService:
             if thread is not None and thread is not threading.current_thread():
                 thread.join(timeout=2)
         self.store.close()
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description='Local observer and saved experiment replay')
+    parser.add_argument('--db', default='experiments.sqlite', help='SQLite history file')
+    parser.add_argument('--report-port', type=int, default=7000)
+    parser.add_argument('--http-port', type=int, default=7001)
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    observer = ObserverService(db_path=args.db, port=args.report_port, http_port=args.http_port)
+    try:
+        observer.start()
+        print(f'Observer UI: http://{observer.http_address[0]}:{observer.http_address[1]}/', flush=True)
+        while True:
+            time.sleep(.3)
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        observer.close()
+
+
+if __name__ == '__main__':
+    logging.basicConfig(level=logging.INFO)
+    raise SystemExit(main())

@@ -6,7 +6,7 @@ import time
 
 from .executor import ExecutionManager, execute_code, positive_timeout
 from .framing import ProtocolError, read_message, write_message
-from .messages import Hello, HelloAck, ExecuteRequest, ExecuteResponse, InfectionRequest, InfectionAck
+from .messages import Hello, HelloAck, ExecuteRequest, ExecuteResponse, InfectionRequest, InfectionAck, PingRequest, PingAck
 from .transport import DeadlineStream
 from .validation import endpoint, identity
 
@@ -108,8 +108,12 @@ class Server:
                 request = read_message(stream)
                 if request is None:
                     break
-                if not isinstance(request, (ExecuteRequest, InfectionRequest)) or request.node_id != hello.node_id:
+                if not isinstance(request, (ExecuteRequest, InfectionRequest, PingRequest)) or request.node_id != hello.node_id:
                     raise ProtocolError('request identity mismatch')
+                if isinstance(request, PingRequest):
+                    stream.reset(self.socket_timeout)
+                    write_message(stream, PingAck(request.request_id, self.node_id))
+                    continue
                 if isinstance(request, InfectionRequest):
                     if self.on_infection is not None:
                         self.on_infection(hello.node_id)

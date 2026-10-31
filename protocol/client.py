@@ -5,7 +5,7 @@ import uuid
 
 from .executor import positive_timeout
 from .framing import ProtocolError, read_message, write_message
-from .messages import Hello, HelloAck, ExecuteRequest, ExecuteResponse, InfectionRequest, InfectionAck
+from .messages import Hello, HelloAck, ExecuteRequest, ExecuteResponse, InfectionRequest, InfectionAck, PingRequest, PingAck
 from .transport import DeadlineStream
 from .validation import endpoint, identity
 
@@ -100,6 +100,25 @@ class Client:
                 response = read_message(stream)
                 if not isinstance(response, InfectionAck) or response.request_id != request_id or response.node_id != peer_id:
                     raise ProtocolError('infection acknowledgement mismatch')
+                return response
+            except (OSError, ProtocolError):
+                self.close()
+                raise
+
+    def ping(self):
+        """Check a connected peer without executing code or mutating health."""
+        with self._lock:
+            with self._state_lock:
+                stream, peer_id = self._stream, self._peer_id
+            if stream is None:
+                raise ConnectionError('connect explicitly before pinging')
+            request_id = uuid.uuid4().hex
+            try:
+                stream.reset(self.timeout)
+                write_message(stream, PingRequest(request_id, self.node_id))
+                response = read_message(stream)
+                if not isinstance(response, PingAck) or response.request_id != request_id or response.node_id != peer_id:
+                    raise ProtocolError('ping acknowledgement mismatch')
                 return response
             except (OSError, ProtocolError):
                 self.close()
