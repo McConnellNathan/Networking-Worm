@@ -1,16 +1,12 @@
 #!/usr/bin/env python3
-"""Manage and enforce guest-side containment modes for the experiment environment.
-
-Modes:
-- provisioning: Temporary build/package state. Propagation services are prohibited.
-- experiment: Verified isolated state. Zero external routes/interfaces permitted.
-"""
+"""Guest containment mode management and network checks."""
 
 import argparse
 import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -19,23 +15,43 @@ MODE_EXPERIMENT = "experiment"
 VALID_MODES = (MODE_PROVISIONING, MODE_EXPERIMENT)
 
 DEFAULT_MODE_FILE = Path("/etc/containment/mode")
+DEFAULT_TOPOLOGY_FILE = Path("/etc/containment/topology")
 
 
 class ContainmentError(Exception):
-    """Base exception for guest containment failures."""
+    pass
 
 
 class IsolationViolationError(ContainmentError):
-    """Raised when an external route, interface, or invalid mode prevents experiment execution."""
+    pass
 
 
-def get_mode_file_path() -> Path:
+def get_mode_file_path():
     """Return the configured path to the containment mode file."""
     override = os.environ.get("CONTAINMENT_MODE_FILE")
     return Path(override) if override else DEFAULT_MODE_FILE
 
 
-def get_current_mode() -> str:
+def get_topology_file_path():
+    """Return the configured path to the containment topology file."""
+    override = os.environ.get("CONTAINMENT_TOPOLOGY_FILE")
+    return Path(override) if override else DEFAULT_TOPOLOGY_FILE
+
+
+def get_configured_topology():
+    """Read the configured topology name from disk, defaulting to 'flat'."""
+    topo_file = get_topology_file_path()
+    try:
+        if topo_file.is_file():
+            content = topo_file.read_text(encoding="utf-8").strip().lower()
+            if content:
+                return content
+    except OSError:
+        pass
+    return "flat"
+
+
+def get_current_mode():
     """Read the current containment mode from disk. Fail closed to provisioning."""
     mode_file = get_mode_file_path()
     try:
@@ -48,7 +64,7 @@ def get_current_mode() -> str:
     return MODE_PROVISIONING
 
 
-def get_default_routes(proc_route_path: str = "/proc/net/route") -> list[str]:
+def get_default_routes(proc_route_path="/proc/net/route"):
     """Inspect Linux routing table for default gateways (0.0.0.0/0)."""
     proc_route = Path(os.environ.get("PROC_NET_ROUTE", proc_route_path))
     default_routes = []
@@ -63,7 +79,7 @@ def get_default_routes(proc_route_path: str = "/proc/net/route") -> list[str]:
     return default_routes
 
 
-def get_network_interfaces(sys_net_path: str = "/sys/class/net") -> list[dict]:
+def get_network_interfaces(sys_net_path="/sys/class/net"):
     """List network interfaces and classify container/loopback vs external interfaces."""
     sys_net = Path(os.environ.get("SYS_CLASS_NET", sys_net_path))
     interfaces = []
@@ -96,14 +112,8 @@ def get_network_interfaces(sys_net_path: str = "/sys/class/net") -> list[dict]:
     return interfaces
 
 
-def check_experiment_isolation() -> dict:
-    """Verify guest is in a valid, isolated experiment state."""
-    mode = get_current_mode()
-    if mode != MODE_EXPERIMENT:
-        raise IsolationViolationError(
-            f"Containment mode is '{mode}'; experiment execution requires explicit '{MODE_EXPERIMENT}' mode."
-        )
-
+def _verify_network_isolation():
+    """Verify that zero default routes and zero active external interfaces exist."""
     default_routes = get_default_routes()
     if default_routes:
         raise IsolationViolationError(
@@ -122,24 +132,25 @@ def check_experiment_isolation() -> dict:
             "Experiment mode requires complete external interface detachment."
         )
 
+
+def check_experiment_isolation():
+    """Verify guest is in a valid, isolated experiment state."""
+    mode = get_current_mode()
+    if mode != MODE_EXPERIMENT:
+        raise IsolationViolationError(
+            f"Containment mode is '{mode}'; experiment execution requires explicit '{MODE_EXPERIMENT}' mode."
+        )
+    _verify_network_isolation()
     return {"status": "isolated", "mode": MODE_EXPERIMENT}
 
 
-def set_mode(new_mode: str) -> None:
+def set_mode(new_mode):
     """Set the guest containment mode."""
     if new_mode not in VALID_MODES:
         raise ContainmentError(f"Invalid mode '{new_mode}'; must be one of {VALID_MODES}.")
 
     if new_mode == MODE_EXPERIMENT:
-        check_experiment_isolation_precheck = check_experiment_isolation
-        # Verify routes and external NICs before writing
-        routes = get_default_routes()
-        if routes:
-            raise IsolationViolationError(f"Cannot enter experiment mode: active default route on {routes}.")
-        interfaces = get_network_interfaces()
-        external_active = [i["name"] for i in interfaces if i["is_external"] and i["operstate"] != "down"]
-        if external_active:
-            raise IsolationViolationError(f"Cannot enter experiment mode: active external interface(s) present ({external_active}).")
+        _verify_network_isolation()
 
     mode_file = get_mode_file_path()
     mode_file.parent.mkdir(parents=True, exist_ok=True)
@@ -149,8 +160,23 @@ def set_mode(new_mode: str) -> None:
     except OSError:
         pass
 
+    if (
+        new_mode == MODE_EXPERIMENT
+        and shutil.which("systemctl")
+        and Path("/etc/systemd/system/containment-experiment.service").is_file()
+    ):
+        try:
+            subprocess.run(
+                ["systemctl", "enable", "containment-experiment.service"],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            pass
 
-def get_status() -> dict:
+
+def get_status():
     """Return containment and guest environment status."""
     mode = get_current_mode()
     default_routes = get_default_routes()
@@ -171,7 +197,237 @@ def get_status() -> dict:
     }
 
 
-def main(argv=None) -> int:
+def start_experiment_topology():
+    """Verify isolation and launch the configured container topology."""
+    check_experiment_isolation()
+    topology = get_configured_topology()
+
+    manager_candidates = [
+        Path("/home/experiment/containers/topologies/manager.py"),
+        Path("/root/containers/topologies/manager.py"),
+        Path.cwd() / "containers" / "topologies" / "manager.py",
+    ]
+    manager_script = None
+    for cand in manager_candidates:
+        try:
+            if cand.is_file():
+                manager_script = cand
+                break
+        except (OSError, PermissionError):
+            continue
+
+    if not manager_script:
+        print("Warning: Topology manager not found; skipping container launch.", file=sys.stderr)
+        return 0
+
+    if os.geteuid() == 0 and shutil.which("su"):
+        cmd = ["su", "-", "experiment", "-c", f"python3 {manager_script} start {topology}"]
+    else:
+        cmd = [sys.executable, str(manager_script), "start", topology]
+
+    res = subprocess.run(cmd, check=False)
+    return res.returncode
+
+
+def provision_guest(
+    images_to_cache=None,
+    archives_to_load=None,
+    runner=None,
+):
+    """Provision Fedora Server guest environment and rootless Podman containers."""
+    exec_func = runner or subprocess.run
+    images_to_cache = images_to_cache or []
+    archives_to_load = archives_to_load or []
+
+    print("Configuring guest experiment environment...", flush=True)
+
+    # 1. Install required packages
+    if shutil.which("dnf"):
+        exec_func(["dnf", "install", "-y", "python3", "podman", "iproute", "iputils", "tcpdump"], check=False)
+
+    # 2. Configure sysctl and Podman defaults for unprivileged ICMP ping
+    sysctl_d = Path("/etc/sysctl.d")
+    if sysctl_d.is_dir():
+        ping_sysctl = sysctl_d / "99-containment-ping.conf"
+        try:
+            ping_sysctl.write_text("net.ipv4.ping_group_range = 0 2147483647\n", encoding="utf-8")
+        except OSError:
+            pass
+        if shutil.which("sysctl"):
+            exec_func(["sysctl", "-w", "net.ipv4.ping_group_range=0 2147483647"], check=False)
+
+    containers_conf_d = Path("/etc/containers/containers.conf.d")
+    try:
+        containers_conf_d.mkdir(parents=True, exist_ok=True)
+        (containers_conf_d / "99-ping.conf").write_text(
+            "[containers]\ndefault_sysctls = [\n  \"net.ipv4.ping_group_range=0 65534\",\n]\n",
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+    # 3. Set up /etc/containment directory
+    mode_file = get_mode_file_path()
+    mode_file.parent.mkdir(parents=True, exist_ok=True)
+
+    # 4. Install guest control symlinks if present
+    for src_candidate in [
+        Path(__file__).resolve(),
+        Path("/root/guest_control.py"),
+        Path("/usr/local/bin/guest_control.py"),
+    ]:
+        try:
+            if src_candidate.is_file():
+                dest = Path("/usr/local/bin/guest_control.py")
+                if src_candidate != dest:
+                    try:
+                        shutil.copyfile(src_candidate, dest)
+                        dest.chmod(0o755)
+                    except OSError:
+                        pass
+                for link_name in ["guest-control", "containment-guest-control"]:
+                    link_path = Path(f"/usr/local/bin/{link_name}")
+                    try:
+                        if link_path.is_symlink() or link_path.exists():
+                            link_path.unlink()
+                        link_path.symlink_to(dest)
+                    except OSError:
+                        pass
+                break
+        except OSError:
+            continue
+
+    # 5. Install systemd service
+    for service_candidate in [
+        Path(__file__).resolve().parent / "containment-experiment.service",
+        Path("/root/containment-experiment.service"),
+    ]:
+        try:
+            if service_candidate.is_file():
+                dest_service = Path("/etc/systemd/system/containment-experiment.service")
+                try:
+                    shutil.copyfile(service_candidate, dest_service)
+                    dest_service.chmod(0o644)
+                    if shutil.which("systemctl"):
+                        exec_func(["systemctl", "daemon-reload"], check=False)
+                        exec_func(["systemctl", "disable", "containment-experiment.service"], check=False)
+                except OSError:
+                    pass
+                break
+        except OSError:
+            continue
+
+    # 6. Set up dedicated unprivileged experiment user (UID 1001) for rootless Podman
+    user_exists = False
+    try:
+        import pwd
+        pwd.getpwnam("experiment")
+        user_exists = True
+    except (KeyError, ImportError):
+        pass
+
+    if not user_exists and shutil.which("useradd"):
+        print("Creating non-root 'experiment' user (UID 1001)...", flush=True)
+        exec_func(["useradd", "-m", "-s", "/bin/bash", "-u", "1001", "experiment"], check=False)
+
+    # Ensure subuid / subgid allocations exist
+    for subpath in [Path("/etc/subuid"), Path("/etc/subgid")]:
+        try:
+            content = subpath.read_text(encoding="utf-8") if subpath.is_file() else ""
+            if "experiment:" not in content:
+                with subpath.open("a", encoding="utf-8") as f:
+                    f.write("experiment:100000:65536\n")
+        except OSError:
+            pass
+
+    if shutil.which("loginctl"):
+        exec_func(["loginctl", "enable-linger", "experiment"], check=False)
+
+    # 7. Locate container sources and build images as 'experiment' user
+    containers_src = None
+    for cand in [
+        Path("/root/containers"),
+        Path("/opt/containers"),
+        Path(__file__).resolve().parents[2] / "containers",
+        Path(__file__).resolve().parents[1] / "containers",
+    ]:
+        try:
+            if (cand / "node" / "Containerfile").is_file():
+                containers_src = cand
+                break
+        except OSError:
+            continue
+
+    if containers_src:
+        dest_containers = Path("/home/experiment/containers")
+        try:
+            dest_containers.mkdir(parents=True, exist_ok=True)
+            # Copy contents
+            for item in containers_src.iterdir():
+                target = dest_containers / item.name
+                if item.is_dir():
+                    shutil.copytree(item, target, dirs_exist_ok=True)
+                else:
+                    shutil.copy2(item, target)
+
+            # chown to experiment
+            if shutil.which("chown"):
+                exec_func(["chown", "-R", "experiment:experiment", str(dest_containers)], check=False)
+        except OSError:
+            pass
+
+        if shutil.which("podman"):
+            print("Building experiment-node container image...", flush=True)
+            node_dir = "/home/experiment/containers/node"
+            exec_func([
+                "su", "-", "experiment", "-c",
+                f"podman build -t experiment-node:0.1.0 -t experiment-node:latest {node_dir}",
+            ], check=False)
+
+            router_cfile = dest_containers / "topologies" / "segmented" / "router" / "Containerfile"
+            if router_cfile.is_file():
+                print("Building boundary-router container image...", flush=True)
+                router_dir = "/home/experiment/containers/topologies/segmented/router"
+                exec_func([
+                    "su", "-", "experiment", "-c",
+                    f"podman build -t boundary-router:0.1.0 -t boundary-router:latest {router_dir}",
+                ], check=False)
+
+    # 8. Cache / load any requested container images
+    for img in images_to_cache:
+        print(f"Caching container image: {img}", flush=True)
+        if shutil.which("su"):
+            exec_func(["su", "-", "experiment", "-c", f"podman pull '{img}'"], check=False)
+        else:
+            exec_func(["podman", "pull", img], check=False)
+
+    for archive in archives_to_load:
+        print(f"Loading container image archive: {archive}", flush=True)
+        if shutil.which("su"):
+            exec_func(["su", "-", "experiment", "-c", f"podman load -i '{archive}'"], check=False)
+        else:
+            exec_func(["podman", "load", "-i", archive], check=False)
+
+    # 9. Set default topology to flat if not configured
+    topo_file = get_topology_file_path()
+    if not topo_file.is_file():
+        try:
+            topo_file.write_text("flat\n", encoding="utf-8")
+            topo_file.chmod(0o644)
+        except OSError:
+            pass
+
+    # 10. Set containment mode to experiment
+    try:
+        mode_file.write_text("experiment\n", encoding="utf-8")
+        mode_file.chmod(0o644)
+    except OSError:
+        pass
+
+    print("Fedora Server guest provisioning complete. Current mode: experiment", flush=True)
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -181,7 +437,12 @@ def main(argv=None) -> int:
     set_parser.add_argument("mode", choices=VALID_MODES)
 
     subparsers.add_parser("check-experiment-mode", help="Fail closed if not isolated in experiment mode")
+    subparsers.add_parser("start-experiment-topology", help="Launch the configured topology under verified isolation")
     subparsers.add_parser("status", help="Print complete containment status in JSON format")
+
+    prov_parser = subparsers.add_parser("provision", help="Provision guest environment and container images")
+    prov_parser.add_argument("--cache-image", action="append", default=[], dest="cache_images", help="Cache a container image")
+    prov_parser.add_argument("--load-image", action="append", default=[], dest="load_images", help="Load container image archive")
 
     args = parser.parse_args(argv)
 
@@ -193,12 +454,19 @@ def main(argv=None) -> int:
             print(f"Mode set to '{args.mode}'.")
         elif args.command == "check-experiment-mode":
             check_experiment_isolation()
-            print("[ISOLATION OK] Verified isolated experiment mode.")
+            print("Verified isolated experiment mode.")
+        elif args.command == "start-experiment-topology":
+            rc = start_experiment_topology()
+            if rc == 0:
+                print(f"Started '{get_configured_topology()}' topology successfully.")
+            return rc
         elif args.command == "status":
             print(json.dumps(get_status(), indent=2))
+        elif args.command == "provision":
+            provision_guest(images_to_cache=args.cache_images, archives_to_load=args.load_images)
         return 0
     except ContainmentError as e:
-        print(f"[CONTAINMENT FAIL] {e}", file=sys.stderr)
+        print(f"Error: {e}", file=sys.stderr)
         return 1
 
 

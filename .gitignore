@@ -248,3 +248,10 @@ __marimo__/
 # virtual machine crash logs, see http://www.java.com/en/download/help/error_hotspot.xml
 hs_err_pid*
 replay_pid*
+
+# Experiment testbed runtime artifacts and logs
+experiments/
+*.qcow2
+*.qcow2.sha256
+*.provisioned
+*.topology

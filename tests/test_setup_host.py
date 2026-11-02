@@ -8,9 +8,10 @@ synthetic image bytes are used; no host setup or VM operation is performed.
 import hashlib
 import json
 import os
-import stat
 import shutil
+import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -90,8 +91,8 @@ class SetupHostTests(unittest.TestCase):
         host.mkdir(parents=True)
         config_dir.mkdir()
         source = Path(__file__).resolve().parents[1] / "containment" / "host"
-        self.script = host / "setup_host.sh"
-        shutil.copyfile(source / "setup_host.sh", self.script)
+        self.script = host / "setup_host.py"
+        shutil.copyfile(source / "setup_host.py", self.script)
         shutil.copyfile(source / "preflight.py", host / "preflight.py")
         guest_source = Path(__file__).resolve().parents[1] / "containment" / "guest"
         if guest_source.exists():
@@ -150,19 +151,17 @@ class SetupHostTests(unittest.TestCase):
 
     def run_setup(self, *, sha256=None, extra_env=None, tracing=False):
         env = self.env | (extra_env or {})
-        command = (
-            ["bash"]
-            + (["-x"] if tracing else [])
-            + [
-                str(self.script),
-                "--image-url",
-                "https://example.invalid/fixture.qcow2",
-                "--sha256",
-                sha256 or self.sha256,
-            ]
-        )
+        command = [
+            sys.executable,
+            str(self.script),
+            "--image-url",
+            "https://example.invalid/fixture.qcow2",
+            "--sha256",
+            sha256 or self.sha256,
+        ]
         return subprocess.run(
             command,
+            check=False,
             input="fixture-password-123\n",
             text=True,
             capture_output=True,

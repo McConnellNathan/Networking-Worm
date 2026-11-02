@@ -16,6 +16,7 @@ import stat
 import subprocess
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from containers.topologies.manager import (
     find_topology_file,
@@ -91,7 +92,7 @@ class TopologyLoadingTests(unittest.TestCase):
         with self.assertRaises(ValueError) as ctx:
             for node_name, node in topo_dict["nodes"].items():
                 for vol in node.get("volumes", []):
-                    if not (vol.endswith(":Z") or vol.endswith(":z")):
+                    if not (vol.endswith((":Z", ":z"))):
                         raise ValueError(f"Node '{node_name}' volume '{vol}' must specify ':Z'")
         self.assertIn("must specify ':Z'", str(ctx.exception))
 
@@ -176,7 +177,7 @@ class LifecycleExecutionTests(unittest.TestCase):
 class RouterContainerfileTests(unittest.TestCase):
     def setUp(self):
         self.containerfile = ROUTER_DIR / "Containerfile"
-        self.entrypoint = ROUTER_DIR / "entrypoint.sh"
+        self.entrypoint = ROUTER_DIR / "entrypoint.py"
         self.assertTrue(self.containerfile.exists())
         self.assertTrue(self.entrypoint.exists())
         self.content = self.containerfile.read_text(encoding="utf-8")
@@ -205,10 +206,11 @@ class RouterContainerfileTests(unittest.TestCase):
 
 class CliTests(unittest.TestCase):
     def test_cli_dry_run_start_and_stop(self):
-        self.assertEqual(main(["start", "flat", "--dry-run"]), 0)
-        self.assertEqual(main(["stop", "flat", "--dry-run"]), 0)
-        self.assertEqual(main(["start", "segmented", "--dry-run"]), 0)
-        self.assertEqual(main(["stop", "segmented", "--dry-run"]), 0)
+        with patch("sys.stdout"):
+            self.assertEqual(main(["start", "flat", "--dry-run"]), 0)
+            self.assertEqual(main(["stop", "flat", "--dry-run"]), 0)
+            self.assertEqual(main(["start", "segmented", "--dry-run"]), 0)
+            self.assertEqual(main(["stop", "segmented", "--dry-run"]), 0)
 
 
 if __name__ == "__main__":

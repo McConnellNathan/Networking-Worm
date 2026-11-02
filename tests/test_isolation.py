@@ -1,7 +1,6 @@
 """Unit tests for VM network isolation and fail-closed startup verification."""
 
 import unittest
-from xml.etree import ElementTree as ET
 
 from containment.host.isolation import (
     MODE_EXPERIMENT,

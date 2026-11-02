@@ -1,532 +1,89 @@
 # Networking Worm
 
-This repository contains our networking worm class project and the experiments we build around it.
+Course project for CS 585 (Computer Networks). This repository implements a benign worm propagation study running inside an isolated multi-tiered containment environment.
 
-## Team GitHub Workflow
+## Overview
 
-We will use **GitHub Issues** to track work and **Pull Requests (PRs)** to review changes before they are added to `main`.
+The goal of this project is to model and analyze network worm propagation dynamics under controlled network conditions (flat subnets vs. segmented firewalled topologies) while ensuring experimental traffic is physically incapable of escaping onto physical or campus networks.
 
-The general workflow is:
-
-```text
-Pick an Issue
-    ↓
-Assign yourself
-    ↓
-Update your local main branch
-    ↓
-Create a branch for the Issue
-    ↓
-Make changes locally
-    ↓
-Commit your changes
-    ↓
-Push your branch to GitHub
-    ↓
-Open a Pull Request into main
-    ↓
-At least one teammate reviews it
-    ↓
-Squash merge the PR
-    ↓
-Issue is closed and branch is deleted
-```
-
-### Important Team Rules
-
-1. **Do not work directly on `main`.**
-2. **One Issue should normally correspond to one branch and one Pull Request.**
-3. **Do not merge your own PR until at least one other teammate has reviewed it.**
-4. **Use squash merging when merging a PR into `main`.**
-5. Keep branches focused on the Issue they are meant to solve. Avoid unrelated changes in the same PR.
-6. Before creating a new branch, make sure your local `main` is up to date.
-
-> GitHub Free does not enforce all of these rules for our private repository, so we are responsible for following them as a team.
+### Containment Strategy
+1. **Host Hypervisor**: A headless Fedora Server VM running on KVM/QEMU managed by libvirt. In experiment mode, **zero virtual network interfaces** are attached (physically preventing packet egress).
+2. **Guest Virtualization**: Inside the VM, experimental nodes run as **rootless Podman** containers under an unprivileged `experiment` user.
+3. **Container Nodes**: Each node process runs under non-root credentials (`nodeuser`) on isolated internal virtual bridges without host networking or port publishing.
 
 ---
 
-## 1. First-Time Setup
+## Quick Start: Containment Testbed
 
-### Clone the repository
-
-You only need to clone the repository once on each computer you use.
-
-Using SSH:
+Experiment lifecycle operations are run using the orchestrator scripts in `containment/`:
 
 ```bash
-git clone git@github.com:McConnellNathan/Networking-Worm.git
-cd Networking-Worm
+# 1. Start the testbed (runs preflight, verifies 0-NIC isolation, starts VM and internal topology)
+python3 containment/start_network.py
+
+# Launch with a segmented topology (two subnets connected by a boundary router)
+python3 containment/start_network.py --topology segmented
+
+# Check testbed status (VM state, 0-NIC isolation verification, active topology)
+python3 containment/start_network.py --status
+
+# Stop the testbed (graceful ACPI shutdown with automatic forced fallback)
+python3 containment/stop_network.py
+
+# Emergency force-stop immediately
+python3 containment/stop_network.py --now
+
+# Reset the testbed (archives run logs to experiments/runs/<timestamp>/ and restores gold snapshot)
+python3 containment/reset_network.py
+
+# First-time setup: automatically provision a fresh VM image offline
+python3 containment/start_network.py --auto-provision
 ```
 
-Or using HTTPS:
-
-```bash
-git clone https://github.com/McConnellNathan/Networking-Worm.git
-cd Networking-Worm
-```
-
-Cloning downloads the repository and its Git history to your computer.
-
-### Configure your Git name and email
-
-If Git is not already configured on your computer:
-
-```bash
-git config --global user.name "Your Name"
-git config --global user.email "your-email@example.com"
-```
-
-These values identify who created each commit.
-
-You can check your configuration with:
-
-```bash
-git config --global --list
-```
+For full setup instructions, base image verification, and troubleshooting, see [containment/README.md](containment/README.md).
 
 ---
 
-## 2. Pick and Assign Yourself an Issue
-
-Before starting work, go to the **Issues** tab on GitHub.
-
-Choose an Issue that is ready to work on and read its description carefully.
-
-On the right side of the Issue page, find **Assignees** and assign yourself. This tells the rest of the team that you are currently working on that task.
-
-Also pay attention to its labels. We use labels such as:
+## Project Structure
 
 ```text
-type: feature
-type: bug
-type: experiment
-type: docs
-type: test
-type: chore
-type: refactor
-
-priority: high
-priority: medium
-priority: low
-
-status: blocked
-status: needs-discussion
+Networking-Worm/
+├── containment/            # Host-side virtualization and containment management
+│   ├── config/             # VM configuration (vm.toml)
+│   ├── host/               # Hypervisor automation, preflight checks, isolation verifiers
+│   ├── guest/              # Guest-side systemd units and containment scripts
+│   ├── start_network.py    # Main entry point to verify isolation and launch VM
+│   ├── stop_network.py     # Shutdown entry point
+│   └── reset_network.py    # Log archiving and clean snapshot reset
+│
+├── containers/             # Container definitions and network topologies
+│   ├── node/               # Experiment node image (Alpine + Python3 diagnostic tools)
+│   └── topologies/         # Topology configurations (flat and segmented)
+│
+├── tests/                  # Unit and integration test suite
+│
+└── experiments/            # Experiment run logs and telemetry (created at runtime)
 ```
-
-If an Issue is marked `status: blocked`, do not begin it until the blocker has been resolved.
 
 ---
-
-## 3. Update Your Local `main` Branch
-
-Before creating a branch, make sure your computer has the newest version of `main`.
-
-```bash
-git switch main
-git pull origin main
-```
-
-`git switch main` moves you onto your local `main` branch.
-
-`git pull origin main` downloads the newest changes from GitHub and updates your local copy.
-
-It is a good habit to run:
-
-```bash
-git status
-```
-
-before switching branches or beginning new work. Ideally, Git should report that your working tree is clean.
-
----
-
-## 4. Create a Branch for the Issue
-
-### Why do we create branches?
-
-A branch gives you an isolated place to work without changing `main`.
-
-This means:
-
-- unfinished code does not break the shared project;
-- multiple people can work on different tasks at the same time;
-- your changes can be reviewed before they are merged;
-- the Pull Request clearly shows which changes belong to a particular Issue.
-
-Our branch naming format is:
-
-```text
-TYPE/ISSUE-NUMBER-short-description
-```
-
-Examples:
-
-```text
-feature/12-node-discovery
-bugfix/18-port-scan-timeout
-experiment/23-firewall-topology
-docs/27-update-methodology
-test/31-propagation-tests
-chore/35-update-dependencies
-refactor/42-network-scanner
-```
-
-Create your branch from the updated `main` branch:
-
-```bash
-git switch -c feature/12-node-discovery
-```
-
-Replace the example branch name with the appropriate type, Issue number, and short description.
-
-The `-c` means **create a new branch and switch to it**.
-
-You can check which branch you are currently on with:
-
-```bash
-git branch
-```
-
-The branch with `*` next to it is your current branch.
-
----
-
-## 5. Make Changes Locally
-
-Now edit the code, documentation, tests, experiment configuration, or other files needed for your Issue.
-
-While working, use:
-
-```bash
-git status
-```
-
-to see which files have changed.
-
-You can also inspect your actual changes with:
-
-```bash
-git diff
-```
-
-Nothing is uploaded to GitHub automatically. At this point your changes exist only on your computer.
-
----
-
-## 6. Commit Your Changes Locally
-
-A **commit** is a saved checkpoint in the Git history.
-
-First, inspect your changes:
-
-```bash
-git status
-```
-
-Then stage the files you want included in the commit.
-
-To stage a specific file:
-
-```bash
-git add path/to/file
-```
-
-To stage all current changes:
-
-```bash
-git add .
-```
-
-Check what is staged:
-
-```bash
-git status
-```
-
-Then create the commit:
-
-```bash
-git commit -m "Implement node discovery"
-```
-
-Use a short message that describes what the commit does.
-
-For example:
-
-```bash
-git commit -m "Add container network configuration"
-git commit -m "Fix peer discovery timeout"
-git commit -m "Add firewall propagation experiment"
-```
-
-### Local commit vs. push
-
-This is an important distinction:
-
-```text
-git commit
-```
-
-saves the change **locally on your computer**.
-
-```text
-git push
-```
-
-uploads those commits to **GitHub**.
-
-You can make several local commits before pushing if that makes sense for your work.
-
----
-
-## 7. Push Your Branch to GitHub
-
-The first time you push a new branch, run:
-
-```bash
-git push -u origin feature/12-node-discovery
-```
-
-Use your actual branch name instead of the example.
-
-The `-u` connects your local branch to the matching branch on GitHub.
-
-After that first push, future commits on the same branch can normally be uploaded with simply:
-
-```bash
-git push
-```
-
-A common work cycle is therefore:
-
-```bash
-# Edit files
-
-git status
-git add .
-git commit -m "Describe the change"
-git push
-```
-
-You can repeat that cycle as many times as needed while working on the Issue.
-
----
-
-## 8. Open a Pull Request
-
-Once the branch is pushed to GitHub and your work is ready for review:
-
-1. Open the repository on GitHub.
-2. GitHub will often show a **Compare & pull request** button for your recently pushed branch. Click it.
-3. Make sure the PR is configured as:
-
-```text
-base: main  ←  compare: your-feature-branch
-```
-
-For example:
-
-```text
-main ← feature/12-node-discovery
-```
-
-4. Give the PR a clear title.
-5. Explain what changed and how you tested it.
-6. Link the PR to its Issue by writing:
-
-```text
-Closes #12
-```
-
-Replace `12` with the correct Issue number.
-
-When the PR is merged, GitHub will automatically close the linked Issue.
-
-### Recommended PR description
-
-```markdown
-## Related Issue
-
-Closes #12
-
-## Summary
-
-Explain what this PR changes and why.
 
 ## Testing
 
-Explain how you tested or verified the change.
+Run the full unit test suite from the repository root:
 
-## Notes
-
-Anything reviewers should know.
+```bash
+python3 -m unittest discover -s tests -v
 ```
 
-Finally, request a review from at least one teammate.
+All host virtualization, libvirt connections, and command runners are safely mocked, so tests can run in any environment without KVM access or privileged permissions.
 
 ---
 
-## 9. Respond to PR Review Feedback
+## Team Workflow
 
-A reviewer may approve the PR immediately or request changes.
+We use feature branches and Pull Requests to coordinate changes:
 
-If changes are requested, continue working on the **same branch**. You do not need to create another branch or another PR.
-
-Make the changes locally, then:
-
-```bash
-git add .
-git commit -m "Address PR review feedback"
-git push
-```
-
-The existing Pull Request updates automatically when you push new commits to its branch.
-
-Once the requested changes are complete, ask the reviewer to look again.
-
----
-
-## 10. If `main` Changed While You Were Working
-
-Other PRs may be merged while you are working on your branch. If your branch needs the newest changes from `main`, update it before finishing your PR.
-
-First make sure your current work is committed. Then:
-
-```bash
-git switch main
-git pull origin main
-git switch feature/12-node-discovery
-git merge main
-```
-
-Again, replace the example branch name with your own.
-
-If there are no conflicts, Git will merge the newest `main` changes into your branch.
-
-Then push the updated branch:
-
-```bash
-git push
-```
-
-### Merge conflicts
-
-A merge conflict means Git found two changes that it cannot safely combine automatically.
-
-Git will mark the conflicted files. Open them, decide which code should remain, save the corrected files, and then run:
-
-```bash
-git add .
-git commit
-```
-
-Then:
-
-```bash
-git push
-```
-
-If you are unsure how to resolve a conflict, ask another teammate before deleting or overwriting code.
-
----
-
-## 11. Merge the Pull Request
-
-Before merging:
-
-- the work should be complete;
-- the PR should correspond to its Issue;
-- another teammate should have reviewed the changes;
-- requested changes should be addressed;
-- tests or experiments relevant to the change should pass.
-
-Use **Squash and merge** when merging into `main`.
-
-Squash merging combines the commits from the feature branch into one clean commit on `main`.
-
-For example, your feature branch might contain:
-
-```text
-Add scanner
-Fix scanner timeout
-Fix typo
-Add scanner tests
-Address review feedback
-```
-
-but `main` receives one commit such as:
-
-```text
-Implement node discovery (#12)
-```
-
-This keeps the history of `main` easier to read.
-
-Do not merge your own PR until at least one teammate has reviewed it.
-
----
-
-## 12. Clean Up After a PR Is Merged
-
-After your PR has been merged, update your local repository:
-
-```bash
-git switch main
-git pull origin main
-```
-
-You can then delete your old local feature branch:
-
-```bash
-git branch -d feature/12-node-discovery
-```
-
-The remote branch can also be deleted after merging. GitHub may offer a **Delete branch** button directly on the merged PR page.
-
-Your next task starts again from the updated `main` branch.
-
----
-
-## Quick Reference
-
-Starting a new Issue:
-
-```bash
-git switch main
-git pull origin main
-git switch -c feature/12-node-discovery
-```
-
-Saving work:
-
-```bash
-git status
-git add .
-git commit -m "Describe the change"
-```
-
-First push of a branch:
-
-```bash
-git push -u origin feature/12-node-discovery
-```
-
-Later pushes:
-
-```bash
-git push
-```
-
-After your PR is merged:
-
-```bash
-git switch main
-git pull origin main
-git branch -d feature/12-node-discovery
-```
-
-## When in Doubt
-
-Before running a Git command you do not understand, especially one involving `--force`, resetting commits, deleting branches, or resolving merge conflicts, ask a teammate first.
-
-In particular, **do not force-push to `main`**.
+1. **Branch Naming**: `feature/<issue>-description`, `bugfix/<issue>-description`, `test/<issue>-description`.
+2. **Local Testing**: Verify `python3 -m unittest discover -s tests` passes before opening a PR.
+3. **Code Reviews**: All PRs into `main` require at least one teammate review.
+4. **Merge Method**: Use **Squash and merge** to keep history on `main` clean.

@@ -67,7 +67,7 @@ The node image is defined in `containers/node/Containerfile`:
   - `/app/agent`: Working directory for worm propagation code.
   - `/app/config`: Directory for runtime configuration.
   - `/var/log/experiment`: Persistent logging location (declared as a `VOLUME`).
-- **Default Entrypoint**: `containers/node/entrypoint.sh`, which initializes logging and launches `/app/agent/node_agent.py` if present, or stands by in idle mode.
+- **Default Entrypoint**: `containers/node/entrypoint.py`, which initializes logging and launches `/app/agent/node_agent.py` if present, or stands by in idle mode.
 
 ---
 
@@ -113,7 +113,6 @@ podman run --rm experiment-node:latest ip --version
 podman run --rm --network none experiment-node:latest ping -c 1 127.0.0.1
 ```
 
-> [!NOTE]
 > **Rootless ICMP Ping & User Namespaces**:
 > In rootless Podman, non-root users (`nodeuser`) send ping packets via ICMP datagram sockets (`SOCK_DGRAM`) rather than raw sockets. The guest provisioning script configures `/etc/containers/containers.conf.d/99-ping.conf` with `net.ipv4.ping_group_range = "0 65534"`. This maps cleanly within the rootless user namespace's 65,536 subordinate IDs and allows `nodeuser` (GID 1000) to ping without requiring elevated host privileges.
 
@@ -129,7 +128,49 @@ podman run -d \
 
 ---
 
-## Configuration Templates
+## Internal Podman Topologies
 
-See `containers/config/node.env.example` for the environment variables passed to each node during topology deployment.
+All topologies execute under **rootless Podman** inside the Fedora Server guest VM as the unprivileged `experiment` user (UID 1001). Individual container nodes execute unprivileged as `nodeuser` (UID 1000).
+
+```text
+containers/topologies/
+├── __init__.py                     # Package exports
+├── manager.py                      # Declarative runner, validator, and CLI
+│
+├── flat/
+│   └── topology.toml               # 4 nodes on a single internal subnet (10.0.1.0/24)
+│
+└── segmented/
+    ├── topology.toml               # Subnets A & B joined by a boundary router
+    └── router/
+        ├── Containerfile           # Dual-homed router container definition
+        └── entrypoint.py           # Routing table setup and packet filtering rules
+```
+
+### 1. Flat Topology (`flat/`)
+A single-subnet environment (`10.0.1.0/24`, `--internal` mandatory) designed for baseline reachability and propagation testing between `node-a` through `node-d` (`10.0.1.10`–`10.0.1.13`).
+
+### 2. Segmented Topology (`segmented/`)
+A partitioned multi-subnet environment joined by a dual-homed router (`boundary-router`):
+- **Subnet A (`net-a`)**: `10.0.1.0/24` with `node-a` and `node-b`.
+- **Subnet B (`net-b`)**: `10.0.2.0/24` with `node-c` and `node-d`.
+- **Boundary Router**: Gateway routing packets between subnets with configurable firewall modes (`filter`, `drop`, `allow`).
+
+---
+
+## Topology Lifecycle Operations
+
+Topologies are managed automatically from the host via `containment/start_network.py` and `containment/reset_network.py`. For manual inspection inside the guest:
+
+```bash
+# Start a topology
+python3 -m containers.topologies.manager start flat
+python3 -m containers.topologies.manager start segmented
+
+# Inspect running topology
+python3 -m containers.topologies.manager status flat
+
+# Stop a topology
+python3 -m containers.topologies.manager stop flat
+```
 

@@ -10,7 +10,7 @@ Type=oneshot
 RemainAfterExit=yes
 # Fail-closed check: verify mode is experiment and zero external routes exist
 ExecStartPre=/usr/local/bin/guest-control check-experiment-mode
-ExecStart=/bin/true
+ExecStart=/usr/local/bin/guest-control start-experiment-topology
 
 [Install]
 # Kept disabled during provisioning; enabled only when transitioning to experiment mode.

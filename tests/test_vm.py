@@ -6,31 +6,23 @@ No test invokes a real hypervisor, sudo, or host networking operation.
 """
 
 import copy
-from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 import importlib
 import io
 import json
-from pathlib import Path
 import runpy
 import subprocess
 import sys
 import tempfile
-from types import SimpleNamespace
 import unittest
-from unittest.mock import MagicMock, patch
 import xml.etree.ElementTree as ET
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 from containment.host import preflight
-
-
-class LibvirtError(Exception):
-    def __init__(self, message="libvirt failure", code=1):
-        super().__init__(message)
-        self.code = code
-
-    def get_error_code(self):
-        return self.code
+from tests.helpers import FakeLibvirtError as LibvirtError
 
 
 def bindings():
@@ -424,12 +416,14 @@ class VMTests(unittest.TestCase):
 
     def test_missing_vm_specific_settings_are_configuration_errors(self):
         for key in ("vcpus", "base_image_path"):
-            with self.subTest(key=key):
-                config = copy.deepcopy(self.config)
-                del config["vm"][key]
-                with patch.object(preflight, "load_vm_config", return_value=config):
-                    with self.assertRaises(preflight.ConfigurationError):
-                        self.make_manager()
+            config = copy.deepcopy(self.config)
+            del config["vm"][key]
+            with (
+                self.subTest(key=key),
+                patch.object(preflight, "load_vm_config", return_value=config),
+                self.assertRaises(preflight.ConfigurationError),
+            ):
+                self.make_manager()
 
     def test_base_and_overlay_cannot_be_the_same_path(self):
         self.config["vm"]["base_image_path"] = str(self.overlay)
@@ -474,9 +468,11 @@ class VMTests(unittest.TestCase):
         self.assertIsInstance(caught.exception.__cause__, ValueError)
 
     def test_missing_qemu_img_is_dependency_error(self):
-        with patch("shutil.which", return_value=None):
-            with self.assertRaises(preflight.DependencyError):
-                self.make_manager().create_disk_image()
+        with (
+            patch("shutil.which", return_value=None),
+            self.assertRaises(preflight.DependencyError),
+        ):
+            self.make_manager().create_disk_image()
         self.process.assert_not_called()
 
     def test_qemu_timeout_prevents_definition(self):
@@ -507,9 +503,11 @@ class VMTests(unittest.TestCase):
         def collision(source, destination):
             Path(destination).write_bytes(b"another writer's disk")
             raise FileExistsError("target appeared during creation")
-        with patch.object(self.vm.os, "link", side_effect=collision):
-            with self.assertRaises(self.vm.ImageValidationError):
-                self.make_manager().create_disk_image()
+        with (
+            patch.object(self.vm.os, "link", side_effect=collision),
+            self.assertRaises(self.vm.ImageValidationError),
+        ):
+            self.make_manager().create_disk_image()
         self.assertEqual(self.overlay.read_bytes(), b"another writer's disk")
         self.assertEqual(list(self.storage.iterdir()), [self.overlay])
 
@@ -559,9 +557,8 @@ class VMTests(unittest.TestCase):
     def test_define_failure_closes_context_connection(self):
         manager = self.make_manager()
         self.conn.defineXML.side_effect = LibvirtError("definition denied", 29)
-        with self.assertRaises(self.vm.VMError):
-            with manager:
-                manager.create_and_define_vm()
+        with self.assertRaises(self.vm.VMError), manager:
+            manager.create_and_define_vm()
         self.conn.close.assert_called_once_with()
         self.assertTrue(self.overlay.exists(), "retain validated disk for explicit review/retry")
 
@@ -602,18 +599,16 @@ class VMTests(unittest.TestCase):
         manager.get_domain()
         self.conn.close.side_effect = LibvirtError("close failed")
         original = self.vm.VMError("primary")
-        with self.assertRaises(self.vm.VMError) as caught:
-            with manager:
-                raise original
+        with self.assertRaises(self.vm.VMError) as caught, manager:
+            raise original
         self.assertIs(caught.exception, original)
         self.assertIn("close failed", original.__notes__[0])
 
     def test_cleanup_failure_on_success_is_reported(self):
         manager = self.make_manager()
         self.conn.close.side_effect = LibvirtError("close failed")
-        with self.assertRaises(self.vm.VMError):
-            with manager:
-                manager.get_domain()
+        with self.assertRaises(self.vm.VMError), manager:
+            manager.get_domain()
 
     def test_cli_start_creates_then_validates_and_starts(self):
         manager = self.make_manager()

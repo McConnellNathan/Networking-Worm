@@ -72,7 +72,7 @@ refusal to trust legacy images. Their fake VM operations only record calls.
 
 The tests do not create or start VMs. Passing them does not prove that a real
 host supports KVM or that an experiment is network-isolated. See the
-[host preflight documentation](../containment/host/README.md) for manual host
+[containment documentation](../containment/README.md) for host setup, preflight
 validation and the distinction from isolation verification.
 
 ## Coverage without additional packages
@@ -85,9 +85,8 @@ python3 -m trace --count --summary --missing \
   --module unittest discover -s tests -q
 ```
 
-This measures Python executable-line coverage, not branch coverage. The Bash
-script and its subprocess doubles are not included in the Python percentage;
-their behavior is checked by `test_setup_host.py`. Reports are written under
+This measures Python executable-line coverage, not branch coverage. Subprocess
+doubles are checked by `test_setup_host.py`. Reports are written under
 the supplied temporary directory. If using the optional environment's
 `coverage` package, an alternative with branch measurement is:
 
@@ -95,6 +94,3 @@ the supplied temporary directory. If using the optional environment's
 python3 -m coverage run --branch --source=containment.host -m unittest discover -s tests
 python3 -m coverage report -m
 ```
-
-See [PR #19 validation record](PR19-validation.md) for the original failing test
-results, final coverage, and outstanding real-host integration requirements.

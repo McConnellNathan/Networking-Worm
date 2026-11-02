@@ -25,8 +25,8 @@ RUN mkdir -p /app/agent /app/config /var/log/experiment && \
 WORKDIR /app
 
 # Copy entrypoint script
-COPY --chown=nodeuser:nodeuser entrypoint.sh /app/entrypoint.sh
-RUN chmod 0755 /app/entrypoint.sh
+COPY --chown=nodeuser:nodeuser entrypoint.py /app/entrypoint.py
+RUN chmod 0755 /app/entrypoint.py
 
 # Run as non-root user inside container namespace
 USER nodeuser:nodeuser
@@ -34,5 +34,5 @@ USER nodeuser:nodeuser
 # Volume for persistent experiment logging
 VOLUME ["/var/log/experiment"]
 
-ENTRYPOINT ["/app/entrypoint.sh"]
+ENTRYPOINT ["/app/entrypoint.py"]
 CMD ["sleep", "infinity"]

@@ -1,0 +1,439 @@
+"""Orchestration helpers for starting, stopping, and resetting the testbed VM."""
+
+import json
+import shutil
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+if __package__:
+    from . import isolation, preflight, vm
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from containment.host import isolation, preflight, vm
+
+DEFAULT_TOPOLOGY = "flat"
+VALID_TOPOLOGIES = ("flat", "segmented")
+DEFAULT_SHUTDOWN_TIMEOUT = 5.0
+DEFAULT_POLL_INTERVAL = 0.25
+DEFAULT_CONFIG_PATH = preflight.DEFAULT_CONFIG_PATH
+
+
+class OrchestrationError(Exception):
+    pass
+
+
+class ProvisioningIncompleteError(OrchestrationError):
+    pass
+
+
+def get_gold_disk_path(target_disk, vm_name):
+    return target_disk.with_name(f"{vm_name}.provisioned.qcow2")
+
+
+def get_provisioned_marker_path(target_disk, vm_name):
+    return target_disk.with_name(f"{vm_name}.provisioned")
+
+
+def inspect_disk_provisioning(target_disk, runner=None):
+    virt_ls = shutil.which("virt-ls")
+    if not virt_ls or not target_disk.is_file():
+        return False
+    cmd = [virt_ls, "-a", str(target_disk), "/home"]
+    exec_func = runner or subprocess.run
+    try:
+        res = exec_func(cmd, capture_output=True, text=True, check=False)
+        if res.returncode == 0 and "experiment" in res.stdout:
+            return True
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return False
+
+
+def check_provisioning_complete(
+    target_disk,
+    vm_name,
+    require_gold_disk=False,
+    auto_detect=True,
+    runner=None,
+):
+    gold_disk = get_gold_disk_path(target_disk, vm_name)
+    marker = get_provisioned_marker_path(target_disk, vm_name)
+    if gold_disk.is_file() or marker.is_file():
+        return True
+    if require_gold_disk:
+        return False
+    if auto_detect and target_disk.is_file() and inspect_disk_provisioning(target_disk, runner=runner):
+        mark_provisioning_complete(target_disk, vm_name, create_gold_snapshot=False)
+        return True
+    return False
+
+
+def auto_provision_vm(config_path=None, runner=None):
+    """Provision a fresh VM using virt-customize and create the gold snapshot."""
+    cfg_path = config_path or preflight.DEFAULT_CONFIG_PATH
+    with vm.ProjectVMManager(cfg_path, mode=vm.MODE_EXPERIMENT) as manager:
+        target_disk = Path(manager._get_target_disk_path())
+        if not target_disk.is_file():
+            manager.create_and_define_vm()
+
+        virt_cust = shutil.which("virt-customize")
+        if not virt_cust:
+            raise OrchestrationError(
+                "virt-customize is required for automated guest provisioning.\n"
+                "Install it with: sudo apt install guestfs-tools (or dnf install guestfs-tools)"
+            )
+
+        repo_root = Path(__file__).resolve().parent.parent.parent
+        guest_dir = repo_root / "containment" / "guest"
+        containers_dir = repo_root / "containers"
+
+        print(f"\nRunning automated guest provisioning on '{target_disk}'...")
+        cmd = [
+            virt_cust,
+            "-a", str(target_disk),
+        ]
+
+        # Stage updated guest scripts, systemd units, and containers
+        if (guest_dir / "guest_control.py").is_file():
+            cmd.extend([
+                "--copy-in", f"{guest_dir / 'guest_control.py'}:/root/",
+                "--chmod", "0755:/root/guest_control.py",
+                "--copy-in", f"{guest_dir / 'guest_control.py'}:/usr/local/bin/",
+                "--chmod", "0755:/usr/local/bin/guest_control.py",
+                "--run-command", (
+                    "ln -sf /usr/local/bin/guest_control.py /usr/local/bin/guest-control && "
+                    "ln -sf /usr/local/bin/guest_control.py /usr/local/bin/containment-guest-control"
+                ),
+            ])
+        if (guest_dir / "containment-experiment.service").is_file():
+            cmd.extend([
+                "--copy-in", f"{guest_dir / 'containment-experiment.service'}:/etc/systemd/system/",
+                "--chmod", "0644:/etc/systemd/system/containment-experiment.service",
+            ])
+        if containers_dir.is_dir():
+            cmd.extend([
+                "--copy-in", f"{containers_dir}:/root/",
+            ])
+
+        cmd.extend([
+            "--network",
+            "--run-command", "python3 /root/guest_control.py provision",
+        ])
+        exec_func = runner or subprocess.run
+        exec_func(cmd, check=True)
+
+        gold_disk = mark_provisioning_complete(target_disk, manager.vm_name, create_gold_snapshot=True)
+
+        return {
+            "status": "provisioned",
+            "vm_name": manager.vm_name,
+            "target_disk": str(target_disk),
+            "gold_disk": str(gold_disk),
+            "message": "Automated guest provisioning complete. Gold snapshot created.",
+        }
+
+
+def mark_provisioning_complete(
+    target_disk,
+    vm_name,
+    create_gold_snapshot=True,
+):
+    marker = get_provisioned_marker_path(target_disk, vm_name)
+    marker.write_text(
+        json.dumps({
+            "vm_name": vm_name,
+            "target_disk": str(target_disk),
+            "timestamp": datetime.now().isoformat(),
+            "status": "provisioned",
+        }, indent=2),
+        encoding="utf-8",
+    )
+    if create_gold_snapshot and target_disk.is_file():
+        gold_disk = get_gold_disk_path(target_disk, vm_name)
+        shutil.copyfile(target_disk, gold_disk)
+        return gold_disk
+    return marker
+
+
+def stage_topology_configuration(
+    target_disk,
+    topology,
+    runner=None,
+):
+    if topology not in VALID_TOPOLOGIES:
+        raise OrchestrationError(
+            f"Invalid topology '{topology}'; must be one of {VALID_TOPOLOGIES}."
+        )
+
+    # Write local host-side marker
+    topo_marker = target_disk.with_suffix(".topology")
+    topo_marker.write_text(f"{topology}\n", encoding="utf-8")
+
+    # If virt-customize is installed and disk exists, inject into offline guest
+    virt_cust = shutil.which("virt-customize")
+    if virt_cust and target_disk.is_file():
+        cmd = [
+            virt_cust,
+            "-a", str(target_disk),
+            "--write", f"/etc/containment/topology:{topology}",
+        ]
+        exec_func = runner or subprocess.run
+        try:
+            exec_func(cmd, check=True, capture_output=True, text=True)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
+def archive_previous_run_logs(
+    storage_dir,
+    vm_name,
+    archive_dir=None,
+):
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    dest_root = archive_dir or (Path.cwd() / "experiments" / "runs" / timestamp)
+
+    log_sources = [
+        storage_dir / "logs",
+        storage_dir / f"{vm_name}-logs",
+        Path.cwd() / "containers" / "logs",
+    ]
+
+    archived_any = False
+    for src in log_sources:
+        if src.is_dir() and any(src.iterdir()):
+            dest_root.mkdir(parents=True, exist_ok=True)
+            for item in src.iterdir():
+                dest_item = dest_root / item.name
+                if item.is_dir():
+                    shutil.copytree(item, dest_item, dirs_exist_ok=True)
+                else:
+                    shutil.copy2(item, dest_item)
+            archived_any = True
+
+    if archived_any:
+        return dest_root
+
+    dest_root.mkdir(parents=True, exist_ok=True)
+    meta = dest_root / "run_info.json"
+    meta.write_text(
+        json.dumps({
+            "vm_name": vm_name,
+            "reset_timestamp": timestamp,
+            "note": "Clean experiment reset executed; no unarchived log files found.",
+        }, indent=2),
+        encoding="utf-8",
+    )
+    return dest_root
+
+
+def start_experiment_network(
+    config_path=None,
+    topology=DEFAULT_TOPOLOGY,
+    require_provisioned=True,
+    mark_provisioned=False,
+    runner=None,
+):
+    """Start the VM and chosen topology in isolated experiment mode."""
+    if topology not in VALID_TOPOLOGIES:
+        raise OrchestrationError(
+            f"Invalid topology '{topology}'; supported options are {VALID_TOPOLOGIES}."
+        )
+
+    # 1. Preflight checks
+    cfg_path = config_path or preflight.DEFAULT_CONFIG_PATH
+    preflight.run_preflight(config_path=cfg_path)
+
+    # 2. VM Manager setup
+    with vm.ProjectVMManager(cfg_path, mode=vm.MODE_EXPERIMENT) as manager:
+        target_disk = Path(manager._get_target_disk_path())
+
+        # Create or define VM if not present
+        domain = manager.get_domain()
+        if domain is None:
+            manager.create_and_define_vm()
+            domain = manager.get_domain()
+
+        if domain is None:
+            raise OrchestrationError(f"Failed to define or locate domain '{manager.vm_name}'.")
+
+        # 3. Mark provisioned or verify provisioning
+        if mark_provisioned and target_disk.is_file():
+            mark_provisioning_complete(target_disk, manager.vm_name)
+
+        if require_provisioned and not mark_provisioned:
+            is_prov = check_provisioning_complete(target_disk, manager.vm_name)
+            if not is_prov:
+                raise ProvisioningIncompleteError(
+                    f"Domain '{manager.vm_name}' exists but has not completed guest provisioning.\n"
+                    "Guest provisioning installs Podman, the experiment user, and container images.\n\n"
+                    "If you have already provisioned this VM previously, you can mark it ready with:\n"
+                    "  python3 containment/start_network.py --mark-provisioned\n\n"
+                    "Otherwise, run the guest provisioning workflow:\n"
+                    "  python3 -m containment.host.vm start --mode provisioning\n"
+                    f"  virsh -c qemu:///system console {manager.vm_name}\n"
+                    "After provisioning completes, detach the NIC to create the gold snapshot:\n"
+                    "  python3 -m containment.host.vm detach-nic"
+                )
+
+        # 4. Fail-closed isolation verification (must have 0 NICs)
+        report = isolation.verify_domain_isolation(domain.XMLDesc(0), mode=isolation.MODE_EXPERIMENT)
+        if not report.get("isolated"):
+            raise isolation.IsolationError(
+                f"Domain '{manager.vm_name}' is not isolated: {report.get('summary')}"
+            )
+
+        # Check inactive definition as well
+        try:
+            import libvirt
+            inactive_xml = domain.XMLDesc(libvirt.VIR_DOMAIN_XML_INACTIVE)
+            isolation.verify_domain_isolation(inactive_xml, mode=isolation.MODE_EXPERIMENT)
+        except isolation.IsolationError:
+            raise
+        except Exception:
+            pass
+
+        # 5. Stage topology
+        stage_topology_configuration(target_disk, topology, runner=runner)
+
+        # 6. Start the VM through libvirt
+        manager.start_vm(verbose=False)
+
+        result = {
+            "status": "started",
+            "vm_name": manager.vm_name,
+            "mode": vm.MODE_EXPERIMENT,
+            "topology": topology,
+            "isolation": report,
+            "active": True,
+            "console_cmd": f"virsh -c qemu:///system console {manager.vm_name}",
+        }
+        return result
+
+
+def stop_experiment_network(
+    config_path=None,
+    timeout=DEFAULT_SHUTDOWN_TIMEOUT,
+    force=False,
+    poll_interval=DEFAULT_POLL_INTERVAL,
+):
+    """Cleanly stop the experiment VM through libvirt with auto-fallback to forced stop."""
+    cfg_path = config_path or preflight.DEFAULT_CONFIG_PATH
+    with vm.ProjectVMManager(cfg_path, mode=vm.MODE_EXPERIMENT) as manager:
+        domain = manager.get_domain()
+        if domain is None:
+            return {"status": "absent", "vm_name": manager.vm_name, "active": False, "message": "Domain does not exist."}
+
+        try:
+            is_active = domain.isActive()
+        except Exception as exc:
+            raise OrchestrationError(f"Cannot inspect domain state '{manager.vm_name}': {exc}") from exc
+
+        if not is_active:
+            return {"status": "stopped", "vm_name": manager.vm_name, "active": False, "message": "Domain is already stopped."}
+
+        # Immediate kill
+        if force or timeout <= 0:
+            manager.stop_vm(force=True)
+            return {"status": "stopped", "vm_name": manager.vm_name, "active": False, "forced": True, "message": "Domain force-stopped immediately."}
+
+        # Graceful ACPI shutdown with timeout
+        manager.stop_vm(force=False)
+        start_time = time.time()
+        stopped_cleanly = False
+
+        while time.time() - start_time < timeout:
+            try:
+                if not domain.isActive():
+                    stopped_cleanly = True
+                    break
+            except Exception:  # noqa: BLE001
+                stopped_cleanly = True
+                break
+            time.sleep(poll_interval)
+
+        if not stopped_cleanly:
+            # Automatic fallback to destroy
+            manager.stop_vm(force=True)
+            return {
+                "status": "stopped",
+                "vm_name": manager.vm_name,
+                "active": False,
+                "forced": True,
+                "message": f"Graceful shutdown timed out after {timeout}s; forced stop executed.",
+            }
+
+        return {
+            "status": "stopped",
+            "vm_name": manager.vm_name,
+            "active": False,
+            "forced": False,
+            "message": "Domain shut down cleanly.",
+        }
+
+
+def reset_experiment_network(
+    config_path=None,
+    archive=True,
+    archive_dir=None,
+    force=True,
+):
+    """Reset the testbed to a clean state by restoring from gold overlay snapshot."""
+    cfg_path = config_path or preflight.DEFAULT_CONFIG_PATH
+
+    # 1. Stop VM
+    stop_experiment_network(cfg_path, timeout=DEFAULT_SHUTDOWN_TIMEOUT, force=force)
+
+    with vm.ProjectVMManager(cfg_path, mode=vm.MODE_EXPERIMENT) as manager:
+        target_disk = Path(manager._get_target_disk_path())
+        gold_disk = get_gold_disk_path(target_disk, manager.vm_name)
+        storage_dir = Path(manager.storage_dir)
+
+        # 2. Archive logs
+        archived_path = None
+        if archive:
+            archived_path = archive_previous_run_logs(storage_dir, manager.vm_name, archive_dir=archive_dir)
+
+        # 3. Revert overlay disk
+        reverted_from_gold = False
+        if gold_disk.is_file():
+            shutil.copyfile(gold_disk, target_disk)
+            reverted_from_gold = True
+        elif target_disk.is_file():
+            # If no gold snapshot exists, recreate fresh overlay from base
+            target_disk.unlink()
+            manager._create_disk_image()
+        else:
+            manager._create_disk_image()
+
+        # 4. Offline image validation
+        manager._validate_image(target_disk, overlay=True)
+
+        return {
+            "status": "reset",
+            "vm_name": manager.vm_name,
+            "target_disk": str(target_disk),
+            "reverted_from_gold": reverted_from_gold,
+            "gold_disk": str(gold_disk) if reverted_from_gold else None,
+            "archived_logs": str(archived_path) if archived_path else None,
+            "message": "Testbed reset to clean state successfully.",
+        }
+
+
+def get_experiment_network_status(config_path=None):
+    """Retrieve complete status of the containment experiment network and VM."""
+    cfg_path = config_path or preflight.DEFAULT_CONFIG_PATH
+    with vm.ProjectVMManager(cfg_path, mode=vm.MODE_EXPERIMENT) as manager:
+        status_info = manager.status()
+        target_disk = Path(manager._get_target_disk_path())
+        gold_disk = get_gold_disk_path(target_disk, manager.vm_name)
+        topo_marker = target_disk.with_suffix(".topology")
+        configured_topology = topo_marker.read_text(encoding="utf-8").strip() if topo_marker.is_file() else "flat"
+
+        status_info["provisioned"] = gold_disk.is_file() or target_disk.with_suffix(".provisioned").is_file()
+        status_info["gold_snapshot_exists"] = gold_disk.is_file()
+        status_info["configured_topology"] = configured_topology
+        return status_info
+

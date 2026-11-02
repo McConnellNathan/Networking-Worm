@@ -15,12 +15,12 @@ RUN mkdir -p /app/router /var/log/experiment && \
     chmod 0755 /app/router /var/log/experiment
 
 # Copy router entrypoint script
-COPY entrypoint.sh /app/router/entrypoint.sh
-RUN chmod 0755 /app/router/entrypoint.sh
+COPY entrypoint.py /app/router/entrypoint.py
+RUN chmod 0755 /app/router/entrypoint.py
 
 WORKDIR /app/router
 
 # Persistent volume for experiment and firewall logs
 VOLUME ["/var/log/experiment"]
 
-ENTRYPOINT ["/app/router/entrypoint.sh"]
+ENTRYPOINT ["/app/router/entrypoint.py"]

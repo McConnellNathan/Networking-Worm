@@ -49,16 +49,7 @@ storage_dir = "/images/guests"
 """
 
 
-class FakeLibvirtError(Exception):
-    """Provide the error-code interface used by libvirt error classification."""
-
-    def __init__(self, message="daemon unavailable", code=1):
-        super().__init__(message)
-        self.code = code
-
-    def get_error_code(self):
-        """Return the simulated libvirt error code."""
-        return self.code
+from tests.helpers import FakeLibvirtError
 
 
 def connection_stub():
@@ -264,9 +255,9 @@ class ConfigurationTests(unittest.TestCase):
             with (
                 self.subTest(content=content),
                 patch.object(pf, "open", mock_open(read_data=content)),
+                self.assertRaises(pf.ConfigurationError),
             ):
-                with self.assertRaises(pf.ConfigurationError):
-                    pf.load_vm_config()
+                pf.load_vm_config()
 
     def test_invalid_tables(self):
         for config in ({}, [], {"vm": []}, {**CONFIG, "preflight": []}):
@@ -322,6 +313,7 @@ class ConfigurationTests(unittest.TestCase):
             """)
         result = subprocess.run(
             [sys.executable, "-B", "-c", code],
+            check=False,
             cwd=Path(__file__).resolve().parents[1],
             capture_output=True,
             text=True,
@@ -433,17 +425,17 @@ class ResourceTests(unittest.TestCase):
                 self.subTest(text=text),
                 patch.dict(sys.modules, {"psutil": None}),
                 patch.object(pf, "open", mock_open(read_data=text)),
+                self.assertRaises(pf.ResourceError),
             ):
-                with self.assertRaises(pf.ResourceError):
-                    pf.check_system_resources(self.root)
+                pf.check_system_resources(self.root)
 
     def test_meminfo_unreadable(self):
         with (
             patch.dict(sys.modules, {"psutil": None}),
             patch.object(pf, "open", side_effect=OSError("unreadable")),
+            self.assertRaises(pf.ResourceError),
         ):
-            with self.assertRaises(pf.ResourceError):
-                pf.check_system_resources(self.root)
+            pf.check_system_resources(self.root)
 
 
 class DomainTests(unittest.TestCase):
@@ -757,6 +749,7 @@ class CliTests(unittest.TestCase):
                     "--config",
                     str(Path(directory) / "absent.toml"),
                 ],
+                check=False,
                 cwd=directory,
                 capture_output=True,
                 text=True,

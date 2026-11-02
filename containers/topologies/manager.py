@@ -1,16 +1,10 @@
-"""Declarative Podman topology manager for CS 585 Network Worm experiments.
-
-Provides simple start, stop, and status functions for internal container topologies
-(flat and segmented) using rootless Podman.
-"""
-
-from __future__ import annotations
+#!/usr/bin/env python3
+"""Manage internal container topologies (flat and segmented) using Podman."""
 
 import argparse
-from pathlib import Path
 import subprocess
 import sys
-from typing import Any, Callable, Dict, List, Optional
+from pathlib import Path
 
 try:
     import tomllib
@@ -18,7 +12,7 @@ except ModuleNotFoundError:
     import tomli as tomllib  # type: ignore[no-redef]
 
 
-def find_topology_file(name_or_path: str | Path) -> Path:
+def find_topology_file(name_or_path):
     """Locate a topology TOML file by name ('flat', 'segmented') or path."""
     path = Path(name_or_path)
     if path.is_file():
@@ -28,7 +22,6 @@ def find_topology_file(name_or_path: str | Path) -> Path:
     candidates = [
         base / str(name_or_path) / "topology.toml",
         base / f"{name_or_path}.toml",
-        Path.cwd() / "containers" / "topologies" / str(name_or_path) / "topology.toml",
     ]
     for c in candidates:
         if c.is_file():
@@ -37,7 +30,7 @@ def find_topology_file(name_or_path: str | Path) -> Path:
     raise FileNotFoundError(f"Could not locate topology file for '{name_or_path}'")
 
 
-def load_topology(name_or_path: str | Path) -> Dict[str, Any]:
+def load_topology(name_or_path):
     """Read and parse a topology TOML configuration."""
     path = find_topology_file(name_or_path)
     with path.open("rb") as f:
@@ -50,15 +43,21 @@ def load_topology(name_or_path: str | Path) -> Dict[str, Any]:
 
     for node_name, node in data.get("nodes", {}).items():
         for vol in node.get("volumes", []):
-            if not (vol.endswith(":Z") or vol.endswith(":z")):
+            if not (vol.endswith((":Z", ":z"))):
                 raise ValueError(f"Node '{node_name}' volume '{vol}' must specify ':Z' for SELinux relabeling")
+
+    if "router" in data:
+        r_name = data["router"].get("name", "boundary-router")
+        for vol in data["router"].get("volumes", []):
+            if not (vol.endswith((":Z", ":z"))):
+                raise ValueError(f"Router '{r_name}' volume '{vol}' must specify ':Z' for SELinux relabeling")
 
     return data
 
 
-def generate_start_commands(topo: Dict[str, Any]) -> List[List[str]]:
+def generate_start_commands(topo):
     """Generate the podman commands to start all networks, router, and nodes."""
-    cmds: List[List[str]] = []
+    cmds = []
     exp_id = topo.get("topology", {}).get("experiment_id", "default")
 
     # 1. Networks
@@ -121,9 +120,9 @@ def generate_start_commands(topo: Dict[str, Any]) -> List[List[str]]:
     return cmds
 
 
-def generate_stop_commands(topo: Dict[str, Any]) -> List[List[str]]:
+def generate_stop_commands(topo):
     """Generate the podman commands to stop and remove all nodes, router, and networks."""
-    cmds: List[List[str]] = []
+    cmds = []
     for node_name in topo.get("nodes", {}):
         cmds.append(["podman", "rm", "-f", node_name])
     if "router" in topo:
@@ -133,7 +132,7 @@ def generate_stop_commands(topo: Dict[str, Any]) -> List[List[str]]:
     return cmds
 
 
-def start_topology(name_or_path: str | Path, dry_run: bool = False, runner: Optional[Callable] = None) -> List[List[str]]:
+def start_topology(name_or_path, dry_run=False, runner=None):
     """Start all networks and containers for the given topology."""
     topo = load_topology(name_or_path)
     cmds = generate_start_commands(topo)
@@ -146,24 +145,24 @@ def start_topology(name_or_path: str | Path, dry_run: bool = False, runner: Opti
     return cmds
 
 
-def stop_topology(name_or_path: str | Path, dry_run: bool = False, runner: Optional[Callable] = None) -> List[List[str]]:
+def stop_topology(name_or_path, dry_run=False, runner=None):
     """Stop and remove all containers and networks for the given topology."""
     topo = load_topology(name_or_path)
     cmds = generate_stop_commands(topo)
     if dry_run:
         return cmds
 
-    run_fn = runner or (lambda c: subprocess.run(c, capture_output=True, text=True))
+    run_fn = runner or (lambda c: subprocess.run(c, check=False, capture_output=True, text=True))
     for c in cmds:
         run_fn(c)
     return cmds
 
 
-def status_topology(name_or_path: str | Path, runner: Optional[Callable] = None) -> Dict[str, Any]:
+def status_topology(name_or_path, runner=None):
     """Query running state of networks and containers in the given topology."""
     topo = load_topology(name_or_path)
-    run_fn = runner or (lambda c: subprocess.run(c, capture_output=True, text=True))
-    status: Dict[str, Any] = {"topology": topo.get("topology", {}).get("name", "unknown"), "networks": {}, "nodes": {}}
+    run_fn = runner or (lambda c: subprocess.run(c, check=False, capture_output=True, text=True))
+    status = {"topology": topo.get("topology", {}).get("name", "unknown"), "networks": {}, "nodes": {}}
 
     for net_name in topo.get("networks", {}):
         res = run_fn(["podman", "network", "exists", net_name])
@@ -181,28 +180,28 @@ def status_topology(name_or_path: str | Path, runner: Optional[Callable] = None)
     return status
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv=None):
     parser = argparse.ArgumentParser(description="CS 585 Podman Topology Manager")
-    parser.add_argument("action", choices=["start", "stop", "status", "deploy", "teardown"], help="Lifecycle action")
+    parser.add_argument("action", choices=["start", "stop", "status"], help="Lifecycle action")
     parser.add_argument("topology", help="Topology name ('flat', 'segmented') or TOML file path")
     parser.add_argument("--dry-run", action="store_true", help="Print podman commands without executing")
     args = parser.parse_args(argv)
 
     try:
-        if args.action in ("start", "deploy"):
+        if args.action == "start":
             cmds = start_topology(args.topology, dry_run=args.dry_run)
             if args.dry_run:
                 for c in cmds:
                     print(" ".join(c))
             else:
-                print(f"[OK] Started topology '{args.topology}'.")
-        elif args.action in ("stop", "teardown"):
+                print(f"Started topology '{args.topology}'.")
+        elif args.action == "stop":
             cmds = stop_topology(args.topology, dry_run=args.dry_run)
             if args.dry_run:
                 for c in cmds:
                     print(" ".join(c))
             else:
-                print(f"[OK] Stopped topology '{args.topology}'.")
+                print(f"Stopped topology '{args.topology}'.")
         elif args.action == "status":
             stat = status_topology(args.topology)
             print(f"Topology: {stat['topology']}")
@@ -213,8 +212,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             if "router" in stat:
                 print(f"  Router: {stat['router']}")
         return 0
-    except Exception as exc:
-        print(f"[ERROR] {exc}", file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001
+        print(f"Error: {exc}", file=sys.stderr)
         return 1
 
 

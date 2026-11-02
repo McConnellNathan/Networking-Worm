@@ -1,14 +1,4 @@
-"""Validate a local Linux host for the configured x86_64 KVM guest.
-
-Use ``run_preflight()`` from Python or run this file with Python 3.11+.
-Configuration is read at call time; importing the module needs neither a
-configuration file nor installed libvirt or psutil Python packages.
-
-Checks only inspect host state: no VM is defined, created, started, stopped,
-or modified. A successful result is a resource/capability snapshot, not a
-resource reservation or proof of network isolation (issues #10 and #14).
-See the adjacent README.md for configuration and command-line examples.
-"""
+"""Host environment checks before starting the KVM VM."""
 
 import argparse
 import errno
@@ -24,40 +14,39 @@ from collections.abc import Mapping
 from pathlib import Path
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "vm.toml"
-# Linux uapi/linux/kvm.h: _IO(KVMIO, 0x00), a system query, not KVM_CREATE_VM.
+# ioctl query constant for KVM version check
 KVM_GET_API_VERSION = 0xAE00
 
 
 class PreflightError(Exception):
-    """Base exception for host preflight validation failures."""
+    pass
 
 
 class DependencyError(PreflightError):
-    """Raised when required host packages or libraries are missing."""
+    pass
 
 
 class PreflightPermissionError(PreflightError):
-    """Raised when the current user lacks required host permissions."""
+    pass
 
 
 class LibvirtConnectionError(PreflightError):
-    """Raised when a libvirt connection cannot be opened or closed."""
+    pass
 
 
 class ConfigurationError(PreflightError):
-    """Raised when VM configuration is missing or invalid."""
+    pass
 
 
 class HardwareVirtualizationError(PreflightError):
-    """Raised when KVM/hardware acceleration is unavailable."""
+    pass
 
 
 class ResourceError(PreflightError):
-    """Raised when RAM/storage cannot be inspected or availability is insufficient."""
+    pass
 
 
 def _positive_number(value, name, *, integer=False):
-    """Return a positive numeric setting, rejecting bools and nonfinite floats."""
     valid_type = type(value) is int if integer else type(value) in (int, float)
     if (
         not valid_type
@@ -70,7 +59,6 @@ def _positive_number(value, name, *, integer=False):
 
 
 def _nonempty_string(value, name):
-    """Return a nonblank, NUL-free string without silently changing its value."""
     if not isinstance(value, str) or not value.strip() or "\x00" in value:
         raise ConfigurationError(
             f"'{name}' must be a nonempty string without NUL bytes."
@@ -79,7 +67,6 @@ def _nonempty_string(value, name):
 
 
 def _storage_path(value):
-    """Accept text paths and PathLike objects, reporting invalid input uniformly."""
     try:
         path = os.fspath(value)
     except TypeError as e:
@@ -90,7 +77,6 @@ def _storage_path(value):
 
 
 def _validate_libvirt_uri(uri):
-    """Reject remote targets because the resource checks inspect this host."""
     if uri not in ("qemu:///system", "qemu:///session"):
         raise ConfigurationError(
             "Host preflight requires local qemu:///system or qemu:///session."
@@ -98,21 +84,7 @@ def _validate_libvirt_uri(uri):
 
 
 def validate_config(config):
-    """Validate a TOML-shaped mapping without inspecting files or host resources.
-
-    Args:
-        config: Mapping with a ``vm`` table containing ``name``, ``memory_mb``
-            (MiB), ``disk_size_gb`` (GiB), and absolute ``storage_dir``.
-            Optional ``vcpus`` and ``base_image_path`` receive value checks;
-            the base image's existence and contents are not inspected.
-            Optional ``preflight.min_disk_gb`` sets required free GiB.
-
-    Returns:
-        The original mapping, unmodified. Unconsumed settings are retained.
-
-    Raises:
-        ConfigurationError: Required settings are absent or values are invalid.
-    """
+    """Check required fields and types in the loaded vm.toml."""
     if not isinstance(config, Mapping) or not isinstance(config.get("vm"), Mapping):
         raise ConfigurationError("Configuration requires a [vm] table.")
     vm = config["vm"]
@@ -150,14 +122,7 @@ def validate_config(config):
 
 
 def load_vm_config(config_path=DEFAULT_CONFIG_PATH):
-    """Read and validate VM settings from a UTF-8 TOML file.
-
-    ``config_path`` is a string or path-like object. The default is relative
-    to this module; explicit relative paths use the current working directory.
-    Returns the parsed mapping described by ``validate_config``. Unreadable
-    files, malformed TOML, invalid encoding, and invalid settings raise
-    ``ConfigurationError``; file/parse errors retain their original cause.
-    """
+    """Load and validate vm.toml configuration."""
     try:
         with open(config_path, "rb") as config_file:
             config = tomllib.load(config_file)
@@ -169,31 +134,14 @@ def load_vm_config(config_path=DEFAULT_CONFIG_PATH):
 
 
 def check_kvm_support(dev_path="/dev/kvm"):
-    """Find QEMU and query the KVM device API without creating a guest.
-
-    Args:
-        dev_path: KVM device path, normally ``/dev/kvm``.
-
-    Returns:
-        Path to ``qemu-system-x86_64`` as located on PATH.
-
-    Raises:
-        DependencyError: The required QEMU executable is absent from PATH.
-        PreflightPermissionError: Device access or the query is denied.
-        HardwareVirtualizationError: The device is missing/unusable or its
-            API version is unsupported.
-
-    The device descriptor is closed after the query. This checks the kernel
-    interface; ``check_libvirt_kvm_support`` additionally checks the selected
-    emulator through libvirt. Neither check proves that a future VM will boot.
-    """
+    """Verify /dev/kvm is accessible and qemu is on PATH."""
     qemu_path = shutil.which("qemu-system-x86_64")
     if qemu_path is None:
         raise DependencyError(
             "Required executable 'qemu-system-x86_64' is not on PATH."
         )
     try:
-        # Opening the device checks actual access, including ACLs and device policy.
+        # Check read/write permissions directly
         fd = os.open(dev_path, os.O_RDWR | os.O_CLOEXEC)
         try:
             version = fcntl.ioctl(fd, KVM_GET_API_VERSION, 0)
@@ -217,11 +165,7 @@ def check_kvm_support(dev_path="/dev/kvm"):
 
 
 def detect_nested_host():
-    """Return True for an x86 hypervisor flag, otherwise None (unknown).
-
-    Read /proc/cpuinfo as a best-effort diagnostic. Missing flags or unreadable
-    CPU information do not establish a physical host and do not reject KVM.
-    """
+    """Check /proc/cpuinfo for hypervisor flag."""
     try:
         with open("/proc/cpuinfo", encoding="utf-8") as cpuinfo:
             for line in cpuinfo:
@@ -230,12 +174,10 @@ def detect_nested_host():
                     return True
     except OSError:
         pass
-    # A hidden hypervisor flag cannot establish that this is a physical host.
     return None
 
 
 def _libvirt_permission_failure(error, libvirt):
-    """Recognize permission/authentication evidence; unknown errors stay generic."""
     codes = {
         getattr(libvirt, name, None)
         for name in ("VIR_ERR_OPERATION_DENIED", "VIR_ERR_AUTH_FAILED")
@@ -253,19 +195,7 @@ def _libvirt_permission_failure(error, libvirt):
 
 
 def check_libvirt_connection(uri="qemu:///system"):
-    """Return an open libvirt management connection owned by the caller.
-
-    Only local ``qemu:///system`` and ``qemu:///session`` URIs are accepted;
-    the caller must close the returned connection. Opening it does not change
-    a VM or establish authorization for every later lifecycle operation.
-
-    Raises:
-        ConfigurationError: The URI does not refer to a supported local target.
-        DependencyError: libvirt Python bindings cannot be imported.
-        PreflightPermissionError: libvirt reports permission/authentication denial.
-        LibvirtConnectionError: Another connection failure occurs or no
-            connection is returned. Binding errors retain their cause.
-    """
+    """Open a connection to libvirt."""
     _validate_libvirt_uri(uri)
     try:
         import libvirt
@@ -291,17 +221,7 @@ def check_libvirt_connection(uri="qemu:///system"):
 
 
 def check_libvirt_kvm_support(conn, qemu_path):
-    """Require libvirt to advertise x86_64 KVM for ``qemu_path``.
-
-    ``conn`` is an open libvirt connection; ownership stays with the caller.
-    Query capabilities with virtualization type ``kvm`` and return None on
-    success. No fallback to software emulation is attempted.
-
-    Raises:
-        PreflightPermissionError: The capability query is denied.
-        HardwareVirtualizationError: Capabilities cannot be queried, the XML
-            is malformed, or x86_64 KVM is not advertised.
-    """
+    """Make sure libvirt has kvm domain capabilities for x86_64."""
     import libvirt
 
     try:
@@ -332,18 +252,11 @@ def check_libvirt_kvm_support(conn, qemu_path):
 
 
 def _existing_storage_parent(storage_path):
-    """Return the nearest existing directory without creating storage.
-
-    Follow valid symlinks so disk usage refers to their target filesystem.
-    Files and dangling symlinks are rejected. OS inspection errors propagate
-    to ``check_system_resources`` for translation to ``ResourceError``.
-    """
     path = Path(storage_path).absolute()
     while True:
         try:
             mode = path.stat().st_mode
         except FileNotFoundError:
-            # Do not mistake a dangling symlink for an absent directory.
             if path.is_symlink() or path == path.parent:
                 raise ResourceError(
                     f"Storage path '{storage_path}' cannot be resolved."
@@ -356,11 +269,6 @@ def _existing_storage_parent(storage_path):
 
 
 def _available_ram_mb():
-    """Return allocatable RAM in MiB, or raise ResourceError if unavailable.
-
-    Prefer psutil's available estimate. If psutil cannot be imported, read
-    Linux MemAvailable (reported in KiB); never substitute total RAM.
-    """
     try:
         import psutil
     except ImportError:
@@ -387,24 +295,7 @@ def _available_ram_mb():
 
 
 def check_system_resources(storage_path, min_ram_mb=4096, min_disk_gb=20):
-    """Check disk first, then available RAM, without allocating either.
-
-    Args:
-        storage_path: Nonempty text path or PathLike object. If absent on disk,
-            inspect the nearest existing directory. Relative paths use cwd.
-        min_ram_mb: Positive minimum available RAM in MiB; equality passes.
-        min_disk_gb: Positive minimum free storage in GiB; equality passes.
-
-    Returns:
-        None on success. The standalone defaults are convenience thresholds;
-        ``run_preflight`` supplies requirements from the VM configuration.
-
-    Raises:
-        ConfigurationError: A path or threshold argument is invalid.
-        ResourceError: Storage/RAM cannot be inspected, or availability falls
-            below a threshold. Shortfall messages include required and
-            available amounts. No capacity is reserved by this check.
-    """
+    """Verify host has enough free disk and RAM."""
     _positive_number(min_ram_mb, "min_ram_mb")
     _positive_number(min_disk_gb, "min_disk_gb")
     storage_path = _storage_path(storage_path)
@@ -428,14 +319,7 @@ def check_system_resources(storage_path, min_ram_mb=4096, min_disk_gb=20):
         )
 
 
-def check_existing_domain(conn: object, domain_name: str) -> bool:
-    """Return whether an active or inactive domain matches ``domain_name``.
-
-    ``conn`` is an open libvirt connection owned by the caller. Existing
-    domains are allowed and only their names are read. Libvirt enumeration
-    or name-query errors raise ``PreflightError`` with their original cause;
-    unexpected programming errors propagate unchanged.
-    """
+def check_existing_domain(conn, domain_name):
     import libvirt
 
     try:
@@ -454,38 +338,7 @@ def run_preflight(
     config_path=DEFAULT_CONFIG_PATH,
     config=None,
 ):
-    """Validate configuration and host capability, stopping at the first failure.
-
-    Args:
-        domain_name: Optional domain name override; defaults to ``vm.name``.
-        storage_path: Optional text/PathLike storage override. Relative paths
-            use cwd; the configured ``vm.storage_dir`` must be absolute.
-        uri: Local ``qemu:///system`` (default) or ``qemu:///session``.
-        min_ram_mb: Positive available-RAM override in MiB; defaults to
-            ``vm.memory_mb``. Include desired host headroom in the override.
-        min_disk_gb: Positive free-space override in GiB. Otherwise use
-            ``preflight.min_disk_gb``, or 10% of ``vm.disk_size_gb`` as an
-            initial thin-provisioned QCOW2 allocation policy.
-        config_path: TOML file to load when ``config`` is None.
-        config: Optional TOML-shaped mapping, used instead of ``config_path``.
-            The full mapping is validated before overrides are applied.
-
-    Returns:
-        A dict with ``status='success'``, ``uri``, ``domain_name``, Boolean
-        ``domain_exists`` and ``kvm_available``, ``nested_host`` ('detected' or
-        'unknown'), ``storage_path``, ``memory_mb`` (effective required MiB),
-        ``disk_size_gb`` (logical GiB), and ``min_disk_gb`` (required free GiB).
-
-    Raises:
-        PreflightError: Expected configuration, dependency, permission,
-            virtualization, resource, or libvirt failures, using the specific
-            subclasses where available. Unexpected programming errors propagate.
-
-    Acquired connections are always closed, including during interruption.
-    A close failure raises LibvirtConnectionError unless another exception is
-    already propagating; in that case it is attached as an exception note.
-    This function performs no VM lifecycle or network isolation operations.
-    """
+    """Run all host preflight checks and return status dict."""
     config = load_vm_config(config_path) if config is None else validate_config(config)
     vm = config["vm"]
     domain_name = (
@@ -516,7 +369,6 @@ def run_preflight(
         check_system_resources(storage_path, min_ram_mb, min_disk_gb)
         domain_exists = check_existing_domain(conn, domain_name)
     except BaseException as e:
-        # Preserve interruptions as well as validation errors if cleanup fails.
         failure = e
         raise
     finally:
@@ -543,11 +395,6 @@ def run_preflight(
 
 
 def main(argv=None):
-    """Print a preflight result and return 0 on success or 1 on expected failure.
-
-    ``argv`` is an optional argument list; None reads process arguments.
-    Argparse handles help and invalid CLI syntax with SystemExit (0 or 2).
-    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
     parser.add_argument("--uri", default="qemu:///system")

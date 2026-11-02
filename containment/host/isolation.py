@@ -1,19 +1,10 @@
-"""VM Network Isolation Verification and Fail-Closed Startup Enforcer.
+"""Network isolation checks for VM domain XML definitions.
 
-Standalone, fail-closed verification functions to audit and enforce network
-isolation on libvirt domain XML definitions.
-
-Safety Invariant:
-No propagation experiment is allowed to run while the Fedora VM has a network
-interface capable of reaching the host LAN or Internet. Complete physical omission
-of virtual network interfaces (0 interfaces in domain XML) is required during
-experiment mode.
+Checks that the VM has zero attached network interfaces when in experiment mode,
+or exactly one NAT interface if in provisioning mode.
 """
 
-from __future__ import annotations
-
 import xml.etree.ElementTree as ET
-from typing import Any, Dict, List
 
 MODE_EXPERIMENT = "experiment"
 MODE_PROVISIONING = "provisioning"
@@ -21,19 +12,12 @@ VALID_MODES = (MODE_EXPERIMENT, MODE_PROVISIONING)
 
 
 class IsolationError(Exception):
-    """Raised when VM domain configuration violates network isolation constraints."""
+    pass
 
 
-def audit_domain_interfaces(xml: str) -> List[Dict[str, Any]]:
-    """Inspect domain XML and detect all attached network interface devices.
-
-    Audits standard libvirt interface types (network, bridge, direct/macvtap,
-    user/slirp, ethernet/tap, vhostuser, socket tunnels, etc.).
-
-    Returns a list of dictionaries describing each detected interface device.
-    Raises IsolationError if the XML is malformed or unparseable.
-    """
-    if not isinstance(xml, str) or not xml.strip():
+def audit_domain_interfaces(xml):
+    """Scan domain XML and return a list of all detected network devices."""
+    if not xml or not str(xml).strip():
         raise IsolationError("Domain XML must be a non-empty string.")
 
     try:
@@ -41,7 +25,7 @@ def audit_domain_interfaces(xml: str) -> List[Dict[str, Any]]:
     except (ET.ParseError, TypeError) as exc:
         raise IsolationError(f"Cannot parse domain XML: {exc}") from exc
 
-    interfaces: List[Dict[str, Any]] = []
+    interfaces = []
     for iface in root.findall(".//interface"):
         source = iface.find("source")
         source_attrs = dict(source.attrib) if source is not None else {}
@@ -63,8 +47,7 @@ def audit_domain_interfaces(xml: str) -> List[Dict[str, Any]]:
     return interfaces
 
 
-def _validate_provisioning_nic(iface: Dict[str, Any], allowed_network: str) -> None:
-    """Ensure a single interface matches the approved virtio NAT provisioning network."""
+def _validate_provisioning_nic(iface, allowed_network):
     if iface["type"] != "network":
         raise IsolationError(f"Provisioning interface must have type='network', found type='{iface['type']}'.")
     if iface.get("network") != allowed_network:
@@ -76,21 +59,12 @@ def _validate_provisioning_nic(iface: Dict[str, Any], allowed_network: str) -> N
 
 
 def verify_domain_isolation(
-    xml: str,
-    mode: str = MODE_EXPERIMENT,
-    allowed_network: str = "default",
-    allow_any_mode: bool = False,
-) -> Dict[str, Any]:
-    """Verify that domain XML satisfies network isolation rules for the given mode.
-
-    Fail-closed policy:
-    - MODE_EXPERIMENT: Prohibits all network interfaces (requires 0 NICs).
-    - MODE_PROVISIONING: Permits exactly one approved virtio NAT NIC on allowed_network.
-    - allow_any_mode: Accepts either 0 NICs or 1 approved provisioning NIC.
-
-    Raises:
-        IsolationError: If network configuration violates isolation rules.
-    """
+    xml,
+    mode=MODE_EXPERIMENT,
+    allowed_network="default",
+    allow_any_mode=False,
+):
+    """Check that the domain XML meets isolation rules for the current mode."""
     if not allow_any_mode and mode not in VALID_MODES:
         raise IsolationError(f"Invalid mode '{mode}'; must be '{MODE_EXPERIMENT}' or '{MODE_PROVISIONING}'.")
 
@@ -153,8 +127,7 @@ def verify_domain_isolation(
     raise IsolationError(f"Domain contains unexpected interface count: {len(interfaces)}.")
 
 
-def format_isolation_summary(report: Dict[str, Any]) -> str:
-    """Format an isolation verification report into a clean string for console output."""
+def format_isolation_summary(report):
     status_tag = "[VM ISOLATION]"
     if report.get("isolated"):
         return f"{status_tag} Verified: {report['summary']}"

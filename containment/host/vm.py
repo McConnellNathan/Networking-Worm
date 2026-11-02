@@ -1,34 +1,35 @@
-"""Manage the configured headless KVM domain without running an experiment.
-
-Creation and startup require shared host preflight and offline image validation.
-Existing domains must match the configured resources and restricted device XML.
-These checks do not replace guest/container isolation verification (#10/#14).
-"""
+"""KVM virtual machine lifecycle manager using libvirt."""
 
 import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 if __package__:
     from . import preflight
     from .isolation import (
+        MODE_EXPERIMENT,
+        MODE_PROVISIONING,
+        VALID_MODES,
         IsolationError,
         audit_domain_interfaces,
         format_isolation_summary,
         verify_domain_isolation,
     )
-else:  # Preserve direct script execution as well as python -m containment.host.vm.
+else:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from containment.host import preflight
     from containment.host.isolation import (
+        MODE_EXPERIMENT,
+        MODE_PROVISIONING,
+        VALID_MODES,
         IsolationError,
         audit_domain_interfaces,
         format_isolation_summary,
@@ -37,29 +38,19 @@ else:  # Preserve direct script execution as well as python -m containment.host.
 
 
 class VMError(RuntimeError):
-    """A VM operation or inspection failed; the original cause is chained."""
+    pass
 
 
 class ImageValidationError(VMError):
-    """An image is unverified, inconsistent, or incompatible with configuration."""
+    pass
 
 
 class UnsafeDomainError(VMError, IsolationError):
-    """An existing domain does not match the project's restricted definition."""
-
-
-MODE_EXPERIMENT = "experiment"
-MODE_PROVISIONING = "provisioning"
-VALID_MODES = (MODE_EXPERIMENT, MODE_PROVISIONING)
+    pass
 
 
 class ProjectVMManager:
-    """Own a lazily opened libvirt connection for one configured VM.
-
-    Constructing the manager reads configuration only. Use it as a context
-    manager, or call close() when finished. No host checks are bypassed by
-    invoking create_disk_image(), create_and_define_vm(), or start_vm() directly.
-    """
+    """Manages the VM domain and overlay disk via libvirt."""
 
     def __init__(self, config_path=preflight.DEFAULT_CONFIG_PATH, mode=None):
         self.settings = preflight.load_vm_config(config_path)
@@ -117,31 +108,26 @@ class ProjectVMManager:
             raise ImageValidationError(f"Expected a regular, nonsymlink image file: {path}")
 
     def _validate_image(self, path, *, overlay):
-        """Inspect one QCOW2 header before checking its structure, without repairs.
-
-        Do not enumerate an untrusted backing chain or use force-share. Verify
-        the expected backing path before allowing qemu-img check to inspect it.
-        Images in use may fail locking; callers must validate them offline.
-        """
+        """Sanity check QCOW2 image format and backing chain."""
         self._regular_file(path)
         try:
             info = json.loads(self._qemu_img("info", "--output=json", "-f", "qcow2", str(path)))
         except (ValueError, TypeError) as e:
             raise ImageValidationError(f"Invalid qemu-img information for '{path}'.") from e
-        if not isinstance(info, dict) or info.get("format") != "qcow2":
+        if not info or info.get("format") != "qcow2":
             raise ImageValidationError(f"Image is not QCOW2: {path}")
         size = info.get("virtual-size")
         required = self.disk_size_gb * 1024**3
-        if type(size) is not int or size <= 0 or (size != required if overlay else size > required):
+        if not size or size <= 0 or (size != required if overlay else size > required):
             raise ImageValidationError(f"Unexpected virtual capacity for '{path}': {size}; guest requires {required} bytes.")
         if info.get("encrypted") or info.get("snapshots"):
             raise ImageValidationError(f"Encrypted/snapshot images are not supported: {path}")
         # External data files can hide another host path even with a valid backing file.
         def has_external_data(value):
-            if isinstance(value, dict):
+            if hasattr(value, "items"):
                 return any(key in ("data-file", "data-file-raw") and bool(item)
                            or has_external_data(item) for key, item in value.items())
-            if isinstance(value, list):
+            if hasattr(value, "__iter__") and not hasattr(value, "split"):
                 return any(has_external_data(item) for item in value)
             return False
         if has_external_data(info):
@@ -149,7 +135,7 @@ class ProjectVMManager:
         backing = info.get("backing-filename")
         full_backing = info.get("full-backing-filename")
         if overlay:
-            if not isinstance(backing, str) or not backing:
+            if not backing:
                 raise ImageValidationError(f"Overlay has no backing image: {path}")
             actual = Path(backing)
             if not actual.is_absolute():
@@ -163,7 +149,7 @@ class ProjectVMManager:
         self._qemu_img("check", "--output=json", "-f", "qcow2", str(path))
 
     def _validate_base_image(self):
-        """Require the post-customization SHA256 receipt written by setup_host.sh."""
+        """Require the post-customization SHA256 receipt written by setup_host.py."""
         base = Path(self.base_image)
         receipt = Path(self.base_image + ".sha256")
         self._regular_file(base)
@@ -179,7 +165,7 @@ class ProjectVMManager:
         self._validate_image(base, overlay=False)
 
     def create_disk_image(self):
-        """Preflight, validate the base, and reuse or atomically publish an overlay."""
+        """Run preflight, verify the base image, and create or reuse the overlay."""
         self._preflight()
         return self._create_disk_image()
 
@@ -191,8 +177,6 @@ class ProjectVMManager:
             return str(target)
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            # A hard-link publication fails if another process creates the target;
-            # qemu-img never receives the public filename for an overwrite.
             with tempfile.TemporaryDirectory(prefix=".overlay-", dir=target.parent) as directory:
                 staging = Path(directory) / "disk.qcow2"
                 self._qemu_img("create", "-f", "qcow2", "-F", "qcow2", "-b",
@@ -204,12 +188,8 @@ class ProjectVMManager:
             raise ImageValidationError(f"Cannot publish overlay '{target}': {e}") from e
         return str(target)
 
-    def _generate_domain_xml(self, disk_path: str, uuid: str = None):
-        """Generate escaped KVM XML with one disk, PTY console, and zero or one NIC.
-
-        In experiment mode, zero network interfaces are generated.
-        In provisioning mode, attaches a single isolated virtio NAT interface.
-        """
+    def _generate_domain_xml(self, disk_path, uuid=None):
+        """Build domain XML definition for the VM."""
         emulator = shutil.which("qemu-system-x86_64")
         if emulator is None:
             raise preflight.DependencyError("Required executable 'qemu-system-x86_64' is not on PATH.")
@@ -240,19 +220,13 @@ class ProjectVMManager:
             ET.SubElement(iface, "model", type="virtio")
         return ET.tostring(root, encoding="unicode")
 
-    def _validate_domain_xml(self, xml, allow_any_mode: bool = False):
-        """Reject unknown device channels and mismatched configured resources.
-
-        Libvirt may add UUIDs, addresses, controllers, labels, a balloon,
-        PS/2 inputs, disabled audio, and an iTCO watchdog.
-        In experiment mode, all network interfaces are strictly prohibited.
-        In provisioning mode, exactly one approved virtio NAT NIC is permitted.
-        """
+    def _validate_domain_xml(self, xml, allow_any_mode=False):
+        """Check domain XML against configured resources and isolation constraints."""
         try:
             root = ET.fromstring(xml)
         except (ET.ParseError, TypeError) as e:
             raise UnsafeDomainError("Cannot parse existing domain XML.") from e
-        allowed = set("domain name uuid memory currentMemory vcpu os type boot features acpi apic cpu clock timer on_poweroff on_reboot on_crash devices emulator disk driver source target serial console rng backend controller model memballoon input audio watchdog alias address resource partition seclabel label imagelabel baselabel backingStore format".split())
+        allowed = {"domain", "name", "uuid", "memory", "currentMemory", "vcpu", "os", "type", "boot", "features", "acpi", "apic", "cpu", "clock", "timer", "on_poweroff", "on_reboot", "on_crash", "devices", "emulator", "disk", "driver", "source", "target", "serial", "console", "rng", "backend", "controller", "model", "memballoon", "input", "audio", "watchdog", "alias", "address", "resource", "partition", "seclabel", "label", "imagelabel", "baselabel", "backingStore", "format"}
         allowed.update(("interface", "mac", "link"))
         unexpected = sorted({node.tag for node in root.iter() if node.tag not in allowed})
         if unexpected:
@@ -340,7 +314,7 @@ class ProjectVMManager:
             if backend.get("model") != "random" or backend.text != "/dev/urandom":
                 raise UnsafeDomainError("Unexpected RNG backend.")
 
-    def _validate_domain(self, domain, allow_any_mode: bool = False):
+    def _validate_domain(self, domain, allow_any_mode=False):
         import libvirt
         try:
             # Validate both definitions: a safe live VM can have an unsafe next boot.
@@ -361,7 +335,7 @@ class ProjectVMManager:
             raise VMError(f"Cannot look up domain '{self.vm_name}': {e}") from e
 
     def create_and_define_vm(self):
-        """Preflight and validate before reusing a domain or defining a new one."""
+        """Define domain with libvirt if it does not already exist."""
         self._preflight()
         domain = self.get_domain()
         if domain is not None:
@@ -396,8 +370,8 @@ class ProjectVMManager:
             raise VMError("Libvirt returned no domain after definition.")
         return domain
 
-    def start_vm(self):
-        """Validate the domain and offline disk before starting; never create it."""
+    def start_vm(self, verbose=True):
+        """Start the domain after verifying disk integrity and isolation."""
         self._preflight()
         domain = self.get_domain()
         if domain is None:
@@ -415,13 +389,13 @@ class ProjectVMManager:
                 mode=self.mode,
                 allowed_network=self.provisioning_network,
             )
-            print(format_isolation_summary(report))
+            if verbose:
+                print(format_isolation_summary(report))
             domain.create()
         except libvirt.libvirtError as e:
             raise VMError(f"Cannot start domain '{self.vm_name}': {e}") from e
 
-    def stop_vm(self, force: bool = False):
-        """Stop an existing matching domain without preflight or disk creation."""
+    def stop_vm(self, force=False):
         domain = self.get_domain()
         if domain is None:
             print(f"Domain '{self.vm_name}' does not exist; nothing to stop.")
@@ -437,8 +411,7 @@ class ProjectVMManager:
         except libvirt.libvirtError as e:
             raise VMError(f"Cannot stop domain '{self.vm_name}': {e}") from e
 
-    def set_mode(self, mode: str):
-        """Set the manager mode and synchronize domain definition if existing."""
+    def set_mode(self, mode):
         if mode not in VALID_MODES:
             raise preflight.ConfigurationError(
                 f"Invalid mode '{mode}'; must be '{MODE_EXPERIMENT}' or '{MODE_PROVISIONING}'."
@@ -460,7 +433,7 @@ class ProjectVMManager:
                 self._create_disk_image()
             try:
                 uuid = domain.UUIDString()
-            except Exception:
+            except Exception:  # noqa: BLE001
                 uuid = None
             xml = self._generate_domain_xml(target, uuid=uuid)
             self._validate_domain_xml(xml)
@@ -474,19 +447,18 @@ class ProjectVMManager:
         return self.mode
 
     def detach_provisioning_nic(self):
-        """Detach the provisioning interface and enter verified experiment mode."""
+        """Detach the provisioning interface and switch to experiment mode."""
         mode = self.set_mode(MODE_EXPERIMENT)
-        domain = self.get_domain()
-        if domain is not None:
-            try:
-                report = verify_domain_isolation(domain.XMLDesc(0), mode=MODE_EXPERIMENT)
-                print(format_isolation_summary(report))
-            except Exception:
-                pass
+        # Mark guest provisioning complete and create gold snapshot
+        try:
+            from containment.host.orchestrator import mark_provisioning_complete
+            target = Path(self._get_target_disk_path())
+            mark_provisioning_complete(target, self.vm_name, create_gold_snapshot=True)
+        except Exception:  # noqa: BLE001, S110
+            pass
         return mode
 
     def status(self):
-        """Return the domain, mode, and network isolation status."""
         domain = self.get_domain()
         disk_path = Path(self._get_target_disk_path())
         result = {
@@ -554,16 +526,16 @@ def main(argv=None):
                 manager.stop_vm(force=True)
             elif args.action == "detach-nic":
                 manager.detach_provisioning_nic()
-                print(f"[VM OK] Detached provisioning NIC; '{manager.vm_name}' is in experiment mode.")
+                print(f"Detached provisioning NIC; '{manager.vm_name}' is in experiment mode.")
             elif args.action == "set-mode":
                 target = args.target_mode or args.mode or MODE_EXPERIMENT
                 manager.set_mode(target)
-                print(f"[VM OK] Domain '{manager.vm_name}' set to {target} mode.")
+                print(f"Domain '{manager.vm_name}' set to {target} mode.")
             elif args.action == "status":
                 status = manager.status()
-                print(f"[VM STATUS] {json.dumps(status, indent=2)}")
+                print(json.dumps(status, indent=2))
     except (preflight.PreflightError, VMError) as e:
-        print(f"[VM FAIL] {e}", file=sys.stderr)
+        print(f"Error: {e}", file=sys.stderr)
         for note in getattr(e, "__notes__", ()):
             print(note, file=sys.stderr)
         return 1

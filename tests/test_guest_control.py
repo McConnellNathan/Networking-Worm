@@ -30,8 +30,10 @@ class GuestControlTests(unittest.TestCase):
         (lo_dir / "operstate").write_text("unknown\n", encoding="utf-8")
 
         # Configure environment variables
+        self.topo_file = self.mode_file.parent / "topology"
         self.env_patcher = patch.dict(os.environ, {
             "CONTAINMENT_MODE_FILE": str(self.mode_file),
+            "CONTAINMENT_TOPOLOGY_FILE": str(self.topo_file),
             "PROC_NET_ROUTE": str(self.proc_route),
             "SYS_CLASS_NET": str(self.sys_net),
         })
@@ -129,20 +131,77 @@ class GuestControlTests(unittest.TestCase):
 
     def test_main_cli_get_mode(self):
         self.mode_file.write_text("experiment\n", encoding="utf-8")
-        with patch("sys.stdout") as mock_stdout:
+        with patch("sys.stdout"):
             exit_code = cgc.main(["get-mode"])
             self.assertEqual(exit_code, 0)
 
     def test_main_cli_set_mode(self):
-        exit_code = cgc.main(["set-mode", "provisioning"])
-        self.assertEqual(exit_code, 0)
-        self.assertEqual(self.mode_file.read_text(encoding="utf-8").strip(), "provisioning")
+        with patch("sys.stdout"):
+            exit_code = cgc.main(["set-mode", "provisioning"])
+            self.assertEqual(exit_code, 0)
+            self.assertEqual(self.mode_file.read_text(encoding="utf-8").strip(), "provisioning")
 
     def test_main_cli_check_experiment_mode_fail(self):
         self.mode_file.write_text("provisioning\n", encoding="utf-8")
         with patch("sys.stderr"):
             exit_code = cgc.main(["check-experiment-mode"])
             self.assertEqual(exit_code, 1)
+
+    def test_get_configured_topology_defaults_to_flat(self):
+        topo = cgc.get_configured_topology()
+        self.assertEqual(topo, "flat")
+
+    def test_get_configured_topology_reads_file(self):
+        topo_file = self.mode_file.parent / "topology"
+        topo_file.write_text("segmented\n", encoding="utf-8")
+        with patch.dict(os.environ, {"CONTAINMENT_TOPOLOGY_FILE": str(topo_file)}):
+            self.assertEqual(cgc.get_configured_topology(), "segmented")
+
+    @patch("subprocess.run")
+    def test_start_experiment_topology_invokes_manager(self, mock_run):
+        mock_run.return_value.returncode = 0
+        self.mode_file.write_text("experiment\n", encoding="utf-8")
+        topo_file = self.mode_file.parent / "topology"
+        topo_file.write_text("flat\n", encoding="utf-8")
+        with (
+            patch.dict(os.environ, {"CONTAINMENT_TOPOLOGY_FILE": str(topo_file)}),
+            patch("containment.guest.guest_control.get_default_routes", return_value=[]),
+            patch("containment.guest.guest_control.get_network_interfaces", return_value=[{"name": "lo", "is_external": False, "operstate": "up"}]),
+        ):
+            exit_code = cgc.start_experiment_topology()
+            self.assertEqual(exit_code, 0)
+            mock_run.assert_called_once()
+            cmd = mock_run.call_args[0][0]
+            self.assertTrue(any("start" in str(arg) for arg in cmd))
+            self.assertTrue(any("flat" in str(arg) for arg in cmd))
+
+    def test_provision_guest_executes_package_install_and_initializes_mode(self):
+        """provision_guest executes configuration commands and sets mode to experiment."""
+        executed_cmds = []
+
+        def fake_runner(cmd, **kwargs):
+            executed_cmds.append(cmd)
+
+        with patch("sys.stdout"), patch("shutil.which") as mock_which:
+            mock_which.side_effect = lambda binary: f"/usr/bin/{binary}" if binary in ("dnf", "podman", "useradd", "chown", "loginctl") else None
+            cgc.provision_guest(
+                images_to_cache=["alpine:latest"],
+                archives_to_load=["/tmp/test.tar"],
+                runner=fake_runner,
+            )
+
+        self.assertEqual(self.mode_file.read_text(encoding="utf-8").strip(), "experiment")
+        self.assertEqual(self.topo_file.read_text(encoding="utf-8").strip(), "flat")
+        self.assertTrue(any("dnf" in cmd[0] for cmd in executed_cmds))
+        self.assertTrue(any("useradd" in cmd[0] for cmd in executed_cmds))
+        self.assertTrue(any("alpine:latest" in str(arg) for cmd in executed_cmds for arg in cmd))
+        self.assertTrue(any("/tmp/test.tar" in str(arg) for cmd in executed_cmds for arg in cmd))
+
+    @patch("containment.guest.guest_control.provision_guest")
+    def test_main_provision_subcommand_dispatches(self, mock_prov):
+        exit_code = cgc.main(["provision", "--cache-image", "alpine:latest"])
+        self.assertEqual(exit_code, 0)
+        mock_prov.assert_called_once_with(images_to_cache=["alpine:latest"], archives_to_load=[])
 
 
 if __name__ == "__main__":

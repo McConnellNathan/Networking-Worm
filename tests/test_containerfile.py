@@ -10,8 +10,6 @@ invariants:
 6. Executable entrypoint and environment templates.
 """
 
-import os
-import re
 import stat
 import unittest
 from pathlib import Path
@@ -20,8 +18,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 CONTAINER_DIR = REPO_ROOT / "containers"
 NODE_DIR = CONTAINER_DIR / "node"
 CONTAINERFILE = NODE_DIR / "Containerfile"
-ENTRYPOINT = NODE_DIR / "entrypoint.sh"
-ENV_EXAMPLE = CONTAINER_DIR / "config" / "node.env.example"
+ENTRYPOINT = NODE_DIR / "entrypoint.py"
 
 
 class ContainerfileTests(unittest.TestCase):
@@ -87,7 +84,7 @@ class ContainerfileTests(unittest.TestCase):
     def test_entrypoint_is_defined(self):
         entrypoint_lines = [l for l in self.lines if l.startswith("ENTRYPOINT ")]
         self.assertEqual(len(entrypoint_lines), 1, "Expected exactly one ENTRYPOINT")
-        self.assertIn("entrypoint.sh", entrypoint_lines[0])
+        self.assertIn("entrypoint.py", entrypoint_lines[0])
 
 
 class EntrypointAndConfigTests(unittest.TestCase):
@@ -96,21 +93,22 @@ class EntrypointAndConfigTests(unittest.TestCase):
         file_mode = ENTRYPOINT.stat().st_mode
         self.assertTrue(
             bool(file_mode & stat.S_IXUSR),
-            f"entrypoint.sh must be executable (mode: {oct(file_mode)})",
+            f"entrypoint.py must be executable (mode: {oct(file_mode)})",
         )
 
     def test_entrypoint_content(self):
         content = ENTRYPOINT.read_text(encoding="utf-8")
-        self.assertTrue(content.startswith("#!/bin/sh") or content.startswith("#!/bin/bash"))
+        self.assertTrue(
+            content.startswith(("#!/usr/bin/env python3", "#!/bin/sh", "#!/bin/bash"))
+        )
         self.assertIn("LOG_DIR", content)
         self.assertIn("/app/agent/node_agent.py", content)
         self.assertIn("exec", content)
 
-    def test_env_example_exists_and_contains_expected_keys(self):
-        self.assertTrue(ENV_EXAMPLE.exists(), f"Missing {ENV_EXAMPLE}")
-        content = ENV_EXAMPLE.read_text(encoding="utf-8")
-        self.assertIn("NODE_NAME=", content)
-        self.assertIn("LOG_DIR=", content)
+    def test_entrypoint_environment_defaults(self):
+        content = ENTRYPOINT.read_text(encoding="utf-8")
+        self.assertIn("LOG_DIR", content)
+        self.assertIn("/var/log/experiment", content)
 
 
 if __name__ == "__main__":
