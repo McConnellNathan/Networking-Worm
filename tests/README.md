@@ -34,7 +34,7 @@ python -m pytest tests/integration --run-local-integration -q
 
 | File | Behavior | Boundary used |
 | --- | --- | --- |
-| [unit/test_messages.py](unit/test_messages.py) | Frozen fields on all four message types | Dataclasses |
+| [unit/test_messages.py](unit/test_messages.py) | Frozen fields on the messaging records | Dataclasses |
 | [unit/test_framing.py](unit/test_framing.py) | Round trips, adjacent frames, fragmented reads, validation, EOF, size limit | In-memory binary streams |
 | [unit/test_executor.py](unit/test_executor.py) | Process launch failures become failure results | Mocked `Popen` |
 | [unit/test_lifecycle.py](unit/test_lifecycle.py) | Thread-start failure and close racing with handshake | Mocked boundaries and synchronized threads |
