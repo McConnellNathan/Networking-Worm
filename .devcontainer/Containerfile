@@ -48,13 +48,11 @@ RUN dnf install -y \
 
 # Optional: remove this line if Codex/OpenCode should not be present in an image.
 # OpenCode's official npm package currently uses a native-binary postinstall.
-RUN npm install -g @opencode/cli @openai/codex
+RUN npm install -g @opencode/cli @openai/codex @colbymchenry/codegraph \
+    && codegraph --version
 
-# Local Graphify CLI (no MCP server); outside bind-mounted /home/agent.
-ENV UV_TOOL_DIR=/opt/uv-tools \
-    UV_TOOL_BIN_DIR=/usr/local/bin
-RUN uv tool install graphifyy \
-    && graphify --version
+# Context7 uses a hosted MCP endpoint configured in agent-shared, not an
+# installer that writes ~/.codex or ~/.config/opencode at image build time.
 
 RUN groupadd --gid "${GID}" "${USERNAME}" \
     && useradd --uid "${UID}" --gid "${GID}" \

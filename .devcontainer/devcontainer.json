@@ -29,18 +29,23 @@
     "vscode": {
       "extensions": [
         "abhishekkumaar.bracket-pair-colorisation-blinker",
+        "charliermarsh.ruff",
         "editorconfig.editorconfig",
         "inci-august.august-themes",
         "mathematic.vscode-pdf",
         "ms-azuretools.vscode-containers",
+        "ms-python.debugpy",
+        "ms-python.python",
+        "ms-python.vscode-pylance",
+        "ms-python.vscode-python-envs",
         "ms-vscode-remote.remote-containers",
         "ms-vscode.vs-keybindings",
+        "njpwerner.autodocstring",
         "openai.chatgpt",
         "openai.codex-audio",
         "raymondcamden.languagetool",
         "sst-dev.opencode",
         "yusifaliyevpro.vscicons"
-        
       ],
       "settings": {
         "terminal.integrated.profiles.linux": {
@@ -53,5 +58,5 @@
     }
   },
   "postCreateCommand": "bash /opt/agent-shared/scripts/setup-links.sh",
-  "postStartCommand": "bash /opt/agent-shared/scripts/setup-links.sh"
+  "postStartCommand": "bash /opt/agent-shared/scripts/setup-links.sh && bash /opt/agent-shared/scripts/init-codegraph.sh"
 }
