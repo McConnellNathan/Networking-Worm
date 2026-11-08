@@ -54,6 +54,7 @@
     <div class="actions">
       <button id="start" class="primary">Start experiment</button>
       <button id="end" class="danger" disabled>End experiment</button>
+      <button id="exit" class="danger">Exit observer</button>
     </div>
   </header>
   <main>
@@ -84,7 +85,7 @@
       <div class="controls">
         <button id="play" disabled>Play</button>
         <label for="speed">Speed</label>
-        <select id="speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+        <select id="speed"><option value="3">3×</option><option value="2">2×</option><option value="1" selected>1×</option><option value="0.5">½×</option><option value="0.25">¼×</option><option value="0.125">⅛×</option><option value="0.0625">¹⁄₁₆×</option><option value="0.03125">¹⁄₃₂×</option></select>
         <input id="scrub" aria-label="Replay progress" type="range" min="0" max="0" value="0" disabled>
         <span id="progress" class="small">Live</span>
       </div>
@@ -95,9 +96,11 @@
   <script>
     'use strict';
     const $ = id => document.getElementById(id);
+    const observerToken = '__OBSERVER_TOKEN__';
     const svg = $('graph'), NS = 'http://www.w3.org/2000/svg';
     let live = {nodes:{}, active_run:null};
     let selected = '', run = null, frame = 0, playing = null, loading = false;
+    let replayNodes = {}, activityCursor = 0, liveActivity = [], exiting = false;
     function elem(tag, attrs, text) {
       const e = document.createElementNS(NS, tag);
       Object.entries(attrs || {}).forEach(([name, value]) => e.setAttribute(name, String(value)));
@@ -152,27 +155,40 @@
       });
     }
     function render(nodes) { draw(nodes); nodeList(nodes); }
-    function replayFrame() {
-      if (!run) return {};
-      const nodes=structuredClone(run.initial);
-      for (const event of run.events.slice(0,frame)) {
-        if (['state','online','join'].includes(event.kind)) nodes[event.node_id]=structuredClone(event.data);
-        else if (event.kind==='offline' && nodes[event.node_id]) { nodes[event.node_id].online=false; nodes[event.node_id].peers=[]; }
-      }
-      return nodes;
+    function applyEvent(nodes,event) {
+      if (['state','online','join'].includes(event.kind)) nodes[event.node_id]=structuredClone(event.data);
+      else if (event.kind==='offline' && nodes[event.node_id]) { nodes[event.node_id].online=false; nodes[event.node_id].peers=[]; }
+    }
+    function eventLabel(event) {
+      const data=event.kind==='activity'?event.data:{};
+      let label=new Date(event.at*1000).toLocaleTimeString()+' · '+(data.event||event.kind)+' · '+(event.node_id||'observer');
+      if (data.peer_id) label+=' → '+data.peer_id;
+      if (data.status) label+=' · '+data.status;
+      if (data.source_preview) label+=' · '+data.source_preview;
+      if (data.stdout) label+=' · stdout: '+data.stdout;
+      if (data.stderr) label+=' · stderr: '+data.stderr;
+      if (data.stdout_truncated||data.stderr_truncated) label+=' · truncated';
+      if (data.count) label+=' · '+data.count+' lost';
+      return label;
+    }
+    function showEvents(events) {
+      const timeline=$('timeline');
+      const atBottom=timeline.scrollHeight-timeline.scrollTop-timeline.clientHeight<=2;
+      const previousScrollTop=timeline.scrollTop;
+      timeline.replaceChildren();
+      events.slice(-200).forEach(event => {
+        const row=document.createElement('div'); row.className='event';
+        row.textContent=eventLabel(event); timeline.append(row);
+      });
+      timeline.scrollTop=atBottom?timeline.scrollHeight:previousScrollTop;
     }
     function renderReplay() {
       if (!run) return;
       $('scrub').value=String(frame);
-      $('progress').textContent=frame+' / '+run.events.length+' events';
+      $('progress').textContent=frame+' / '+run.event_count+' events';
       $('mode').textContent=run.status+' replay';
-      render(replayFrame());
-      $('timeline').replaceChildren();
-      run.events.slice(0,frame).slice(-12).forEach(event => {
-        const row=document.createElement('div'); row.className='event';
-        row.textContent=new Date(event.at*1000).toLocaleTimeString()+' · '+event.kind+' · '+(event.node_id||'observer');
-        $('timeline').append(row);
-      });
+      render(replayNodes);
+      showEvents(run.events.slice(0,frame));
       const shutdown = run.shutdown || [];
       $('status').textContent='Run '+run.id.slice(0,12)+' · '+run.status+' · '+shutdown.map(p=>p.node_id+': '+p.status+
         (p.command_acknowledged?' (command received)':'')+(p.connection_closed?' (disconnected)':'')).join(' | ')+
@@ -185,11 +201,11 @@
     function play() {
       if (!run) return;
       if (playing !== null) return stopPlayback();
-      if (frame>=run.events.length) frame=0;
+      if (frame>=run.event_count) { frame=0; replayNodes=structuredClone(run.initial); renderReplay(); }
       const ms=750/Number($('speed').value);
       playing=setInterval(()=>{
-        if (frame>=run.events.length) return stopPlayback();
-        frame++; renderReplay();
+        if (frame>=run.event_count) return stopPlayback();
+        applyEvent(replayNodes,run.events[frame]); frame++; renderReplay();
       }, ms);
       $('play').textContent='Pause';
     }
@@ -198,29 +214,42 @@
       $('play').disabled=!id; $('scrub').disabled=!id;
       $('timeline').replaceChildren();
       if (!id) { $('mode').textContent='Live'; render(live.nodes); showStatus(); return; }
-      const response=await fetch('/api/experiments/'+encodeURIComponent(id));
+      const base='/api/experiments/'+encodeURIComponent(id);
+      const response=await fetch(base+'/meta');
       if (!response.ok) throw Error('Could not load experiment');
       run=await response.json();
-      $('scrub').max=String(run.events.length);
+      run.events=[]; replayNodes=structuredClone(run.initial);
+      let cursor=0, more=true;
+      while(more) {
+        const pageResponse=await fetch(base+'/events?after='+cursor+'&limit=500');
+        if (!pageResponse.ok) throw Error('Could not load experiment events');
+        const page=await pageResponse.json();
+        run.events.push(...page.events); cursor=page.cursor; more=page.has_more;
+      }
+      $('scrub').max=String(run.event_count);
       renderReplay();
     }
     function showStatus() {
       if (selected) return;
-      if (live.start_phase==='preflight') $('status').textContent='Preflight: waiting '+Math.ceil(live.preflight_remaining)+'s for stable node membership.';
+      if (live.phase==='shutting_down') $('status').textContent='Observer is shutting down…';
+      else if (live.phase==='ending') $('status').textContent='Ending run; waiting for node shutdown…';
+      else if (live.start_phase==='preflight') $('status').textContent='Preflight: waiting '+Math.ceil(live.preflight_remaining)+'s for stable node membership.';
       else if (live.start_phase==='ack') $('status').textContent='Start sent; waiting for acknowledgements from all connected nodes…';
       else if (live.start_error) $('status').textContent='Start failed: '+live.start_error;
       else if (live.active_run) $('status').textContent='Active run: '+live.active_run+'. End stops every currently connected node.';
       else $('status').textContent='Ready. Start requires at least one node and five seconds without a new join.';
+      if (live.activity_dropped_late) $('status').textContent+=' Dropped late activity: '+live.activity_dropped_late+'.';
       $('mode').textContent=live.active_run?'Active run':'Live';
     }
     async function refresh() {
+      if (exiting) return;
       try {
         const response=await fetch('/api/state', {cache:'no-store'});
         if (!response.ok) throw Error('Observer is unavailable');
         live=await response.json();
-        $('start').disabled=Boolean(live.active_run || live.start_phase || loading);
+        $('start').disabled=Boolean(live.phase!=='idle' || loading);
         $('end').disabled=!live.active_run || loading;
-        if (!selected) { render(live.nodes); showStatus(); }
+        if (!selected) { render(live.nodes); showStatus(); await refreshActivity(); }
         const runsResponse=await fetch('/api/experiments',{cache:'no-store'});
         if (!runsResponse.ok) return;
         const runs=await runsResponse.json();
@@ -232,21 +261,50 @@
         if ($('runs').value!==old) $('runs').value='';
       } catch(error) { $('status').textContent=error.message; }
     }
+    async function refreshActivity() {
+      let more=true;
+      while(more) {
+        const response=await fetch('/api/activity?after='+activityCursor+'&limit=500',{cache:'no-store'});
+        if (!response.ok) break;
+        const page=await response.json();
+        if (page.gap) liveActivity.push({at:Date.now()/1000,kind:'activity',node_id:'observer',data:{event:'gap',count:page.gap}});
+        liveActivity.push(...page.events.map(entry=>({at:entry.at,kind:'activity',node_id:entry.node_id,data:entry.data})));
+        liveActivity=liveActivity.slice(-200);
+        activityCursor=page.cursor; more=page.has_more;
+      }
+      showEvents(liveActivity);
+    }
     async function post(path) {
       loading=true;
       $('start').disabled=true; $('end').disabled=true;
       try {
-        const response=await fetch(path,{method:'POST'});
+        const response=await fetch(path,{method:'POST',headers:{'X-Observer-Token':observerToken}});
         const body=await response.json();
         if (!response.ok) throw Error(body.error||'Experiment request failed');
+        if (path==='/api/shutdown') {
+          exiting=true;
+          $('exit').disabled=true;
+          $('status').textContent='Observer exiting. Reachable: '+body.reachable.join(', ')+
+            '; acknowledged: '+body.acknowledged.join(', ')+
+            '; timed out: '+body.timed_out.join(', ')+
+            '; unreachable: '+body.unreachable.join(', ')+
+            '. Disconnected nodes cannot be confirmed exited.';
+          return;
+        }
         await refresh();
       } catch(error) { $('status').textContent=error.message; }
-      finally { loading=false; await refresh(); }
+      finally { loading=false; if (path!=='/api/shutdown') await refresh(); }
     }
     $('start').addEventListener('click',()=>post('/api/experiments'));
     $('end').addEventListener('click',()=>{if(live.active_run) post('/api/experiments/'+encodeURIComponent(live.active_run)+'/end');});
+    $('exit').addEventListener('click',()=>{if(confirm('Exit observer and ask all connected nodes to stop?')) post('/api/shutdown');});
     $('runs').addEventListener('change',event=>loadRun(event.target.value).catch(error=>{$('status').textContent=error.message;}));
-    $('scrub').addEventListener('input',event=>{stopPlayback(); frame=Number(event.target.value); renderReplay();});
+    $('scrub').addEventListener('input',async event=>{
+      stopPlayback(); frame=Number(event.target.value);
+      if (!run) return;
+      const response=await fetch('/api/experiments/'+encodeURIComponent(run.id)+'/frame?before='+frame);
+      if (response.ok) { replayNodes=await response.json(); renderReplay(); }
+    });
     $('play').addEventListener('click',play);
     $('speed').addEventListener('change',()=>{if(playing!==null){stopPlayback();play();}});
     refresh(); setInterval(refresh,1000);

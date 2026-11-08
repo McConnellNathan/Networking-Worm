@@ -1,5 +1,6 @@
 """Best-effort, bidirectional observer reporting on a loopback connection."""
 import json
+from collections import deque
 import logging
 import socket
 import threading
@@ -29,6 +30,49 @@ class ObserverReporter:
         self._lock = threading.Lock()
         self._thread = None
         self.run_id = None
+        self._activity = deque(maxlen=1000)
+        self._activity_lost = {}
+        self._activity_lock = threading.Lock()
+
+    def activity(self, event):
+        """Queue a bounded event without slowing peer traffic when the observer is down."""
+        with self._activity_lock:
+            if len(self._activity) == self._activity.maxlen:
+                dropped = self._activity.popleft()
+                run_id = dropped['run_id']
+                self._activity_lost[run_id] = self._activity_lost.get(run_id, 0) + 1
+            self._activity.append({'type': 'activity', 'instance_id': self.instance_id,
+                                   'run_id': self.run_id, 'data': event})
+        self._changed.set()
+
+    def _flush_activity(self, sock):
+        """Send a small batch so control commands and heartbeats remain responsive."""
+        for _ in range(4):
+            with self._activity_lock:
+                run_id, lost = next(iter(self._activity_lost.items()), (None, 0))
+                entry = self._activity.popleft() if not lost and self._activity else None
+            if lost:
+                self._send(sock, {'type': 'activity', 'instance_id': self.instance_id,
+                                  'run_id': run_id, 'data': {'event': 'lost', 'count': lost}})
+                with self._activity_lock:
+                    remaining = self._activity_lost[run_id] - lost
+                    if remaining:
+                        self._activity_lost[run_id] = remaining
+                    else:
+                        del self._activity_lost[run_id]
+                continue
+            if entry is None:
+                return
+            try:
+                self._send(sock, entry)
+            except OSError:
+                with self._activity_lock:
+                    if len(self._activity) == self._activity.maxlen:
+                        dropped = self._activity.pop()
+                        dropped_run = dropped['run_id']
+                        self._activity_lost[dropped_run] = self._activity_lost.get(dropped_run, 0) + 1
+                    self._activity.appendleft(entry)
+                raise
 
     def start(self):
         if self._thread is None:
@@ -65,6 +109,10 @@ class ObserverReporter:
             if self.run_id is None or self.run_id == run_id:
                 self.node.request_stop()
                 return True
+        elif kind == 'shutdown':
+            self._send(sock, {'type': 'shutdown_ack', 'run_id': run_id})
+            self.node.request_stop()
+            return True
         else:
             raise ValueError('unknown observer command')
         return False
@@ -84,6 +132,7 @@ class ObserverReporter:
                 buffer = bytearray()
                 next_heartbeat = time.monotonic() + self.heartbeat_interval
                 while not self._stop.is_set() and not self.node.stop_requested.is_set():
+                    self._flush_activity(current)
                     if self._changed.is_set():
                         self._changed.clear()
                         self._send(current, self._snapshot('state'))

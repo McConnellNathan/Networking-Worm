@@ -27,7 +27,7 @@ class Server:
     def __init__(self, node_id, host='127.0.0.1', port=6000,
                  allowed_node_ids=(), *, max_clients=16, handshake_timeout=2,
                  socket_timeout=10, execution_timeout=5, cleanup_timeout=2,
-                 shutdown_timeout=4, on_infection=None):
+                 shutdown_timeout=4, on_infection=None, on_activity=None):
         self.node_id = identity(node_id)
         self.address = endpoint(host, port, allow_zero=True)
         self.allowed_node_ids = frozenset(identity(item) for item in allowed_node_ids)
@@ -40,12 +40,21 @@ class Server:
         self.shutdown_timeout = positive_timeout(shutdown_timeout)
         self._executor = ExecutionManager(cleanup_timeout)
         self.on_infection = on_infection
+        self.on_activity = on_activity
         self._lock = threading.Lock()
         self._closed = threading.Event()
         self._connections = set()
         self._handlers = set()
         self._listener = None
         self._accept_thread = None
+
+    def _activity(self, event, request, peer_id, **details):
+        if self.on_activity is not None:
+            try:
+                self.on_activity({'event': event, 'request_id': request.request_id,
+                                  'peer_id': peer_id, **details})
+            except Exception:
+                pass
 
     def start(self):
         """Bind synchronously; return only once the listener is ready."""
@@ -115,12 +124,29 @@ class Server:
                     write_message(stream, PingAck(request.request_id, self.node_id))
                     continue
                 if isinstance(request, InfectionRequest):
+                    self._activity('received', request, hello.node_id, kind='infection')
                     if self.on_infection is not None:
                         self.on_infection(hello.node_id)
                     stream.reset(self.socket_timeout)
                     write_message(stream, InfectionAck(request.request_id, self.node_id))
+                    self._activity('completion', request, hello.node_id, kind='infection', status='success')
                     continue
-                result = execute_code(request.code_block, timeout=self.execution_timeout, manager=self._executor)
+                self._activity('received', request, hello.node_id, kind='code',
+                               source_preview=request.code_block[:200],
+                               source_truncated=len(request.code_block) > 200)
+                result = execute_code(request.code_block, timeout=self.execution_timeout,
+                                      manager=self._executor,
+                                      on_slow=lambda elapsed: self._activity('slow-request', request,
+                                          hello.node_id, kind='code', elapsed=elapsed))
+                completion = {'kind': 'code', 'status': result.status}
+                if result.error:
+                    completion['error'] = result.error
+                for name in ('stdout', 'stderr'):
+                    value = getattr(result, name)
+                    if value:
+                        completion[name] = value
+                        completion[name + '_truncated'] = getattr(result, name + '_truncated')
+                self._activity('completion', request, hello.node_id, **completion)
                 stream.reset(self.socket_timeout)
                 write_message(stream, ExecuteResponse(request.request_id, self.node_id, result.status, result.error))
         except (OSError, ProtocolError):

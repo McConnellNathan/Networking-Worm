@@ -13,7 +13,7 @@ from .validation import endpoint, identity
 class Client:
     """One outstanding request; failures invalidate the stream until connect()."""
 
-    def __init__(self, host, port, node_id, timeout=10):
+    def __init__(self, host, port, node_id, timeout=10, on_activity=None):
         self.address = endpoint(host, port)
         self.node_id = identity(node_id)
         self.timeout = positive_timeout(timeout)
@@ -23,6 +23,15 @@ class Client:
         self._pending_stream = None
         self._peer_id = None
         self._generation = 0
+        self.on_activity = on_activity
+
+    def _activity(self, event, request_id, peer_id, **details):
+        if self.on_activity is not None:
+            try:
+                self.on_activity({'event': event, 'request_id': request_id,
+                                  'peer_id': peer_id, **details})
+            except Exception:
+                pass  # Reporting must not alter peer execution.
 
     def connect(self):
         """Explicitly open a fresh connection and register this client's identity."""
@@ -76,11 +85,14 @@ class Client:
             try:
                 stream.reset(self.timeout)
                 write_message(stream, ExecuteRequest(request_id, self.node_id, source))
+                self._activity('sent', request_id, peer_id, kind='code', source_preview=source[:200],
+                               source_truncated=len(source) > 200)
                 response = read_message(stream)
                 if not isinstance(response, ExecuteResponse):
                     raise ProtocolError('expected execution response')
                 if response.request_id != request_id or response.node_id != peer_id:
                     raise ProtocolError('response correlation mismatch')
+                self._activity('response', request_id, peer_id, kind='code', status=response.status)
                 return response
             except (OSError, ProtocolError):
                 self.close()
@@ -97,9 +109,11 @@ class Client:
             try:
                 stream.reset(self.timeout)
                 write_message(stream, InfectionRequest(request_id, self.node_id))
+                self._activity('sent', request_id, peer_id, kind='infection')
                 response = read_message(stream)
                 if not isinstance(response, InfectionAck) or response.request_id != request_id or response.node_id != peer_id:
                     raise ProtocolError('infection acknowledgement mismatch')
+                self._activity('response', request_id, peer_id, kind='infection', status='success')
                 return response
             except (OSError, ProtocolError):
                 self.close()

@@ -33,7 +33,10 @@ class Node:
         self.health = 'healthy'
         self.stop_requested = threading.Event()
         self._reporter = ObserverReporter(self, observer) if observer is not None else None
-        self.server = Server(self.node_id, host=local[0], port=local[1], allowed_node_ids=admitted, on_infection=self._infect, **server_options)
+        self.server = Server(self.node_id, host=local[0], port=local[1], allowed_node_ids=admitted,
+                             on_infection=self._infect,
+                             on_activity=self._reporter.activity if self._reporter else None,
+                             **server_options)
         self.clients = {}
         self.peer_errors = {}
         self._started = False
@@ -61,7 +64,8 @@ class Node:
             with self._state_lock:
                 if self._closed:
                     return
-                client = Client(*address, node_id=self.node_id, timeout=self.client_timeout)
+                client = Client(*address, node_id=self.node_id, timeout=self.client_timeout,
+                                on_activity=self._reporter.activity if self._reporter else None)
                 self._pending_clients.add(client)
             registered = False
             try:
@@ -138,7 +142,8 @@ class Node:
         with self._state_lock:
             if self._closed or not self._started:
                 raise RuntimeError('node is not running')
-            client = Client(*address, node_id=self.node_id, timeout=self.client_timeout)
+            client = Client(*address, node_id=self.node_id, timeout=self.client_timeout,
+                            on_activity=self._reporter.activity if self._reporter else None)
             self._pending_clients.add(client)
         registered = False
         try:

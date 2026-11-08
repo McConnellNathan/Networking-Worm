@@ -1,16 +1,19 @@
 """Loopback observer, persistent experiment history, and live graph API."""
 import argparse
+from collections import deque
 from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
+import os
 from pathlib import Path
 import socket
 import sqlite3
 import threading
 import time
-from urllib.parse import urlparse
+from urllib.parse import urlparse, parse_qs
 import uuid
+import webbrowser
 
 from protocol.validation import endpoint, identity
 
@@ -151,6 +154,32 @@ class ExperimentStore:
                 (run_id, time.time() if at is None else at, kind, node_id, _json(data))
             )
 
+    def events_page(self, run_id, *, after=0, limit=200):
+        """Return an ID-cursor page without loading the full saved timeline."""
+        if after < 0:
+            raise ValueError('invalid cursor')
+        limit = max(1, min(int(limit), 1000))
+        with self._lock:
+            if not self._db.execute('SELECT 1 FROM runs WHERE id=?', (run_id,)).fetchone():
+                raise KeyError(run_id)
+            rows = self._db.execute(
+                'SELECT id,at,kind,node_id,data FROM events WHERE run_id=? AND id>? ORDER BY id LIMIT ?',
+                (run_id, after, limit + 1)
+            ).fetchall()
+        events = [{'id': eid, 'at': at, 'kind': kind, 'node_id': node_id, 'data': json.loads(data)}
+                  for eid, at, kind, node_id, data in rows[:limit]]
+        return {'events': events, 'cursor': events[-1]['id'] if events else after,
+                'has_more': len(rows) > limit}
+
+    def run_metadata(self, run_id):
+        with self._lock:
+            row = self._db.execute('SELECT started,ended,initial,status FROM runs WHERE id=?', (run_id,)).fetchone()
+            if row is None:
+                raise KeyError(run_id)
+            count = self._db.execute('SELECT count(*) FROM events WHERE run_id=?', (run_id,)).fetchone()[0]
+        return {'id': run_id, 'started': row[0], 'ended': row[1], 'initial': json.loads(row[2]),
+                'status': row[3], 'event_count': count, 'shutdown': self.shutdown_states(run_id)}
+
     def end(self, run_id, *, at=None, status='completed'):
         if status not in ('completed', 'interrupted'):
             raise ValueError('invalid final status')
@@ -194,17 +223,25 @@ class ExperimentStore:
 
     def frame(self, run_id, *, before_event=None, at=None):
         """Rebuild state through an event count or timestamp, ordered by event ID."""
-        timeline = self.timeline(run_id)
-        nodes = deepcopy(timeline['initial'])
-        for index, event in enumerate(timeline['events']):
-            if before_event is not None and index >= before_event:
+        if before_event is not None and before_event < 0:
+            raise ValueError('invalid frame position')
+        with self._lock:
+            row = self._db.execute('SELECT initial FROM runs WHERE id=?', (run_id,)).fetchone()
+            if row is None:
+                raise KeyError(run_id)
+            query = 'SELECT at,kind,node_id,data FROM events WHERE run_id=? ORDER BY id'
+            params = [run_id]
+            if before_event is not None:
+                query += ' LIMIT ?'
+                params.append(before_event)
+            rows = self._db.execute(query, params).fetchall()
+        nodes = json.loads(row[0])
+        for event_at, kind, node_id, data in rows:
+            if at is not None and event_at > at:
                 break
-            if at is not None and event['at'] > at:
-                break
-            node_id = event['node_id']
-            if event['kind'] in ('state', 'online', 'join'):
-                nodes[node_id] = deepcopy(event['data'])
-            elif event['kind'] == 'offline' and node_id in nodes:
+            if kind in ('state', 'online', 'join'):
+                nodes[node_id] = json.loads(data)
+            elif kind == 'offline' and node_id in nodes:
                 nodes[node_id]['online'] = False
                 nodes[node_id]['peers'] = []
         return nodes
@@ -219,6 +256,7 @@ class _NodeConnection:
         self.lock = threading.Lock()
         self.node_id = None
         self.instance_id = None
+        self.shutdown_acks = set()
 
     def send(self, message):
         with self.lock:
@@ -267,6 +305,7 @@ class ObserverService:
         self._all_connections = set()
         self._handlers = set()
         self._stop = threading.Event()
+        self._close_lock = threading.Lock()
         self._listener = None
         self._http = None
         self._accept_thread = None
@@ -277,6 +316,14 @@ class ObserverService:
         self._late_pending = {}
         self._last_join = time.monotonic()
         self._last_start_error = None
+        self.control_token = uuid.uuid4().hex
+        self.shutdown_requested = threading.Event()
+        self._phase = 'idle'
+        self._ending_run = None
+        self._activity = deque()
+        self._activity_limit = 10000
+        self._activity_cursor = 0
+        self._activity_dropped = 0
 
     def start(self):
         if self._stop.is_set():
@@ -363,16 +410,24 @@ class ObserverService:
                 self._handlers.discard(threading.current_thread())
                 if connection.node_id is not None and self._connections.get(connection.node_id) is connection:
                     self._connections.pop(connection.node_id, None)
-                    self._mark_offline(connection.node_id)
+                    self._mark_offline(connection.node_id, connection.instance_id)
                 if self._starting is not None and connection.instance_id in self._starting['sent']:
                     if self._starting['phase'] == 'ack':
                         self._starting['error'] = f'node {connection.node_id} disconnected during start'
                 self._late_pending.pop(connection.instance_id, None)
                 if connection.instance_id is not None:
-                    run_id = self._active_run or self.store.participant_run(connection.instance_id)
+                    run_id = self._instance_run(connection.instance_id)
                     if run_id:
+                        self.store.record(run_id, 'offline', connection.node_id, {})
                         self.store.connection_closed(run_id, connection.instance_id)
                 self._condition.notify_all()
+
+    def _instance_run(self, instance_id):
+        """Resolve the run owned by this instance, not a newer run by another node."""
+        for run_id in (self._ending_run, self._active_run):
+            if run_id and any(p['instance_id'] == instance_id for p in self.store.participants(run_id)):
+                return run_id
+        return self.store.participant_run(instance_id)
 
     def _send_start(self, connection, run_id, *, initial=False):
         """Send only to a registered instance; caller holds the condition lock."""
@@ -472,8 +527,58 @@ class ObserverService:
                 if any(p['instance_id'] == connection.instance_id for p in self.store.participants(run_id)):
                     self.store.termination(run_id, connection.instance_id, 'acknowledged')
                     self._condition.notify_all()
+        elif kind == 'shutdown_ack':
+            run_id = message.get('run_id')
+            if not isinstance(run_id, str):
+                raise ValueError('invalid shutdown acknowledgement')
+            with self._condition:
+                connection.shutdown_acks.add(run_id)
+                if self._ending_run == run_id and any(
+                    p['instance_id'] == connection.instance_id for p in self.store.participants(run_id)
+                ):
+                    self.store.termination(run_id, connection.instance_id, 'acknowledged')
+                self._condition.notify_all()
+        elif kind == 'activity':
+            if message.get('instance_id') != connection.instance_id:
+                raise ValueError('activity identity mismatch')
+            run_id = message.get('run_id')
+            data = message.get('data')
+            if run_id is not None and (not isinstance(run_id, str) or len(run_id) > 128):
+                raise ValueError('invalid activity run')
+            if not isinstance(data, dict) or not isinstance(data.get('event'), str):
+                raise ValueError('invalid activity')
+            with self._condition:
+                self._add_activity(connection.node_id, connection.instance_id, run_id, data)
         else:
             raise ValueError('unknown report')
+
+    def _add_activity(self, node_id, instance_id, run_id, data):
+        with self._condition:
+            self._activity_cursor += 1
+            entry = {'id': self._activity_cursor, 'at': time.time(), 'node_id': node_id,
+                     'instance_id': instance_id, 'run_id': run_id, 'data': data}
+            if len(self._activity) >= self._activity_limit:
+                self._activity.popleft()
+            self._activity.append(entry)
+            if run_id is not None:
+                if run_id in (self._active_run, self._ending_run) and any(
+                    p['instance_id'] == instance_id for p in self.store.participants(run_id)
+                ):
+                    self.store.record(run_id, 'activity', node_id, {'instance_id': instance_id, **data}, at=entry['at'])
+                else:
+                    self._activity_dropped += 1
+
+    def activity_after(self, cursor=0, *, limit=200):
+        if cursor < 0:
+            raise ValueError('invalid cursor')
+        with self._condition:
+            limit = max(1, min(int(limit), 1000))
+            oldest = self._activity[0]['id'] if self._activity else self._activity_cursor + 1
+            gap = max(0, oldest - cursor - 1)
+            events = [entry for entry in self._activity if entry['id'] > cursor][:limit]
+            return {'events': deepcopy(events), 'cursor': events[-1]['id'] if events else max(cursor, oldest - 1),
+                    'gap': gap, 'dropped_late': self._activity_dropped,
+                    'has_more': bool(events and events[-1]['id'] < self._activity_cursor)}
 
     def _record_if_participant(self, kind, node_id, state):
         if self._active_run is None:
@@ -490,12 +595,12 @@ class ObserverService:
         if prior is None or any(prior.get(key) != state.get(key) for key in ('health', 'peers', 'online', 'instance_id')):
             self._record_if_participant('state', node_id, state)
 
-    def _mark_offline(self, node_id):
+    def _mark_offline(self, node_id, instance_id=None):
         state = self._nodes.get(node_id)
-        if state and state['online']:
+        if state and state['online'] and (instance_id is None or state['instance_id'] == instance_id):
             state['online'] = False
             state['peers'] = []
-            self._record_if_participant('offline', node_id, state)
+            state['offline_since'] = time.monotonic()
 
     def _monitor(self):
         while not self._stop.wait(.25):
@@ -506,11 +611,13 @@ class ObserverService:
                         connection = self._connections.get(node_id)
                         if connection is not None:
                             connection.close()
+                    if not state['online'] and time.monotonic() - state.get('offline_since', float('inf')) >= 2:
+                        self._nodes.pop(node_id, None)
 
     def live_state(self):
         with self._condition:
             nodes = {
-                node_id: {key: value for key, value in state.items() if key != 'instance_id'}
+                node_id: {key: value for key, value in state.items() if key not in ('instance_id', 'offline_since')}
                 for node_id, state in self._nodes.items()
             }
             phase = self._starting['phase'] if self._starting is not None else None
@@ -520,7 +627,8 @@ class ObserverService:
             return {
                 'nodes': deepcopy(nodes), 'active_run': self._active_run,
                 'start_phase': phase, 'preflight_remaining': remaining,
-                'start_error': self._last_start_error
+                'start_error': self._last_start_error, 'phase': self._phase,
+                'activity_dropped_late': self._activity_dropped
             }
 
     def preflight_connected_nodes(self):
@@ -534,7 +642,7 @@ class ObserverService:
                 raise RuntimeError('no connected nodes for experiment')
             deadline = time.monotonic() + max(30, self.preflight_quiet_seconds * 4)
             while True:
-                if self._stop.is_set():
+                if self._stop.is_set() or self._phase == 'shutting_down':
                     raise RuntimeError('observer is closing')
                 remaining = self.preflight_quiet_seconds - (time.monotonic() - self._last_join)
                 if remaining <= 0:
@@ -554,7 +662,7 @@ class ObserverService:
 
     def start_run(self):
         with self._condition:
-            if self._active_run is not None or self._starting is not None:
+            if self._phase != 'idle' or self._active_run is not None or self._starting is not None:
                 raise RuntimeError('an experiment is already active or starting')
             if self._stop.is_set():
                 raise RuntimeError('observer is closed')
@@ -563,6 +671,7 @@ class ObserverService:
                 'id': uuid.uuid4().hex, 'phase': 'preflight',
                 'waiting': set(), 'sent': {}, 'accepted': set(), 'error': None
             }
+            self._phase = 'starting'
         try:
             snapshot = self.preflight_connected_nodes()
             with self._condition:
@@ -593,6 +702,7 @@ class ObserverService:
                 }
                 self._active_run = self.store.start(initial, participants, run_id=starting['id'])
                 self._starting = None
+                self._phase = 'active'
                 return self._active_run
         except Exception as error:
             with self._condition:
@@ -604,6 +714,8 @@ class ObserverService:
                         except OSError:
                             connection.close()
                 self._starting = None
+                if self._phase != 'shutting_down':
+                    self._phase = 'idle'
                 self._last_start_error = str(error)
                 self._condition.notify_all()
             raise
@@ -612,6 +724,8 @@ class ObserverService:
         with self._condition:
             if run_id != self._active_run:
                 raise ValueError('run is not active')
+            self._phase = 'ending'
+            self._ending_run = run_id
             # A node that joined after activation must also receive termination.
             for node_id, connection in self._connections.items():
                 state = self._nodes.get(node_id)
@@ -638,11 +752,69 @@ class ObserverService:
             for participant in self.store.participants(run_id):
                 if participant['termination'] == 'sent':
                     self.store.termination(run_id, participant['instance_id'], 'timed_out')
-            return {
+            result = {
                 'id': run_id,
                 'participants': {p['node_id']: p['termination'] for p in self.store.participants(run_id)},
                 'shutdown': self.store.shutdown_states(run_id),
             }
+            self._ending_run = None
+            if self._phase != 'shutting_down':
+                self._phase = 'idle'
+            return result
+
+    def shutdown(self, *, timeout=2):
+        """Request every connected node to stop, then signal the CLI after the reply."""
+        with self._condition:
+            self._phase = 'shutting_down'
+            if self._starting is not None:
+                self._starting['error'] = 'observer is shutting down'
+            if self._active_run is not None:
+                self.store.end(self._active_run, status='interrupted')
+                self._ending_run = self._active_run
+                self._active_run = None
+            shutdown_run = self._ending_run
+            targets = tuple(self._connections.values())
+            reachable = []
+            unreachable = [node_id for node_id, state in self._nodes.items() if not state['online']]
+            for connection in targets:
+                run_id = shutdown_run or uuid.uuid4().hex
+                try:
+                    connection.send({'type': 'shutdown', 'run_id': run_id})
+                    reachable.append((connection, run_id))
+                    if shutdown_run and any(p['instance_id'] == connection.instance_id
+                                            for p in self.store.participants(run_id)):
+                        self.store.termination(run_id, connection.instance_id, 'sent')
+                except OSError:
+                    unreachable.append(connection.node_id)
+                    connection.close()
+            self._condition.notify_all()
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                if all(run_id in connection.shutdown_acks or connection not in self._all_connections
+                       for connection, run_id in reachable):
+                    break
+                self._condition.wait(timeout=max(0, deadline - time.monotonic()))
+            acknowledged = []
+            timed_out = []
+            for connection, run_id in reachable:
+                if run_id in connection.shutdown_acks:
+                    acknowledged.append(connection.node_id)
+                elif connection not in self._all_connections:
+                    # Socket closure is observed separately from acknowledgement.
+                    pass
+                else:
+                    timed_out.append(connection.node_id)
+            if shutdown_run:
+                for participant in self.store.participants(shutdown_run):
+                    if participant['termination'] == 'pending':
+                        self.store.termination(shutdown_run, participant['instance_id'], 'unreachable')
+                    elif participant['termination'] == 'sent':
+                        self.store.termination(shutdown_run, participant['instance_id'], 'timed_out')
+            result = {'reachable': [c.node_id for c, _ in reachable],
+                      'acknowledged': acknowledged, 'timed_out': timed_out,
+                      'unreachable': sorted(set(unreachable)),
+                      'disconnected': [c.node_id for c, _ in reachable if c not in self._all_connections]}
+            return result
 
     def _http_handler(self):
         service = self
@@ -661,11 +833,15 @@ class ObserverService:
                 self.wfile.write(body)
 
             def do_GET(self):
-                path = urlparse(self.path).path
+                parsed = urlparse(self.path)
+                path = parsed.path
+                query = parse_qs(parsed.query)
                 if path == '/':
-                    body = Path(__file__).with_name('observer_ui.html').read_bytes()
+                    body = Path(__file__).with_name('observer_ui.html').read_text().replace(
+                        '__OBSERVER_TOKEN__', service.control_token).encode()
                     self.send_response(200)
                     self.send_header('Content-Type', 'text/html; charset=utf-8')
+                    self.send_header('Cache-Control', 'no-store')
                     self.send_header('Content-Length', str(len(body)))
                     self.end_headers()
                     self.wfile.write(body)
@@ -673,24 +849,52 @@ class ObserverService:
                     self.respond(200, service.live_state())
                 elif path == '/api/experiments':
                     self.respond(200, service.store.runs())
+                elif path == '/api/activity':
+                    try:
+                        self.respond(200, service.activity_after(int(query.get('after', ['0'])[0]),
+                            limit=int(query.get('limit', ['200'])[0])))
+                    except ValueError:
+                        self.respond(400, {'error': 'invalid cursor or limit'})
                 elif path.startswith('/api/experiments/'):
                     parts = path.strip('/').split('/')
-                    if len(parts) != 3:
+                    if len(parts) not in (3, 4):
                         return self.respond(404, {'error': 'not found'})
                     try:
-                        self.respond(200, service.store.timeline(parts[-1]))
+                        run_id = parts[2]
+                        if len(parts) == 3:
+                            value = service.store.timeline(run_id)
+                        elif parts[3] == 'meta':
+                            value = service.store.run_metadata(run_id)
+                        elif parts[3] == 'events':
+                            value = service.store.events_page(run_id, after=int(query.get('after', ['0'])[0]),
+                                limit=int(query.get('limit', ['200'])[0]))
+                        elif parts[3] == 'frame':
+                            value = service.store.frame(run_id, before_event=int(query.get('before', ['0'])[0]))
+                        else:
+                            return self.respond(404, {'error': 'not found'})
+                        self.respond(200, value)
                     except KeyError:
                         self.respond(404, {'error': 'run not found'})
+                    except ValueError:
+                        self.respond(400, {'error': 'invalid cursor or frame'})
                 else:
                     self.respond(404, {'error': 'not found'})
 
             def do_POST(self):
                 path = urlparse(self.path).path
+                if self.headers.get('X-Observer-Token') != service.control_token:
+                    return self.respond(403, {'error': 'invalid observer token'})
                 try:
                     if path == '/api/experiments':
                         self.respond(201, {'id': service.start_run()})
                     elif path.startswith('/api/experiments/') and path.endswith('/end'):
                         self.respond(200, service.end_run(path.split('/')[-2]))
+                    elif path == '/api/shutdown':
+                        result = service.shutdown()
+                        self.respond(200, result)
+                        self.wfile.flush()
+                        service.shutdown_requested.set()
+                        threading.Thread(target=service.close, daemon=True).start()
                     else:
                         self.respond(404, {'error': 'not found'})
                 except (RuntimeError, ValueError) as error:
@@ -699,10 +903,15 @@ class ObserverService:
         return Handler
 
     def close(self):
+        with self._close_lock:
+            self._close_impl()
+
+    def _close_impl(self):
         with self._condition:
             if self._stop.is_set():
                 return
             self._stop.set()
+            self.shutdown_requested.set()
             if self._starting is not None:
                 self._starting['error'] = 'observer is closing'
             if self._active_run is not None:
@@ -741,6 +950,7 @@ def parse_args(argv=None):
     parser.add_argument('--db', default='experiments.sqlite', help='SQLite history file')
     parser.add_argument('--report-port', type=int, default=7000)
     parser.add_argument('--http-port', type=int, default=7001)
+    parser.add_argument('--no-open-ui', action='store_true', help='do not open the desktop browser')
     return parser.parse_args(argv)
 
 
@@ -749,9 +959,15 @@ def main(argv=None):
     observer = ObserverService(db_path=args.db, port=args.report_port, http_port=args.http_port)
     try:
         observer.start()
-        print(f'Observer UI: http://{observer.http_address[0]}:{observer.http_address[1]}/', flush=True)
-        while True:
-            time.sleep(.3)
+        url = f'http://{observer.http_address[0]}:{observer.http_address[1]}/'
+        print(f'Observer UI: {url}', flush=True)
+        if not args.no_open_ui and not any(os.environ.get(name) for name in
+                ('REMOTE_CONTAINERS', 'DEVCONTAINER', 'VSCODE_REMOTE_CONTAINERS_SESSION')):
+            try:
+                webbrowser.open(url)
+            except Exception:
+                logger.debug('could not open browser', exc_info=True)
+        observer.shutdown_requested.wait()
     except KeyboardInterrupt:
         return 0
     finally:
