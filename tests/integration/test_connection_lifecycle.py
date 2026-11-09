@@ -37,16 +37,15 @@ def test_invalid_connection_requires_explicit_reconnect(fault):
                 connection.settimeout(3)
                 with connection.makefile("rwb") as stream:
                     hello = json.loads(stream.readline())
-                    assert hello == {"type": "hello", "node_id": "a"}
-                    reply(stream, {"type": "hello_ack", "node_id": "b"})
+                    assert hello == {"type": "hello", "node_id": "a", "version": 2}
+                    reply(stream, {"type": "hello_ack", "node_id": "b", "version": 2})
                     request = json.loads(stream.readline())
-                    assert request["type"] == "execute_request"
+                    assert request["type"] == "infection_request"
                     assert request["node_id"] == "a"
-                    sources.append(request["code_block"])
+                    sources.append(request["request_id"])
                     response = {
-                        "type": "execute_response", "node_id": "b",
+                        "type": "infection_ack", "node_id": "b",
                         "request_id": request["request_id"],
-                        "status": "success", "error": None,
                     }
                     if session == 1:
                         reply(stream, response)
@@ -64,7 +63,7 @@ def test_invalid_connection_requires_explicit_reconnect(fault):
                         reply(stream, {**response, "request_id": "wrong-request"})
                     else:
                         if fault == "truncated":
-                            stream.write(b'{"type":"execute_response"')
+                            stream.write(b'{"type":"infection_ack"')
                             stream.flush()
                         connection.shutdown(socket.SHUT_WR)
                     # A second request on this stream would prove unsafe reuse/retry.
@@ -84,14 +83,14 @@ def test_invalid_connection_requires_explicit_reconnect(fault):
         try:
             client.connect()
             with pytest.raises((OSError, ProtocolError)):
-                client.send_code("print('initial')")
+                client.send_infection()
             with pytest.raises(ConnectionError):
-                client.send_code("print('must not be sent')")
+                client.send_infection()
             release_late_reply.set()
             assert closed.wait(3), "client did not close its invalid connection"
             client.connect()
-            assert client.send_code("print('fresh')").status == "success"
-            assert peer.result(timeout=3) == ["print('initial')", "print('fresh')"]
+            assert client.send_infection().node_id == "b"
+            assert len(set(peer.result(timeout=3))) == 2
         finally:
             release_late_reply.set()
             client.close()

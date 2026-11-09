@@ -164,6 +164,12 @@
       let label=new Date(event.at*1000).toLocaleTimeString()+' · '+(data.event||event.kind)+' · '+(event.node_id||'observer');
       if (data.peer_id) label+=' → '+data.peer_id;
       if (data.status) label+=' · '+data.status;
+      if (data.artifact_kind) label+=' · '+data.artifact_kind;
+      if (data.digest_prefix) label+=' · sha256:'+data.digest_prefix;
+      if (data.size !== undefined) label+=' · '+data.size+' bytes';
+      if (data.stage) label+=' · '+data.stage;
+      if (data.transfer_id) label+=' · transfer:'+data.transfer_id;
+      if (data.request_id) label+=' · request:'+data.request_id;
       if (data.source_preview) label+=' · '+data.source_preview;
       if (data.stdout) label+=' · stdout: '+data.stdout;
       if (data.stderr) label+=' · stderr: '+data.stderr;

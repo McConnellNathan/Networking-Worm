@@ -13,7 +13,7 @@ def test_messages_are_immutable_records(kind):
     messages = {
         "hello": Hello(node_id="a"),
         "ack": HelloAck(node_id="b"),
-        "request": ExecuteRequest("r1", "a", "print('hello')"),
+        "request": ExecuteRequest("r1", "a", "a" * 64, "security-run"),
         "response": ExecuteResponse("r1", "b", "success"),
     }
     message = messages[kind]

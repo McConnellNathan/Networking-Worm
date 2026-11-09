@@ -1,4 +1,5 @@
 """Socket streams with absolute per-frame deadlines (including slow senders)."""
+
 import socket
 import time
 
@@ -6,7 +7,7 @@ import time
 class DeadlineStream:
     def __init__(self, sock, timeout):
         self.sock = sock
-        self.stream = sock.makefile('rwb')
+        self.stream = sock.makefile("rwb")
         self.reset(timeout)
 
     def reset(self, timeout):
@@ -15,7 +16,7 @@ class DeadlineStream:
     def _remaining(self):
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
-            raise TimeoutError('frame deadline exceeded')
+            raise TimeoutError("frame deadline exceeded")
         self.sock.settimeout(remaining)
 
     def readline(self, limit):
@@ -26,7 +27,7 @@ class DeadlineStream:
             if not part:
                 break
             result.extend(part)
-            if part == b'\n':
+            if part == b"\n":
                 break
         return bytes(result)
 

@@ -62,7 +62,8 @@ The experiment must remain confined to an explicitly authorized, isolated enviro
 ### Experimental behavior
 
 - Propagation behavior must be benign and restricted to explicitly allowlisted experimental nodes.
-- Do not introduce exploitation, credential theft, persistence, executable transfer, arbitrary scanning, or uncontrolled propagation.
+- Executable transfer is permitted only for precompiled benign artifacts whose SHA-256 digests are independently approved by a trusted controller, between explicitly authorized, mutually authenticated experiment nodes after isolation verification. Incoming manifests, observer controls, CLI flags, and environment variables cannot grant approval. Until those prerequisites exist, keep real artifact transfer/execution disabled and use synthetic bytes and mocked artifact launches for tests.
+- Do not introduce exploitation, credential theft, persistence, arbitrary executable transfer, arbitrary scanning, or uncontrolled propagation. Never send compiled files, transfer chunks, or local artifact paths to the observer.
 - Do not target external hosts or systems.
 - Keep experimental actions deterministic and measurable where practical.
 - Do not execute an experiment automatically during code review, testing, or debugging.

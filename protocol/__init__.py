@@ -1,1 +1,1 @@
-"""Loopback messaging and explicit Python execution components."""
+"""Loopback messaging and controller-authorized compiled artifact components."""

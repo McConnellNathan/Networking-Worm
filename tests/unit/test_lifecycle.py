@@ -51,7 +51,7 @@ def test_close_during_handshake_does_not_publish_a_live_connection(monkeypatch):
             with pytest.raises(ConnectionError):
                 pending.result(timeout=2)
         with pytest.raises(ConnectionError):
-            instance.send_code('pass')
+            instance.execute_artifact('a' * 64)
         assert stream.close.called
     finally:
         release.set()

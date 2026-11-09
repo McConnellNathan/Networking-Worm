@@ -6,13 +6,13 @@ import pytest
 
 
 def test_all_message_types_round_trip_in_one_stream():
-    """Preserve Unicode and source newlines while separating adjacent messages."""
+    """Preserve Unicode labels and escaped newlines while separating adjacent messages."""
     from protocol.framing import read_message, write_message
     from protocol.messages import Hello, HelloAck, ExecuteRequest, ExecuteResponse
 
     messages = [
         Hello("a"), HelloAck("b"),
-        ExecuteRequest("r1", "a", "text = 'héllo'\nprint(text)\n"),
+        ExecuteRequest("r1", "a", "a" * 64, "héllo\nrun"),
         ExecuteResponse("r1", "b", "success"),
         ExecuteResponse("r2", "b", "failure", "execution failed"),
     ]
@@ -38,7 +38,7 @@ def test_frame_can_arrive_in_small_chunks():
             buffer[:len(chunk)] = chunk
             return len(chunk)
 
-    with io.BufferedReader(Fragmented(b'{"type":"hello","node_id":"a"}\n')) as stream:
+    with io.BufferedReader(Fragmented(b'{"type":"hello","node_id":"a","version":2}\n')) as stream:
         assert read_message(stream) == Hello("a")
 
 

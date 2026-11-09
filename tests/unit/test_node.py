@@ -16,7 +16,7 @@ def components(monkeypatch):
 
     server = Mock(spec=["start", "close", "address"])
     server.address = ("127.0.0.1", 6000)
-    client = Mock(spec=["connect", "close", "send_code"])
+    client = Mock(spec=["connect", "close", "execute_artifact"])
     client.connect.return_value = Mock(node_id="b")
     monkeypatch.setattr(node, "Server", Mock(return_value=server))
     monkeypatch.setattr(node, "Client", Mock(return_value=client))
@@ -24,7 +24,7 @@ def components(monkeypatch):
 
 
 def test_node_starts_listener_before_connecting_and_only_sends_on_request(components):
-    """Startup establishes connections; explicit submission preserves source text."""
+    """Startup establishes connections; explicit submission preserves digest."""
     node, server, client = components
 
     def connect():
@@ -35,10 +35,10 @@ def test_node_starts_listener_before_connecting_and_only_sends_on_request(compon
     instance = node.Node(node_id="a", peers=[("127.0.0.1", 6001)])
     try:
         instance.start()
-        client.send_code.assert_not_called()
-        source = "print('literal source')"
-        assert instance.send_code("b", source) is client.send_code.return_value
-        client.send_code.assert_called_once_with(source)
+        client.execute_artifact.assert_not_called()
+        source = "a" * 64
+        assert instance.execute_artifact("b", source) is client.execute_artifact.return_value
+        client.execute_artifact.assert_called_once_with(source)
     finally:
         instance.close()
     assert server.close.called
@@ -48,13 +48,13 @@ def test_node_starts_listener_before_connecting_and_only_sends_on_request(compon
 def test_unavailable_peer_does_not_prevent_using_connected_peer(components):
     """One refused connection must be released without disabling another peer."""
     node, server, client = components
-    unavailable = Mock(spec=["connect", "close", "send_code"])
+    unavailable = Mock(spec=["connect", "close", "execute_artifact"])
     unavailable.connect.side_effect = ConnectionRefusedError("peer unavailable")
     node.Client.side_effect = [unavailable, client]
     instance = node.Node(node_id="a", peers=[("127.0.0.1", 6001), ("127.0.0.1", 6002)])
     try:
         instance.start()
-        assert instance.send_code("b", "print(55)") is client.send_code.return_value
+        assert instance.execute_artifact("b", "a" * 64) is client.execute_artifact.return_value
         assert unavailable.close.called
     finally:
         instance.close()
@@ -128,7 +128,7 @@ def test_node_rejects_invalid_configuration_before_networking(components, option
 @pytest.mark.parametrize('peer_id', ['a', 'b'])
 def test_self_or_duplicate_peer_identity_is_closed_and_reported(components, peer_id):
     node, _, first = components
-    second = Mock(spec=['connect', 'close', 'send_code'])
+    second = Mock(spec=['connect', 'close', 'execute_artifact'])
     second.connect.return_value = Mock(node_id=peer_id)
     node.Client.side_effect = [first, second]
     instance = node.Node('a', peers=[('127.0.0.1', 6001), ('127.0.0.1', 6002)])
@@ -136,35 +136,38 @@ def test_self_or_duplicate_peer_identity_is_closed_and_reported(components, peer
         instance.start()
         assert second.close.called
         assert ('127.0.0.1', 6002) in instance.peer_errors
-        instance.send_code('b', 'pass')
-        first.send_code.assert_called_once_with('pass')
+        instance.execute_artifact('b', 'a' * 64)
+        first.execute_artifact.assert_called_once_with('a' * 64)
     finally:
         instance.close()
 
 
-@pytest.mark.parametrize('demo', [None, 'fibonacci_10', 'hello_world', 'sum_1_to_10'])
-def test_cli_demo_is_explicit_and_sends_source_once_per_peer(monkeypatch, capsys, demo):
+@pytest.mark.parametrize('demo', [None, 'hello.pyc', 'hello.elf'])
+def test_cli_demo_transfers_then_explicitly_executes_once_per_peer(monkeypatch, capsys, demo):
     import node
-    from protocol.examples import EXAMPLES
     instance = Mock()
     instance.clients = {'b': Mock(), 'c': Mock()}
-    instance.send_code.return_value = Mock(status='success', error=None)
+    instance.send_artifact.return_value = Mock(digest='a' * 64)
+    instance.execute_artifact.return_value = Mock(status='success', error=None)
     monkeypatch.setattr(node, 'Node', Mock(return_value=instance))
     # End the interactive wait immediately without opening sockets.
     monkeypatch.setattr(node, 'wait_for_shutdown', Mock())
     args = ['--node-id', 'a']
     if demo:
         args += ['--demo', demo]
-    assert node.main(args) == 0
+    assert node.main(args, trusted_context=object()) == 0
     instance.start.assert_called_once()
     instance.close.assert_called_once()
     if demo:
-        assert instance.send_code.call_args_list == [
-            (('b', EXAMPLES[demo]),), (('c', EXAMPLES[demo]),),
+        assert instance.execute_artifact.call_args_list == [
+            (('b', 'a' * 64),), (('c', 'a' * 64),),
+        ]
+        assert instance.send_artifact.call_args_list == [
+            (('b', demo, 'python-pyc'),), (('c', demo, 'python-pyc'),),
         ]
         assert 'b: success' in capsys.readouterr().out
     else:
-        instance.send_code.assert_not_called()
+        instance.execute_artifact.assert_not_called()
 
 
 def test_cli_installs_shutdown_handlers_before_startup(monkeypatch):
@@ -229,4 +232,28 @@ def test_close_during_start_releases_pending_peer_and_prevents_publication(compo
         server.close.assert_called_once()
     finally:
         release.set()
+        instance.close()
+
+
+def test_cli_demo_cannot_be_enabled_by_environment(monkeypatch):
+    import node
+    monkeypatch.setenv('ISOLATION_VERIFIED', '1')
+    constructor = Mock()
+    monkeypatch.setattr(node, 'Node', constructor)
+    assert node.main(['--node-id', 'a', '--demo', 'hello.pyc']) == 1
+    constructor.assert_not_called()
+
+
+def test_node_explicit_transfer_and_execution_delegate_separately(components):
+    node, _, client = components
+    client.send_artifact = Mock()
+    instance = node.Node('a', peers=[('127.0.0.1', 6001)])
+    try:
+        instance.start()
+        instance.send_artifact('b', 'prebuilt.pyc', 'python-pyc')
+        client.send_artifact.assert_called_once_with('prebuilt.pyc', 'python-pyc')
+        client.execute_artifact.assert_not_called()
+        instance.execute_artifact('b', 'a' * 64)
+        client.execute_artifact.assert_called_once_with('a' * 64)
+    finally:
         instance.close()

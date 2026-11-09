@@ -197,34 +197,57 @@ def test_exit_acknowledges_nonparticipant_node(tmp_path):
         observer.close()
 
 
-def test_code_activity_is_correlated_and_saved(tmp_path):
+def test_artifact_activity_is_correlated_saved_and_excludes_file_bytes(tmp_path, tls_policy, monkeypatch):
+    import base64
+    import hashlib
+    import importlib.util
+    import json
+    from unittest.mock import Mock
     from node import Node
     from observer import ObserverService
+    from protocol.executor import ExecutionResult
 
+    data = importlib.util.MAGIC_NUMBER + b'\0' * 12 + b'COMPILED_FILE_TRANSFER_SENTINEL'
+    path = tmp_path / 'synthetic.pyc'
+    path.write_bytes(data)
+    digest = hashlib.sha256(data).hexdigest()
+    launch = Mock(return_value=ExecutionResult('success', stdout='observed\n'))
+    monkeypatch.setattr('protocol.server.execute_artifact', launch)
     observer = ObserverService(db_path=tmp_path / 'runs.sqlite', port=0, http_port=0,
                                preflight_quiet_seconds=.02)
     observer.start()
-    target = Node('target', port=0, allowed_node_ids=['source'], observer=observer.address)
+    target = Node('b', port=0, allowed_node_ids=['a'], observer=observer.address,
+                  trusted_context=tls_policy('b', [('a', ('127.0.0.1', 6000))], {digest}))
     source = None
     try:
         target.start()
-        source = Node('source', port=0, peers=[target.server.address], observer=observer.address)
+        source = Node('a', port=0, peers=[target.server.address], observer=observer.address,
+                      trusted_context=tls_policy('a', [('b', target.server.address)], {digest}))
         source.start()
         eventually(lambda: len(observer.live_state()['nodes']) == 2)
         run = observer.start_run()
-        source.send_code('target', "print('observed')")
+        assert run != source.trusted_context.run_id
+        ack = source.send_artifact('b', path, 'python-pyc')
+        launch.assert_not_called()
+        source.execute_artifact('b', ack.digest)
         def recorded():
             events = observer.store.timeline(run)['events']
             activity = [event for event in events if event['kind'] == 'activity']
-            return activity if len(activity) >= 4 else None
+            return activity if len(activity) >= 8 else None
         activity = eventually(recorded)
-        by_event = {(event['node_id'], event['data']['event']) for event in activity}
-        assert ('source', 'sent') in by_event
-        assert ('target', 'received') in by_event
-        completion = next(event for event in activity if event['node_id'] == 'target'
+        execution = [event for event in activity if event['data'].get('stage') == 'execution']
+        by_event = {(event['node_id'], event['data']['event']) for event in execution}
+        assert ('a', 'sent') in by_event and ('b', 'received') in by_event
+        completion = next(event for event in execution if event['node_id'] == 'b'
                           and event['data']['event'] == 'completion')
         assert completion['data']['stdout'] == 'observed\n'
-        assert len({event['data']['request_id'] for event in activity}) == 1
+        assert len({event['data']['request_id'] for event in execution}) == 1
+        assert {event['data']['transfer_id'] for event in activity} == {ack.request_id}
+        payload = json.dumps([observer.activity_after(), observer.store.timeline(run),
+                              observer.store.events_page(run), observer.store.frame(run)])
+        assert 'COMPILED_FILE_TRANSFER_SENTINEL' not in payload
+        assert base64.b64encode(data).decode() not in payload
+        assert str(path) not in payload
         observer.end_run(run)
     finally:
         if source is not None:

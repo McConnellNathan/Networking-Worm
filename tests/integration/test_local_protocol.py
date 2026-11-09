@@ -22,9 +22,9 @@ pytestmark = pytest.mark.local_integration
 ])
 def test_literal_source_execution_reports_status_and_prints_stdout(source, status, output, capfd):
     """Capture inherited child stdout with file descriptors, not Python-only capture."""
-    from protocol.executor import execute_code
+    from conftest import run_local_worker
 
-    result = execute_code(source, timeout=2)
+    result = run_local_worker(source, timeout=2)
 
     assert result.status == status
     assert capfd.readouterr().out == output
@@ -34,9 +34,9 @@ def test_literal_source_execution_reports_status_and_prints_stdout(source, statu
 
 def test_execution_happens_in_a_separate_process(capfd):
     """A different PID distinguishes a worker process from in-process execution."""
-    from protocol.executor import execute_code
+    from conftest import run_local_worker
 
-    result = execute_code("import os; print(os.getpid())", timeout=2)
+    result = run_local_worker("import os; print(os.getpid())", timeout=2)
 
     assert result.status == "success"
     assert int(capfd.readouterr().out.strip()) != os.getpid()
@@ -45,6 +45,7 @@ def test_execution_happens_in_a_separate_process(capfd):
 def test_timeout_stops_and_reaps_worker(monkeypatch):
     """Track real workers and verify termination plus collection of their exit status."""
     from protocol import executor
+    from conftest import run_local_worker
 
     processes = []
     popen = executor.subprocess.Popen
@@ -56,7 +57,7 @@ def test_timeout_stops_and_reaps_worker(monkeypatch):
 
     monkeypatch.setattr(executor.subprocess, "Popen", launch)
     try:
-        result = executor.execute_code("import time; time.sleep(30)", timeout=0.2)
+        result = run_local_worker("import time; time.sleep(30)", timeout=0.2)
         assert result.status == "failure"
         assert "timeout" in result.error.lower() or "timed out" in result.error.lower()
         assert processes
@@ -85,31 +86,30 @@ def server():
         instance.close()
 
 
-def test_client_handshake_and_repeated_requests_return_correlated_statuses(server, capfd):
-    """A valid execution failure keeps the connection usable for subsequent work."""
-    from protocol.client import Client
-
-    client = Client(*server.address, node_id="a", timeout=3)
-    try:
-        assert client.connect().node_id == "b"
-        first = client.send_code("print('remote hello')")
-        second = client.send_code("raise ValueError('remote failure')")
-        third = client.send_code("print('after failure')")
-        assert (first.status, second.status, third.status) == ("success", "failure", "success")
-        assert len({first.request_id, second.request_id, third.request_id}) == 3
-        assert first.node_id == second.node_id == third.node_id == "b"
-        assert second.error
-        assert capfd.readouterr().out == "remote hello\nafter failure\n"
-    finally:
-        client.close()
+def test_client_handshake_and_repeated_requests_return_correlated_statuses(artifact_pair, capfd):
+    """A valid execution failure permits reuse, with a fresh transfer each time."""
+    from conftest import run_local_worker
+    pair = artifact_pair
+    sources = iter(["print('remote hello')", "raise ValueError('remote failure')", "print('after failure')"])
+    # Only test-owned commands execute. Received synthetic bytes never execute.
+    pair.launch.side_effect = lambda path, kind, runtime, **options: run_local_worker(next(sources), **options)
+    client = pair.connect()
+    responses = []
+    for _ in range(3):
+        ack = client.send_artifact(pair.path, 'python-pyc')
+        responses.append(client.execute_artifact(ack.digest))
+    assert [r.status for r in responses] == ['success', 'failure', 'success']
+    assert len({r.request_id for r in responses}) == 3
+    assert all(r.node_id == 'b' for r in responses)
+    assert responses[1].error
+    assert capfd.readouterr().out == 'remote hello\nafter failure\n'
 
 
 @pytest.mark.parametrize("handshake", [None, "unknown", "a"])
 def test_unregistered_or_mismatched_identity_cannot_execute(server, handshake, tmp_path):
     """Cover no handshake, an unknown ID, and a request that spoofs a registered ID.
 
-    Rejection may close the connection or return failure. The source would create
-    a temporary marker if executed, so rejection must leave that marker absent.
+    Rejection may close the connection or return failure. No staged artifact exists; rejection must not create any worker marker.
     """
     from protocol.framing import ProtocolError, read_message, write_message
     from protocol.messages import Hello, ExecuteRequest
@@ -124,7 +124,7 @@ def test_unregistered_or_mismatched_identity_cannot_execute(server, handshake, t
                     assert read_message(stream).node_id == "b"
             try:
                 write_message(stream, ExecuteRequest(
-                    "r1", "impostor", f"open({str(marker)!r}, 'w').close()",
+                    "r1", "impostor", "a" * 64, "test-security-run",
                 ))
                 stream.flush()
                 response = read_message(stream)
