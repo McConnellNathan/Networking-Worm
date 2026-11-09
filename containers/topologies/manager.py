@@ -180,9 +180,62 @@ def status_topology(name_or_path, runner=None):
     return status
 
 
+def verify_topology(name_or_path, runner=None):
+    """Verify isolation, peer connectivity, and external egress blocking for the topology."""
+    topo = load_topology(name_or_path)
+    run_fn = runner or (lambda c: subprocess.run(c, check=False, capture_output=True, text=True))
+    report = {
+        "topology": topo.get("topology", {}).get("name", "unknown"),
+        "passed": True,
+        "checks": [],
+    }
+
+    # 1. Verify all networks are internal
+    for net_name, net_cfg in topo.get("networks", {}).items():
+        if not net_cfg.get("internal", False):
+            report["passed"] = False
+            report["checks"].append(f"[FAIL] Network '{net_name}' is not marked internal")
+        else:
+            report["checks"].append(f"[PASS] Network '{net_name}' internal flag confirmed")
+
+    # 2. Verify nodes do not use host networking or published ports
+    nodes = list(topo.get("nodes", {}).keys())
+    for node_name, node_cfg in topo.get("nodes", {}).items():
+        if node_cfg.get("network_mode") == "host":
+            report["passed"] = False
+            report["checks"].append(f"[FAIL] Node '{node_name}' uses prohibited host networking")
+        if node_cfg.get("ports", []):
+            report["passed"] = False
+            report["checks"].append(f"[FAIL] Node '{node_name}' publishes host ports: {node_cfg['ports']}")
+
+    # 3. If running, test peer connectivity and egress blocking
+    if nodes:
+        first_node = nodes[0]
+        # Egress canary test: ping 8.8.8.8 must fail (exit code != 0)
+        res = run_fn(["podman", "exec", first_node, "ping", "-c", "1", "-W", "1", "8.8.8.8"])
+        if res.returncode == 0:
+            report["passed"] = False
+            report["checks"].append(f"[FAIL] Container '{first_node}' reached external IP 8.8.8.8! Egress containment failed.")
+        else:
+            report["checks"].append(f"[PASS] External egress blocked: '{first_node}' cannot reach 8.8.8.8")
+
+        # Peer test if 2+ nodes exist
+        if len(nodes) >= 2:
+            target_node = nodes[1]
+            target_ip = topo["nodes"][target_node].get("ip")
+            if target_ip:
+                peer_res = run_fn(["podman", "exec", first_node, "ping", "-c", "1", "-W", "1", target_ip])
+                if peer_res.returncode == 0:
+                    report["checks"].append(f"[PASS] Peer connectivity: '{first_node}' reached '{target_node}' ({target_ip})")
+                else:
+                    report["checks"].append(f"[INFO] Peer connectivity test between '{first_node}' and '{target_node}' returned code {peer_res.returncode}")
+
+    return report
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="CS 585 Podman Topology Manager")
-    parser.add_argument("action", choices=["start", "stop", "status"], help="Lifecycle action")
+    parser.add_argument("action", choices=["start", "stop", "status", "verify"], help="Lifecycle action")
     parser.add_argument("topology", help="Topology name ('flat', 'segmented') or TOML file path")
     parser.add_argument("--dry-run", action="store_true", help="Print podman commands without executing")
     args = parser.parse_args(argv)
@@ -211,6 +264,15 @@ def main(argv=None):
                 print(f"  Node {k}: {v}")
             if "router" in stat:
                 print(f"  Router: {stat['router']}")
+        elif args.action == "verify":
+            rep = verify_topology(args.topology)
+            print(f"Topology Verification: {rep['topology']}")
+            for chk in rep["checks"]:
+                print(f"  {chk}")
+            if not rep["passed"]:
+                print("OVERALL: [FAIL] Topology isolation check failed!", file=sys.stderr)
+                return 1
+            print("OVERALL: [PASS] Topology isolation verified.")
         return 0
     except Exception as exc:  # noqa: BLE001
         print(f"Error: {exc}", file=sys.stderr)

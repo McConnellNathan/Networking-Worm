@@ -112,8 +112,35 @@ def get_network_interfaces(sys_net_path="/sys/class/net"):
     return interfaces
 
 
-def _verify_network_isolation():
-    """Verify that zero default routes and zero active external interfaces exist."""
+def check_canary_unreachable(canary_ip="8.8.8.8", runner=None):
+    """Verify that external destinations are unreachable from the guest."""
+    # Any active default route means external destinations could be reachable
+    routes = get_default_routes()
+    if routes:
+        raise IsolationViolationError(f"Default route active ({routes}); external canary is reachable.")
+
+    if runner:
+        res = runner(["ping", "-c", "1", "-W", "1", canary_ip], check=False)
+        if getattr(res, "returncode", None) == 0:
+            raise IsolationViolationError(f"Canary {canary_ip} is reachable via ICMP! Guest is not isolated.")
+    elif os.environ.get("CONTAINMENT_VERIFY_CANARY") == "1":
+        if shutil.which("ping"):
+            try:
+                res = subprocess.run(
+                    ["ping", "-c", "1", "-W", "1", canary_ip],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if res.returncode == 0:
+                    raise IsolationViolationError(f"Canary {canary_ip} is reachable via ICMP! Guest is not isolated.")
+            except OSError:
+                pass
+    return True
+
+
+def _verify_network_isolation(runner=None):
+    """Verify that zero default routes, zero active external interfaces, and unreachable canary exist."""
     default_routes = get_default_routes()
     if default_routes:
         raise IsolationViolationError(
@@ -132,15 +159,17 @@ def _verify_network_isolation():
             "Experiment mode requires complete external interface detachment."
         )
 
+    check_canary_unreachable(runner=runner)
 
-def check_experiment_isolation():
+
+def check_experiment_isolation(runner=None):
     """Verify guest is in a valid, isolated experiment state."""
     mode = get_current_mode()
     if mode != MODE_EXPERIMENT:
         raise IsolationViolationError(
             f"Containment mode is '{mode}'; experiment execution requires explicit '{MODE_EXPERIMENT}' mode."
         )
-    _verify_network_isolation()
+    _verify_network_isolation(runner=runner)
     return {"status": "isolated", "mode": MODE_EXPERIMENT}
 
 
@@ -437,6 +466,7 @@ def main(argv=None):
     set_parser.add_argument("mode", choices=VALID_MODES)
 
     subparsers.add_parser("check-experiment-mode", help="Fail closed if not isolated in experiment mode")
+    subparsers.add_parser("verify-isolation", help="Verify 0 routes, 0 external NICs, and canary unreachable")
     subparsers.add_parser("start-experiment-topology", help="Launch the configured topology under verified isolation")
     subparsers.add_parser("status", help="Print complete containment status in JSON format")
 
@@ -455,6 +485,9 @@ def main(argv=None):
         elif args.command == "check-experiment-mode":
             check_experiment_isolation()
             print("Verified isolated experiment mode.")
+        elif args.command == "verify-isolation":
+            check_experiment_isolation()
+            print("Guest isolation verified: 0 default routes, 0 external NICs, canary unreachable.")
         elif args.command == "start-experiment-topology":
             rc = start_experiment_topology()
             if rc == 0:

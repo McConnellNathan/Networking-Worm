@@ -279,11 +279,16 @@ def start_experiment_network(
                 )
 
         # 4. Fail-closed isolation verification (must have 0 NICs)
-        report = isolation.verify_domain_isolation(domain.XMLDesc(0), mode=isolation.MODE_EXPERIMENT)
+        xml_desc = domain.XMLDesc(0)
+        report = isolation.verify_domain_isolation(xml_desc, mode=isolation.MODE_EXPERIMENT)
         if not report.get("isolated"):
             raise isolation.IsolationError(
                 f"Domain '{manager.vm_name}' is not isolated: {report.get('summary')}"
             )
+
+        import hashlib
+        xml_hash = hashlib.sha256(xml_desc.strip().encode("utf-8")).hexdigest()
+        report["xml_hash"] = xml_hash
 
         # Check inactive definition as well
         try:
@@ -292,7 +297,7 @@ def start_experiment_network(
             isolation.verify_domain_isolation(inactive_xml, mode=isolation.MODE_EXPERIMENT)
         except isolation.IsolationError:
             raise
-        except Exception:
+        except Exception:  # noqa: BLE001, S110
             pass
 
         # 5. Stage topology
@@ -307,6 +312,7 @@ def start_experiment_network(
             "mode": vm.MODE_EXPERIMENT,
             "topology": topology,
             "isolation": report,
+            "xml_hash": xml_hash,
             "active": True,
             "console_cmd": f"virsh -c qemu:///system console {manager.vm_name}",
         }

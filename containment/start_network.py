@@ -17,6 +17,7 @@ if str(_REPO_ROOT) not in sys.path:
 from containment.host import orchestrator
 from containment.host.isolation import IsolationError
 from containment.host.preflight import PreflightError
+from containment.verify_isolation import verify_isolation
 
 
 def main(argv=None):
@@ -60,6 +61,11 @@ def main(argv=None):
         action="store_true",
         help="When used with --status, output status information as machine-readable JSON",
     )
+    parser.add_argument(
+        "--skip-isolation-check",
+        action="store_true",
+        help="Bypass multi-layer isolation verification (for development/testing only)",
+    )
     args = parser.parse_args(argv)
 
     if args.status:
@@ -91,6 +97,15 @@ def main(argv=None):
             prov_res = orchestrator.auto_provision_vm(config_path=args.config)
             print(f"{prov_res['message']}")
 
+        if not args.skip_isolation_check:
+            iso_report = verify_isolation(config_path=args.config, topology=args.topology, save_report=True)
+            if not iso_report.get("overall_passed", False):
+                print("\n[SECURITY BLOCKED] Isolation verification failed before experiment startup:\n", file=sys.stderr)
+                for line in iso_report.get("summary", []):
+                    print(f"  {line}", file=sys.stderr)
+                print(file=sys.stderr)
+                return 3
+
         result = orchestrator.start_experiment_network(
             config_path=args.config,
             topology=args.topology,
@@ -103,7 +118,7 @@ def main(argv=None):
         print(f"Isolation: {summary}")
         print(f"Console:   virsh -c qemu:///system console {result['vm_name']} (exit with Ctrl + ])")
         print("Stop:      python3 containment/stop_network.py")
-        print(f"Reset:     python3 containment/reset_network.py\n")
+        print("Reset:     python3 containment/reset_network.py\n")
         return 0
 
     except orchestrator.ProvisioningIncompleteError as exc:

@@ -282,8 +282,10 @@ min_disk_gb = 1
     # CLI entry point tests (start_network, stop_network, reset_network)
     # -------------------------------------------------------------------------
 
+    @patch("containment.start_network.verify_isolation")
     @patch("containment.host.orchestrator.start_experiment_network")
-    def test_cli_start_network(self, mock_start):
+    def test_cli_start_network(self, mock_start, mock_verify):
+        mock_verify.return_value = {"overall_passed": True, "summary": ["[PASS] Isolation verified"]}
         mock_start.return_value = {
             "vm_name": "fedora-server",
             "mode": "experiment",
@@ -294,6 +296,7 @@ min_disk_gb = 1
             rc = start_network.main(["--topology", "flat", "--config", str(self.config_path)])
             self.assertEqual(rc, 0)
             mock_start.assert_called_once()
+            mock_verify.assert_called_once()
 
     @patch("containment.host.orchestrator.stop_experiment_network")
     def test_cli_stop_network(self, mock_stop):

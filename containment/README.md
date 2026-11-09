@@ -53,13 +53,19 @@ python3 containment/start_network.py --topology segmented
 python3 containment/start_network.py --auto-provision
 ```
 
-### Inspect Status
+### Inspect Status & Verify Isolation
 ```bash
 # Print status (VM state, 0-NIC verification, topology)
 python3 containment/start_network.py --status
 
 # Output as JSON
 python3 containment/start_network.py --status --json
+
+# Run standalone multi-layer isolation verification audit
+python3 containment/verify_isolation.py
+
+# Verify internal container topology isolation and peer connectivity
+python3 containers/topologies/manager.py verify flat
 ```
 
 ### Stop the Testbed
