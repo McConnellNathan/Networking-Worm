@@ -1,0 +1,38 @@
+# Minimal, reproducible container image for CS 585 experimental nodes.
+# Pinned to alpine:3.20.3 for minimal footprint (~50 MB) and fast multi-node startup.
+FROM docker.io/library/alpine:3.20.3
+
+# Install Python 3 and basic networking diagnostics
+RUN apk add --no-cache \
+    python3 \
+    iproute2 \
+    iputils \
+    netcat-openbsd \
+    curl \
+    bash
+
+# Create non-root user 'nodeuser' (UID 1000, GID 1000)
+RUN addgroup -g 1000 nodeuser && \
+    adduser -D -u 1000 -G nodeuser -s /bin/bash nodeuser
+
+# Grant ping permissions for non-root users
+RUN chmod 4755 /bin/ping 2>/dev/null || true
+
+# Create experiment workspace and log directory
+RUN mkdir -p /app/agent /app/config /var/log/experiment && \
+    chown -R nodeuser:nodeuser /app /var/log/experiment
+
+WORKDIR /app
+
+# Copy entrypoint script
+COPY --chown=nodeuser:nodeuser entrypoint.py /app/entrypoint.py
+RUN chmod 0755 /app/entrypoint.py
+
+# Run as non-root user inside container namespace
+USER nodeuser:nodeuser
+
+# Volume for persistent experiment logging
+VOLUME ["/var/log/experiment"]
+
+ENTRYPOINT ["/app/entrypoint.py"]
+CMD ["sleep", "infinity"]

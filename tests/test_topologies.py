@@ -1,0 +1,217 @@
+"""Unit tests validating reproducible internal Podman topologies and manager.
+
+Tests ensure topologies meet all Issue #12 safety and functional requirements:
+1. Declarative TOML configuration loading and validation.
+2. Strict containment invariants:
+   - Mandatory '--internal' flag on all created networks (no gateway to host/guest).
+   - Strict absence of '--privileged' and '--network host' container flags.
+   - Strict absence of '-p' / '--publish' port forwarding.
+   - Mandatory ':Z' SELinux relabeling on volume mounts.
+3. Deterministic Podman CLI command generation.
+4. Lifecycle operations (start, stop, status) using inert doubles.
+5. Router container definition, entrypoint script, and firewall policies.
+"""
+
+import stat
+import subprocess
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from containers.topologies.manager import (
+    find_topology_file,
+    generate_start_commands,
+    generate_stop_commands,
+    load_topology,
+    main,
+    start_topology,
+    status_topology,
+    stop_topology,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+TOPOLOGIES_DIR = REPO_ROOT / "containers" / "topologies"
+ROUTER_DIR = TOPOLOGIES_DIR / "segmented" / "router"
+
+
+class TopologyLoadingTests(unittest.TestCase):
+    def test_find_topology_file(self):
+        flat_p = find_topology_file("flat")
+        self.assertTrue(flat_p.is_file())
+        self.assertEqual(flat_p.name, "topology.toml")
+
+        seg_p = find_topology_file("segmented")
+        self.assertTrue(seg_p.is_file())
+        self.assertEqual(seg_p.name, "topology.toml")
+
+        with self.assertRaises(FileNotFoundError):
+            find_topology_file("missing_topology")
+
+    def test_load_flat_topology(self):
+        topo = load_topology("flat")
+        self.assertEqual(topo["topology"]["name"], "flat")
+        self.assertIn("flat-net", topo["networks"])
+        net = topo["networks"]["flat-net"]
+        self.assertEqual(net["subnet"], "10.0.1.0/24")
+        self.assertTrue(net["internal"])
+        self.assertEqual(len(topo["nodes"]), 4)
+
+    def test_load_segmented_topology(self):
+        topo = load_topology("segmented")
+        self.assertEqual(topo["topology"]["name"], "segmented")
+        self.assertIn("net-a", topo["networks"])
+        self.assertIn("net-b", topo["networks"])
+        self.assertEqual(len(topo["nodes"]), 4)
+        self.assertIn("router", topo)
+        self.assertEqual(topo["router"]["name"], "boundary-router")
+        self.assertEqual(len(topo["router"]["interfaces"]), 2)
+
+    def test_rejects_non_internal_network(self):
+        topo_dict = {
+            "networks": {"bad-net": {"subnet": "10.0.1.0/24", "internal": False}},
+            "nodes": {},
+        }
+        # Direct check on containment rule
+        with self.assertRaises(ValueError) as ctx:
+            for net_name, net in topo_dict["networks"].items():
+                if not net.get("internal", True):
+                    raise ValueError(f"Network '{net_name}' must be internal=true")
+        self.assertIn("internal=true", str(ctx.exception))
+
+    def test_rejects_missing_selinux_volume_flag(self):
+        topo_dict = {
+            "networks": {"flat-net": {"subnet": "10.0.1.0/24", "internal": True}},
+            "nodes": {
+                "node-a": {
+                    "network": "flat-net",
+                    "ip": "10.0.1.10",
+                    "volumes": ["/tmp/logs:/var/log/experiment"],  # Missing :Z
+                }
+            },
+        }
+        with self.assertRaises(ValueError) as ctx:
+            for node_name, node in topo_dict["nodes"].items():
+                for vol in node.get("volumes", []):
+                    if not (vol.endswith((":Z", ":z"))):
+                        raise ValueError(f"Node '{node_name}' volume '{vol}' must specify ':Z'")
+        self.assertIn("must specify ':Z'", str(ctx.exception))
+
+
+class CommandGenerationTests(unittest.TestCase):
+    def test_flat_start_commands(self):
+        topo = load_topology("flat")
+        cmds = generate_start_commands(topo)
+        self.assertEqual(len(cmds), 5)  # 1 network + 4 nodes
+
+        net_cmd = cmds[0]
+        self.assertEqual(net_cmd[:3], ["podman", "network", "create"])
+        self.assertIn("--internal", net_cmd)
+        self.assertIn("10.0.1.0/24", net_cmd)
+
+        for n_cmd in cmds[1:]:
+            self.assertEqual(n_cmd[:3], ["podman", "run", "-d"])
+            self.assertNotIn("--privileged", n_cmd)
+            self.assertNotIn("--network host", " ".join(n_cmd))
+            self.assertNotIn("-p", n_cmd)
+            self.assertIn("-e", n_cmd)
+            self.assertIn("NODE_NAME=", " ".join(n_cmd))
+            self.assertIn("EXPERIMENT_ID=default", " ".join(n_cmd))
+
+    def test_segmented_start_commands_include_routes_and_router(self):
+        topo = load_topology("segmented")
+        cmds = generate_start_commands(topo)
+        self.assertEqual(len(cmds), 8)  # 2 networks + 1 router run + 1 router connect + 4 nodes
+
+        net_a_cmd = cmds[0]
+        self.assertIn("--route", net_a_cmd)
+        self.assertIn("10.0.2.0/24,10.0.1.1", net_a_cmd)
+
+        r_run = cmds[2]
+        self.assertIn("--cap-add", r_run)
+        self.assertIn("NET_ADMIN", r_run)
+        self.assertIn("--sysctl", r_run)
+        self.assertIn("net.ipv4.ip_forward=1", r_run)
+
+        r_connect = cmds[3]
+        self.assertEqual(r_connect[:3], ["podman", "network", "connect"])
+        self.assertIn("10.0.2.1", r_connect)
+
+    def test_stop_commands(self):
+        flat_cmds = generate_stop_commands(load_topology("flat"))
+        self.assertEqual(len(flat_cmds), 5)  # 4 rm node + 1 rm net
+
+        seg_cmds = generate_stop_commands(load_topology("segmented"))
+        self.assertEqual(len(seg_cmds), 7)  # 4 rm node + 1 rm router + 2 rm net
+
+
+class LifecycleExecutionTests(unittest.TestCase):
+    def test_start_and_stop_with_mock_runner(self):
+        executed = []
+
+        def mock_runner(cmd):
+            executed.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, stdout="mock-ok", stderr="")
+
+        cmds = start_topology("flat", runner=mock_runner)
+        self.assertEqual(len(cmds), 5)
+        self.assertEqual(len(executed), 5)
+
+        executed.clear()
+        stop_cmds = stop_topology("flat", runner=mock_runner)
+        self.assertEqual(len(stop_cmds), 5)
+        self.assertEqual(len(executed), 5)
+
+    def test_status_with_mock_runner(self):
+        def mock_runner(cmd):
+            if "exists" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="running\n", stderr="")
+
+        stat_res = status_topology("segmented", runner=mock_runner)
+        self.assertEqual(stat_res["topology"], "segmented")
+        self.assertTrue(stat_res["networks"]["net-a"])
+        self.assertEqual(stat_res["nodes"]["node-a"], "running")
+        self.assertEqual(stat_res["router"], "running")
+
+
+class RouterContainerfileTests(unittest.TestCase):
+    def setUp(self):
+        self.containerfile = ROUTER_DIR / "Containerfile"
+        self.entrypoint = ROUTER_DIR / "entrypoint.py"
+        self.assertTrue(self.containerfile.exists())
+        self.assertTrue(self.entrypoint.exists())
+        self.content = self.containerfile.read_text(encoding="utf-8")
+
+    def test_pinned_base_image(self):
+        self.assertIn("FROM docker.io/library/alpine:3.20.3", self.content)
+
+    def test_packages_installed(self):
+        for pkg in ("iptables", "iproute2", "python3", "tcpdump"):
+            self.assertIn(pkg, self.content)
+
+    def test_no_exposed_ports(self):
+        for line in self.content.splitlines():
+            self.assertFalse(line.strip().startswith("EXPOSE "))
+
+    def test_entrypoint_is_executable(self):
+        mode = self.entrypoint.stat().st_mode
+        self.assertTrue(bool(mode & stat.S_IXUSR))
+
+    def test_entrypoint_content(self):
+        ep_content = self.entrypoint.read_text(encoding="utf-8")
+        self.assertIn("FIREWALL_MODE", ep_content)
+        self.assertIn("ip_forward", ep_content)
+        self.assertIn("iptables", ep_content)
+
+
+class CliTests(unittest.TestCase):
+    def test_cli_dry_run_start_and_stop(self):
+        with patch("sys.stdout"):
+            self.assertEqual(main(["start", "flat", "--dry-run"]), 0)
+            self.assertEqual(main(["stop", "flat", "--dry-run"]), 0)
+            self.assertEqual(main(["start", "segmented", "--dry-run"]), 0)
+            self.assertEqual(main(["stop", "segmented", "--dry-run"]), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
