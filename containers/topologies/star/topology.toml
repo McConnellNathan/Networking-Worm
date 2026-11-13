@@ -1,0 +1,129 @@
+# Topology: Hub-and-Spoke / Star Architecture
+# Central monitoring hub connects three isolated branch spokes (Spoke A, Spoke B, Spoke C).
+# Spoke nodes cannot communicate directly without routing through the hub router.
+
+[topology]
+name = "star"
+description = "Hub-and-spoke star network with central monitoring hub and three branch spokes"
+experiment_id = "star-experiment"
+
+[networks.hub-net]
+subnet = "10.0.10.0/24"
+gateway = "10.0.10.254"
+routes = [
+    "10.0.11.0/24,10.0.10.1",
+    "10.0.12.0/24,10.0.10.1",
+    "10.0.13.0/24,10.0.10.1",
+]
+internal = true
+
+[networks.spoke-a]
+subnet = "10.0.11.0/24"
+gateway = "10.0.11.254"
+routes = [
+    "10.0.10.0/24,10.0.11.1",
+    "10.0.12.0/24,10.0.11.1",
+    "10.0.13.0/24,10.0.11.1",
+]
+internal = true
+
+[networks.spoke-b]
+subnet = "10.0.12.0/24"
+gateway = "10.0.12.254"
+routes = [
+    "10.0.10.0/24,10.0.12.1",
+    "10.0.11.0/24,10.0.12.1",
+    "10.0.13.0/24,10.0.12.1",
+]
+internal = true
+
+[networks.spoke-c]
+subnet = "10.0.13.0/24"
+gateway = "10.0.13.254"
+routes = [
+    "10.0.10.0/24,10.0.13.1",
+    "10.0.11.0/24,10.0.13.1",
+    "10.0.12.0/24,10.0.13.1",
+]
+internal = true
+
+[router]
+name = "hub-router"
+image = "boundary-router:latest"
+firewall_mode = "filter"
+allowed_ports = [8080, 5000, 9092]
+volumes = ["experiment-logs-hub-router:/var/log/experiment:Z"]
+interfaces = [
+    { network = "hub-net", ip = "10.0.10.1" },
+    { network = "spoke-a", ip = "10.0.11.1" },
+    { network = "spoke-b", ip = "10.0.12.1" },
+    { network = "spoke-c", ip = "10.0.13.1" },
+]
+
+# Central Hub Nodes
+[nodes.hub-collector]
+image = "experiment-node:latest"
+network = "hub-net"
+ip = "10.0.10.10"
+hostname = "hub-collector"
+volumes = ["experiment-logs-hub-collector:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hub-collector", EXPERIMENT_ID = "star-experiment", ROLE = "central-collector" }
+
+[nodes.hub-auth]
+image = "experiment-node:latest"
+network = "hub-net"
+ip = "10.0.10.11"
+hostname = "hub-auth"
+volumes = ["experiment-logs-hub-auth:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hub-auth", EXPERIMENT_ID = "star-experiment", ROLE = "central-auth" }
+
+# Branch Spoke A Nodes
+[nodes.spoke-a-1]
+image = "experiment-node:latest"
+network = "spoke-a"
+ip = "10.0.11.10"
+hostname = "spoke-a-1"
+volumes = ["experiment-logs-spoke-a-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-a-1", EXPERIMENT_ID = "star-experiment", ROLE = "branch-workstation" }
+
+[nodes.spoke-a-2]
+image = "experiment-node:latest"
+network = "spoke-a"
+ip = "10.0.11.11"
+hostname = "spoke-a-2"
+volumes = ["experiment-logs-spoke-a-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-a-2", EXPERIMENT_ID = "star-experiment", ROLE = "branch-server" }
+
+# Branch Spoke B Nodes
+[nodes.spoke-b-1]
+image = "experiment-node:latest"
+network = "spoke-b"
+ip = "10.0.12.10"
+hostname = "spoke-b-1"
+volumes = ["experiment-logs-spoke-b-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-b-1", EXPERIMENT_ID = "star-experiment", ROLE = "branch-workstation" }
+
+[nodes.spoke-b-2]
+image = "experiment-node:latest"
+network = "spoke-b"
+ip = "10.0.12.11"
+hostname = "spoke-b-2"
+volumes = ["experiment-logs-spoke-b-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-b-2", EXPERIMENT_ID = "star-experiment", ROLE = "branch-server" }
+
+# Branch Spoke C Nodes
+[nodes.spoke-c-1]
+image = "experiment-node:latest"
+network = "spoke-c"
+ip = "10.0.13.10"
+hostname = "spoke-c-1"
+volumes = ["experiment-logs-spoke-c-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-c-1", EXPERIMENT_ID = "star-experiment", ROLE = "branch-workstation" }
+
+[nodes.spoke-c-2]
+image = "experiment-node:latest"
+network = "spoke-c"
+ip = "10.0.13.11"
+hostname = "spoke-c-2"
+volumes = ["experiment-logs-spoke-c-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-c-2", EXPERIMENT_ID = "star-experiment", ROLE = "branch-server" }

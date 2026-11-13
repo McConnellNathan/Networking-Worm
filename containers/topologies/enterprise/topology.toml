@@ -1,0 +1,203 @@
+# Topology: Large Enterprise Campus Architecture
+# Multi-tier enterprise corporate network with Core Backbone, 3 departmental access subnets,
+# and a strictly firewalled Production Datacenter (14 nodes, 5 subnets, 2 routers).
+
+[topology]
+name = "enterprise"
+description = "Multi-tier enterprise network with core routing, departmental VLANs, and filtered datacenter"
+experiment_id = "enterprise-experiment"
+
+[networks.corp-backbone]
+subnet = "10.0.100.0/24"
+gateway = "10.0.100.254"
+routes = [
+    "10.0.10.0/24,10.0.100.1",
+    "10.0.20.0/24,10.0.100.1",
+    "10.0.30.0/24,10.0.100.1",
+    "10.0.40.0/24,10.0.100.2",
+]
+internal = true
+
+[networks.workstations-hr]
+subnet = "10.0.10.0/24"
+gateway = "10.0.10.254"
+routes = [
+    "10.0.100.0/24,10.0.10.1",
+    "10.0.20.0/24,10.0.10.1",
+    "10.0.30.0/24,10.0.10.1",
+    "10.0.40.0/24,10.0.10.1",
+]
+internal = true
+
+[networks.workstations-dev]
+subnet = "10.0.20.0/24"
+gateway = "10.0.20.254"
+routes = [
+    "10.0.100.0/24,10.0.20.1",
+    "10.0.10.0/24,10.0.20.1",
+    "10.0.30.0/24,10.0.20.1",
+    "10.0.40.0/24,10.0.20.1",
+]
+internal = true
+
+[networks.corp-services]
+subnet = "10.0.30.0/24"
+gateway = "10.0.30.254"
+routes = [
+    "10.0.100.0/24,10.0.30.1",
+    "10.0.10.0/24,10.0.30.1",
+    "10.0.20.0/24,10.0.30.1",
+    "10.0.40.0/24,10.0.30.1",
+]
+internal = true
+
+[networks.datacenter-secure]
+subnet = "10.0.40.0/24"
+gateway = "10.0.40.254"
+routes = [
+    "10.0.100.0/24,10.0.40.1",
+    "10.0.10.0/24,10.0.40.1",
+    "10.0.20.0/24,10.0.40.1",
+    "10.0.30.0/24,10.0.40.1",
+]
+internal = true
+
+[routers.campus-core-router]
+name = "campus-core-router"
+image = "boundary-router:latest"
+firewall_mode = "allow"
+volumes = ["experiment-logs-campus-core-router:/var/log/experiment:Z"]
+interfaces = [
+    { network = "corp-backbone", ip = "10.0.100.1" },
+    { network = "workstations-hr", ip = "10.0.10.1" },
+    { network = "workstations-dev", ip = "10.0.20.1" },
+    { network = "corp-services", ip = "10.0.30.1" },
+]
+
+[routers.datacenter-firewall]
+name = "datacenter-firewall"
+image = "boundary-router:latest"
+firewall_mode = "filter"
+allowed_ports = [443, 3306, 5432, 8080]
+volumes = ["experiment-logs-datacenter-firewall:/var/log/experiment:Z"]
+interfaces = [
+    { network = "corp-backbone", ip = "10.0.100.2" },
+    { network = "datacenter-secure", ip = "10.0.40.1" },
+]
+
+# HR Department Workstations
+[nodes.hr-desktop-1]
+image = "experiment-node:latest"
+network = "workstations-hr"
+ip = "10.0.10.10"
+hostname = "hr-desktop-1"
+volumes = ["experiment-logs-hr-desktop-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hr-desktop-1", EXPERIMENT_ID = "enterprise-experiment", DEPT = "hr" }
+
+[nodes.hr-desktop-2]
+image = "experiment-node:latest"
+network = "workstations-hr"
+ip = "10.0.10.11"
+hostname = "hr-desktop-2"
+volumes = ["experiment-logs-hr-desktop-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hr-desktop-2", EXPERIMENT_ID = "enterprise-experiment", DEPT = "hr" }
+
+[nodes.hr-printer]
+image = "experiment-node:latest"
+network = "workstations-hr"
+ip = "10.0.10.12"
+hostname = "hr-printer"
+volumes = ["experiment-logs-hr-printer:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hr-printer", EXPERIMENT_ID = "enterprise-experiment", DEPT = "hr" }
+
+# Engineering / Dev Workstations
+[nodes.dev-workstation-1]
+image = "experiment-node:latest"
+network = "workstations-dev"
+ip = "10.0.20.10"
+hostname = "dev-workstation-1"
+volumes = ["experiment-logs-dev-workstation-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dev-workstation-1", EXPERIMENT_ID = "enterprise-experiment", DEPT = "dev" }
+
+[nodes.dev-workstation-2]
+image = "experiment-node:latest"
+network = "workstations-dev"
+ip = "10.0.20.11"
+hostname = "dev-workstation-2"
+volumes = ["experiment-logs-dev-workstation-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dev-workstation-2", EXPERIMENT_ID = "enterprise-experiment", DEPT = "dev" }
+
+[nodes.dev-build-agent]
+image = "experiment-node:latest"
+network = "workstations-dev"
+ip = "10.0.20.12"
+hostname = "dev-build-agent"
+volumes = ["experiment-logs-dev-build-agent:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dev-build-agent", EXPERIMENT_ID = "enterprise-experiment", DEPT = "dev" }
+
+# Central Corporate Services
+[nodes.ad-domain-controller]
+image = "experiment-node:latest"
+network = "corp-services"
+ip = "10.0.30.10"
+hostname = "ad-domain-controller"
+volumes = ["experiment-logs-ad-domain-controller:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ad-domain-controller", EXPERIMENT_ID = "enterprise-experiment", ROLE = "identity" }
+
+[nodes.dns-mail-relay]
+image = "experiment-node:latest"
+network = "corp-services"
+ip = "10.0.30.11"
+hostname = "dns-mail-relay"
+volumes = ["experiment-logs-dns-mail-relay:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dns-mail-relay", EXPERIMENT_ID = "enterprise-experiment", ROLE = "infrastructure" }
+
+[nodes.fileshare-nas]
+image = "experiment-node:latest"
+network = "corp-services"
+ip = "10.0.30.12"
+hostname = "fileshare-nas"
+volumes = ["experiment-logs-fileshare-nas:/var/log/experiment:Z"]
+environment = { NODE_NAME = "fileshare-nas", EXPERIMENT_ID = "enterprise-experiment", ROLE = "storage" }
+
+# Secure Production Datacenter
+[nodes.prod-db-primary]
+image = "experiment-node:latest"
+network = "datacenter-secure"
+ip = "10.0.40.10"
+hostname = "prod-db-primary"
+volumes = ["experiment-logs-prod-db-primary:/var/log/experiment:Z"]
+environment = { NODE_NAME = "prod-db-primary", EXPERIMENT_ID = "enterprise-experiment", TIER = "crown-jewel" }
+
+[nodes.prod-db-replica]
+image = "experiment-node:latest"
+network = "datacenter-secure"
+ip = "10.0.40.11"
+hostname = "prod-db-replica"
+volumes = ["experiment-logs-prod-db-replica:/var/log/experiment:Z"]
+environment = { NODE_NAME = "prod-db-replica", EXPERIMENT_ID = "enterprise-experiment", TIER = "crown-jewel" }
+
+[nodes.prod-api-server]
+image = "experiment-node:latest"
+network = "datacenter-secure"
+ip = "10.0.40.12"
+hostname = "prod-api-server"
+volumes = ["experiment-logs-prod-api-server:/var/log/experiment:Z"]
+environment = { NODE_NAME = "prod-api-server", EXPERIMENT_ID = "enterprise-experiment", TIER = "application" }
+
+# Core Backbone Monitoring
+[nodes.noc-monitor]
+image = "experiment-node:latest"
+network = "corp-backbone"
+ip = "10.0.100.10"
+hostname = "noc-monitor"
+volumes = ["experiment-logs-noc-monitor:/var/log/experiment:Z"]
+environment = { NODE_NAME = "noc-monitor", EXPERIMENT_ID = "enterprise-experiment", ROLE = "telemetry" }
+
+[nodes.siem-collector]
+image = "experiment-node:latest"
+network = "corp-backbone"
+ip = "10.0.100.11"
+hostname = "siem-collector"
+volumes = ["experiment-logs-siem-collector:/var/log/experiment:Z"]
+environment = { NODE_NAME = "siem-collector", EXPERIMENT_ID = "enterprise-experiment", ROLE = "security" }

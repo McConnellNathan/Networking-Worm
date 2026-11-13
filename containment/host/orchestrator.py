@@ -15,7 +15,18 @@ else:
     from containment.host import isolation, preflight, vm
 
 DEFAULT_TOPOLOGY = "flat"
-VALID_TOPOLOGIES = ("flat", "segmented")
+VALID_TOPOLOGIES = (
+    "flat",
+    "segmented",
+    "dmz",
+    "star",
+    "chain",
+    "diode",
+    "ring",
+    "enterprise",
+    "purdue",
+    "random_mesh",
+)
 DEFAULT_SHUTDOWN_TIMEOUT = 5.0
 DEFAULT_POLL_INTERVAL = 0.25
 DEFAULT_CONFIG_PATH = preflight.DEFAULT_CONFIG_PATH

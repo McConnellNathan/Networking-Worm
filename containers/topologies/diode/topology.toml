@@ -1,0 +1,65 @@
+# Topology: Unidirectional Data Diode Architecture
+# Simulates industrial SCADA / ICS monitoring perimeters:
+# Outbound telemetry from Subnet A (SCADA core) to Subnet B (Enterprise monitor) is permitted,
+# while all inbound connection attempts from Subnet B into Subnet A are strictly blocked.
+
+[topology]
+name = "diode"
+description = "Industrial unidirectional data diode separating protected SCADA core from monitoring network"
+experiment_id = "diode-experiment"
+
+[networks.scada-core]
+subnet = "10.0.1.0/24"
+gateway = "10.0.1.254"
+routes = ["10.0.2.0/24,10.0.1.1"]
+internal = true
+
+[networks.enterprise-mon]
+subnet = "10.0.2.0/24"
+gateway = "10.0.2.254"
+routes = ["10.0.1.0/24,10.0.2.1"]
+internal = true
+
+[router]
+name = "diode-router"
+image = "boundary-router:latest"
+firewall_mode = "diode"
+volumes = ["experiment-logs-diode-router:/var/log/experiment:Z"]
+interfaces = [
+    { network = "scada-core", ip = "10.0.1.1" },
+    { network = "enterprise-mon", ip = "10.0.2.1" },
+]
+
+# Protected SCADA Zone Nodes (Egress allowed, ingress connection initiation blocked)
+[nodes.scada-plc-1]
+image = "experiment-node:latest"
+network = "scada-core"
+ip = "10.0.1.10"
+hostname = "scada-plc-1"
+volumes = ["experiment-logs-scada-plc-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "scada-plc-1", EXPERIMENT_ID = "diode-experiment", ZONE = "protected-scada" }
+
+[nodes.scada-rtu-1]
+image = "experiment-node:latest"
+network = "scada-core"
+ip = "10.0.1.11"
+hostname = "scada-rtu-1"
+volumes = ["experiment-logs-scada-rtu-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "scada-rtu-1", EXPERIMENT_ID = "diode-experiment", ZONE = "protected-scada" }
+
+# Monitoring Zone Nodes (Telemetry receivers / historians)
+[nodes.mon-historian]
+image = "experiment-node:latest"
+network = "enterprise-mon"
+ip = "10.0.2.10"
+hostname = "mon-historian"
+volumes = ["experiment-logs-mon-historian:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mon-historian", EXPERIMENT_ID = "diode-experiment", ZONE = "enterprise-mon" }
+
+[nodes.mon-analyst]
+image = "experiment-node:latest"
+network = "enterprise-mon"
+ip = "10.0.2.11"
+hostname = "mon-analyst"
+volumes = ["experiment-logs-mon-analyst:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mon-analyst", EXPERIMENT_ID = "diode-experiment", ZONE = "enterprise-mon" }

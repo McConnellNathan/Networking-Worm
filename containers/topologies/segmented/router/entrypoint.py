@@ -70,6 +70,17 @@ def configure_firewall(firewall_mode, allowed_ports_raw):
                 run_iptables(["-A", "FORWARD", "-p", "tcp", "--dport", port_clean, "-j", "ACCEPT"])
                 run_iptables(["-A", "FORWARD", "-p", "udp", "--dport", port_clean, "-j", "ACCEPT"])
 
+    elif mode == "diode":
+        log_msg("Configuring policy 'diode': Unidirectional data diode (Subnet A -> Subnet B only).")
+        run_iptables(["-F", "FORWARD"])
+        run_iptables(["-P", "FORWARD", "DROP"])
+        # Allow established / related return traffic
+        run_iptables(["-A", "FORWARD", "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT"])
+        # Allow new connections originating from primary interface (eth0)
+        run_iptables(["-A", "FORWARD", "-i", "eth0", "-m", "conntrack", "--ctstate", "NEW", "-j", "ACCEPT"])
+        # Allow ICMP ping initiated from primary interface (eth0)
+        run_iptables(["-A", "FORWARD", "-i", "eth0", "-p", "icmp", "-j", "ACCEPT"])
+
     elif mode == "allow":
         log_msg("Configuring policy 'allow': Unrestricted cross-subnet routing.")
         run_iptables(["-F", "FORWARD"])
