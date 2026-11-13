@@ -1,0 +1,146 @@
+# Topology: Multi-Hop Linear Chain Architecture
+# Measures propagation speed, hop attenuation, and latency across successive routers:
+# Subnet 1 <-> Router 1 <-> Subnet 2 <-> Router 2 <-> Subnet 3 <-> Router 3 <-> Subnet 4
+
+[topology]
+name = "chain"
+description = "Four-subnet linear chain topology interconnected by three intermediate routers"
+experiment_id = "chain-experiment"
+
+[networks.chain-net-1]
+subnet = "10.0.1.0/24"
+gateway = "10.0.1.254"
+routes = [
+    "10.0.2.0/24,10.0.1.1",
+    "10.0.3.0/24,10.0.1.1",
+    "10.0.4.0/24,10.0.1.1",
+]
+internal = true
+
+[networks.chain-net-2]
+subnet = "10.0.2.0/24"
+gateway = "10.0.2.254"
+routes = [
+    "10.0.1.0/24,10.0.2.1",
+    "10.0.3.0/24,10.0.2.2",
+    "10.0.4.0/24,10.0.2.2",
+]
+internal = true
+
+[networks.chain-net-3]
+subnet = "10.0.3.0/24"
+gateway = "10.0.3.254"
+routes = [
+    "10.0.1.0/24,10.0.3.1",
+    "10.0.2.0/24,10.0.3.1",
+    "10.0.4.0/24,10.0.3.2",
+]
+internal = true
+
+[networks.chain-net-4]
+subnet = "10.0.4.0/24"
+gateway = "10.0.4.254"
+routes = [
+    "10.0.1.0/24,10.0.4.1",
+    "10.0.2.0/24,10.0.4.1",
+    "10.0.3.0/24,10.0.4.1",
+]
+internal = true
+
+[routers.chain-router-1]
+name = "chain-router-1"
+image = "boundary-router:latest"
+firewall_mode = "allow"
+volumes = ["experiment-logs-chain-router-1:/var/log/experiment:Z"]
+interfaces = [
+    { network = "chain-net-1", ip = "10.0.1.1" },
+    { network = "chain-net-2", ip = "10.0.2.1" },
+]
+
+[routers.chain-router-2]
+name = "chain-router-2"
+image = "boundary-router:latest"
+firewall_mode = "allow"
+volumes = ["experiment-logs-chain-router-2:/var/log/experiment:Z"]
+interfaces = [
+    { network = "chain-net-2", ip = "10.0.2.2" },
+    { network = "chain-net-3", ip = "10.0.3.1" },
+]
+
+[routers.chain-router-3]
+name = "chain-router-3"
+image = "boundary-router:latest"
+firewall_mode = "allow"
+volumes = ["experiment-logs-chain-router-3:/var/log/experiment:Z"]
+interfaces = [
+    { network = "chain-net-3", ip = "10.0.3.2" },
+    { network = "chain-net-4", ip = "10.0.4.1" },
+]
+
+# Hop 1 Nodes
+[nodes.hop-1-node-a]
+image = "experiment-node:latest"
+network = "chain-net-1"
+ip = "10.0.1.10"
+hostname = "hop-1-node-a"
+volumes = ["experiment-logs-hop-1-node-a:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hop-1-node-a", EXPERIMENT_ID = "chain-experiment", HOP = "1" }
+
+[nodes.hop-1-node-b]
+image = "experiment-node:latest"
+network = "chain-net-1"
+ip = "10.0.1.11"
+hostname = "hop-1-node-b"
+volumes = ["experiment-logs-hop-1-node-b:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hop-1-node-b", EXPERIMENT_ID = "chain-experiment", HOP = "1" }
+
+# Hop 2 Nodes
+[nodes.hop-2-node-a]
+image = "experiment-node:latest"
+network = "chain-net-2"
+ip = "10.0.2.10"
+hostname = "hop-2-node-a"
+volumes = ["experiment-logs-hop-2-node-a:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hop-2-node-a", EXPERIMENT_ID = "chain-experiment", HOP = "2" }
+
+[nodes.hop-2-node-b]
+image = "experiment-node:latest"
+network = "chain-net-2"
+ip = "10.0.2.11"
+hostname = "hop-2-node-b"
+volumes = ["experiment-logs-hop-2-node-b:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hop-2-node-b", EXPERIMENT_ID = "chain-experiment", HOP = "2" }
+
+# Hop 3 Nodes
+[nodes.hop-3-node-a]
+image = "experiment-node:latest"
+network = "chain-net-3"
+ip = "10.0.3.10"
+hostname = "hop-3-node-a"
+volumes = ["experiment-logs-hop-3-node-a:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hop-3-node-a", EXPERIMENT_ID = "chain-experiment", HOP = "3" }
+
+[nodes.hop-3-node-b]
+image = "experiment-node:latest"
+network = "chain-net-3"
+ip = "10.0.3.11"
+hostname = "hop-3-node-b"
+volumes = ["experiment-logs-hop-3-node-b:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hop-3-node-b", EXPERIMENT_ID = "chain-experiment", HOP = "3" }
+
+# Hop 4 Nodes
+[nodes.hop-4-node-a]
+image = "experiment-node:latest"
+network = "chain-net-4"
+ip = "10.0.4.10"
+hostname = "hop-4-node-a"
+volumes = ["experiment-logs-hop-4-node-a:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hop-4-node-a", EXPERIMENT_ID = "chain-experiment", HOP = "4" }
+
+[nodes.hop-4-node-b]
+image = "experiment-node:latest"
+network = "chain-net-4"
+ip = "10.0.4.11"
+hostname = "hop-4-node-b"
+volumes = ["experiment-logs-hop-4-node-b:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hop-4-node-b", EXPERIMENT_ID = "chain-experiment", HOP = "4" }

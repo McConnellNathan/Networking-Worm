@@ -30,6 +30,24 @@ def find_topology_file(name_or_path):
     raise FileNotFoundError(f"Could not locate topology file for '{name_or_path}'")
 
 
+def get_routers(topo):
+    """Return a list of all router configurations in the topology."""
+    routers = []
+    if "router" in topo and isinstance(topo["router"], dict):
+        routers.append(topo["router"])
+    if "routers" in topo:
+        raw_routers = topo["routers"]
+        if isinstance(raw_routers, dict):
+            for r_key, r_data in raw_routers.items():
+                r = dict(r_data)
+                r.setdefault("name", r_key)
+                routers.append(r)
+        elif isinstance(raw_routers, list):
+            for r_data in raw_routers:
+                routers.append(r_data)
+    return routers
+
+
 def load_topology(name_or_path):
     """Read and parse a topology TOML configuration."""
     path = find_topology_file(name_or_path)
@@ -46,9 +64,9 @@ def load_topology(name_or_path):
             if not (vol.endswith((":Z", ":z"))):
                 raise ValueError(f"Node '{node_name}' volume '{vol}' must specify ':Z' for SELinux relabeling")
 
-    if "router" in data:
-        r_name = data["router"].get("name", "boundary-router")
-        for vol in data["router"].get("volumes", []):
+    for r in get_routers(data):
+        r_name = r.get("name", "router")
+        for vol in r.get("volumes", []):
             if not (vol.endswith((":Z", ":z"))):
                 raise ValueError(f"Router '{r_name}' volume '{vol}' must specify ':Z' for SELinux relabeling")
 
@@ -70,21 +88,23 @@ def generate_start_commands(topo):
         cmd.append(net_name)
         cmds.append(cmd)
 
-    # 2. Router (if present)
-    if "router" in topo:
-        r = topo["router"]
+    # 2. Routers (if present)
+    for r in get_routers(topo):
         ifaces = r["interfaces"]
         primary = ifaces[0]
+        r_name = r.get("name", "boundary-router")
         r_cmd = [
             "podman", "run", "-d",
-            "--name", r["name"],
-            "--hostname", r["name"],
+            "--name", r_name,
+            "--hostname", r.get("hostname", r_name),
             "--cap-add", "NET_ADMIN",
             "--sysctl", "net.ipv4.ip_forward=1",
             "--network", f"{primary['network']}:ip={primary['ip']}",
             "-e", f"FIREWALL_MODE={r.get('firewall_mode', 'filter')}",
             "-e", f"ALLOWED_PORTS={','.join(map(str, r.get('allowed_ports', [8080, 5000])))}",
         ]
+        if "diode_direction" in r:
+            r_cmd.extend(["-e", f"DIODE_DIRECTION={r['diode_direction']}"])
         for v in r.get("volumes", []):
             r_cmd.extend(["-v", v])
         r_cmd.append(r.get("image", "boundary-router:latest"))
@@ -95,7 +115,7 @@ def generate_start_commands(topo):
                 "podman", "network", "connect",
                 "--ip", secondary["ip"],
                 secondary["network"],
-                r["name"],
+                r_name,
             ])
 
     # 3. Nodes
@@ -125,8 +145,8 @@ def generate_stop_commands(topo):
     cmds = []
     for node_name in topo.get("nodes", {}):
         cmds.append(["podman", "rm", "-f", node_name])
-    if "router" in topo:
-        cmds.append(["podman", "rm", "-f", topo["router"]["name"]])
+    for r in get_routers(topo):
+        cmds.append(["podman", "rm", "-f", r.get("name", "boundary-router")])
     for net_name in topo.get("networks", {}):
         cmds.append(["podman", "network", "rm", net_name])
     return cmds
@@ -172,10 +192,15 @@ def status_topology(name_or_path, runner=None):
         res = run_fn(["podman", "inspect", "--type", "container", "--format", "{{.State.Status}}", node_name])
         status["nodes"][node_name] = res.stdout.strip() if res.returncode == 0 else "absent"
 
-    if "router" in topo:
-        r_name = topo["router"]["name"]
-        res = run_fn(["podman", "inspect", "--type", "container", "--format", "{{.State.Status}}", r_name])
-        status["router"] = res.stdout.strip() if res.returncode == 0 else "absent"
+    routers = get_routers(topo)
+    if routers:
+        status["routers"] = {}
+        for r in routers:
+            r_name = r.get("name", "boundary-router")
+            res = run_fn(["podman", "inspect", "--type", "container", "--format", "{{.State.Status}}", r_name])
+            status["routers"][r_name] = res.stdout.strip() if res.returncode == 0 else "absent"
+        if "router" in topo and len(routers) == 1:
+            status["router"] = next(iter(status["routers"].values()))
 
     return status
 
@@ -198,7 +223,7 @@ def verify_topology(name_or_path, runner=None):
         else:
             report["checks"].append(f"[PASS] Network '{net_name}' internal flag confirmed")
 
-    # 2. Verify nodes do not use host networking or published ports
+    # 2. Verify nodes and routers do not use host networking or published ports
     nodes = list(topo.get("nodes", {}).keys())
     for node_name, node_cfg in topo.get("nodes", {}).items():
         if node_cfg.get("network_mode") == "host":
@@ -207,6 +232,15 @@ def verify_topology(name_or_path, runner=None):
         if node_cfg.get("ports", []):
             report["passed"] = False
             report["checks"].append(f"[FAIL] Node '{node_name}' publishes host ports: {node_cfg['ports']}")
+
+    for r in get_routers(topo):
+        r_name = r.get("name", "router")
+        if r.get("network_mode") == "host":
+            report["passed"] = False
+            report["checks"].append(f"[FAIL] Router '{r_name}' uses prohibited host networking")
+        if r.get("ports", []):
+            report["passed"] = False
+            report["checks"].append(f"[FAIL] Router '{r_name}' publishes host ports: {r['ports']}")
 
     # 3. If running, test peer connectivity and egress blocking
     if nodes:
@@ -264,6 +298,9 @@ def main(argv=None):
                 print(f"  Node {k}: {v}")
             if "router" in stat:
                 print(f"  Router: {stat['router']}")
+            if "routers" in stat:
+                for k, v in stat["routers"].items():
+                    print(f"  Router {k}: {v}")
         elif args.action == "verify":
             rep = verify_topology(args.topology)
             print(f"Topology Verification: {rep['topology']}")

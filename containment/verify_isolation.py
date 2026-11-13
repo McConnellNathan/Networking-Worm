@@ -105,13 +105,13 @@ def audit_container_isolation(topology_name_or_path="flat", runner=None):
         if cfg.get("ports"):
             errors.append(f"Node '{name}' publishes ports: {cfg['ports']}")
 
-    # Check router if present
-    if "router" in topo:
-        r = topo["router"]
+    # Check router(s) if present
+    for r in manager.get_routers(topo):
+        r_name = r.get("name", "Router")
         if r.get("network_mode") == "host":
-            errors.append("Router uses host networking")
+            errors.append(f"Router '{r_name}' uses host networking")
         if r.get("ports"):
-            errors.append(f"Router publishes ports: {r['ports']}")
+            errors.append(f"Router '{r_name}' publishes ports: {r['ports']}")
 
     return {
         "passed": len(errors) == 0,
@@ -313,9 +313,11 @@ def verify_isolation(
 
 
 def main(argv=None):
+    from containment.host import orchestrator
+
     parser = argparse.ArgumentParser(description="CS 585 Containment Isolation Verifier")
     parser.add_argument("--config", type=Path, default=preflight.DEFAULT_CONFIG_PATH, help="Path to VM TOML configuration")
-    parser.add_argument("--topology", default="flat", choices=["flat", "segmented"], help="Topology to verify (default: flat)")
+    parser.add_argument("--topology", default="flat", choices=orchestrator.VALID_TOPOLOGIES, help="Topology to verify (default: flat)")
     parser.add_argument("--json", action="store_true", help="Output full report as JSON")
     parser.add_argument("--output", type=Path, help="Custom path to save report JSON")
     parser.add_argument("--skip-leakage-check", action="store_true", help="Skip host interface tcpdump packet observation")

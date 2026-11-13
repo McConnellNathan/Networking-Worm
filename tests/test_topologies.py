@@ -66,6 +66,26 @@ class TopologyLoadingTests(unittest.TestCase):
         self.assertEqual(topo["router"]["name"], "boundary-router")
         self.assertEqual(len(topo["router"]["interfaces"]), 2)
 
+    def test_load_advanced_topologies(self):
+        expected_counts = {
+            "dmz": {"networks": 3, "nodes": 7, "routers": 2},
+            "star": {"networks": 4, "nodes": 8, "routers": 1},
+            "chain": {"networks": 4, "nodes": 8, "routers": 3},
+            "diode": {"networks": 2, "nodes": 4, "routers": 1},
+            "ring": {"networks": 4, "nodes": 8, "routers": 4},
+            "enterprise": {"networks": 5, "nodes": 14, "routers": 2},
+            "purdue": {"networks": 4, "nodes": 10, "routers": 3},
+            "random_mesh": {"networks": 6, "nodes": 20, "routers": 5},
+        }
+        for name, expected in expected_counts.items():
+            with self.subTest(topology=name):
+                topo = load_topology(name)
+                self.assertEqual(topo["topology"]["name"], name)
+                self.assertEqual(len(topo["networks"]), expected["networks"])
+                self.assertEqual(len(topo["nodes"]), expected["nodes"])
+                for net_name, net in topo["networks"].items():
+                    self.assertTrue(net.get("internal", True), f"Network {net_name} in {name} must be internal")
+
     def test_rejects_non_internal_network(self):
         topo_dict = {
             "networks": {"bad-net": {"subnet": "10.0.1.0/24", "internal": False}},
@@ -143,6 +163,24 @@ class CommandGenerationTests(unittest.TestCase):
         seg_cmds = generate_stop_commands(load_topology("segmented"))
         self.assertEqual(len(seg_cmds), 7)  # 4 rm node + 1 rm router + 2 rm net
 
+    def test_advanced_topologies_command_generation_invariants(self):
+        advanced_topologies = ("dmz", "star", "chain", "diode", "ring", "enterprise", "purdue", "random_mesh")
+        for name in advanced_topologies:
+            with self.subTest(topology=name):
+                topo = load_topology(name)
+                start_cmds = generate_start_commands(topo)
+                stop_cmds = generate_stop_commands(topo)
+                self.assertGreater(len(start_cmds), 0)
+                self.assertGreater(len(stop_cmds), 0)
+
+                for cmd in start_cmds:
+                    cmd_str = " ".join(cmd)
+                    self.assertNotIn("--privileged", cmd)
+                    self.assertNotIn("--network host", cmd_str)
+                    self.assertNotIn("-p", cmd)
+                    if cmd[:3] == ["podman", "network", "create"]:
+                        self.assertIn("--internal", cmd)
+
 
 class LifecycleExecutionTests(unittest.TestCase):
     def test_start_and_stop_with_mock_runner(self):
@@ -202,15 +240,17 @@ class RouterContainerfileTests(unittest.TestCase):
         self.assertIn("FIREWALL_MODE", ep_content)
         self.assertIn("ip_forward", ep_content)
         self.assertIn("iptables", ep_content)
+        self.assertIn("diode", ep_content)
 
 
 class CliTests(unittest.TestCase):
     def test_cli_dry_run_start_and_stop(self):
+        all_topologies = ("flat", "segmented", "dmz", "star", "chain", "diode", "ring", "enterprise", "purdue", "random_mesh")
         with patch("sys.stdout"):
-            self.assertEqual(main(["start", "flat", "--dry-run"]), 0)
-            self.assertEqual(main(["stop", "flat", "--dry-run"]), 0)
-            self.assertEqual(main(["start", "segmented", "--dry-run"]), 0)
-            self.assertEqual(main(["stop", "segmented", "--dry-run"]), 0)
+            for name in all_topologies:
+                with self.subTest(topology=name):
+                    self.assertEqual(main(["start", name, "--dry-run"]), 0)
+                    self.assertEqual(main(["stop", name, "--dry-run"]), 0)
 
 
 if __name__ == "__main__":
