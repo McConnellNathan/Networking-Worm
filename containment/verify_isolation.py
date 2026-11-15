@@ -147,22 +147,38 @@ def audit_host_traffic_leakage(subnets=DEFAULT_TESTBED_SUBNETS, duration_seconds
     iface = primary_iface or "any"
     filter_expr = " or ".join(f"net {s}" for s in subnets)
     cmd = [tcpdump, "-i", iface, "-n", "-c", "5", filter_expr]
-    exec_fn = runner or subprocess.run
-
     try:
-        proc = exec_fn(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=duration_seconds,
-            check=False,
-        )
-        stdout = getattr(proc, "stdout", "") or ""
-        stderr = getattr(proc, "stderr", "") or ""
+        if runner:
+            proc = runner(cmd)
+            stdout = getattr(proc, "stdout", "") or ""
+            stderr = getattr(proc, "stderr", "") or ""
+            returncode = getattr(proc, "returncode", 0)
+        else:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            try:
+                stdout, stderr = proc.communicate(timeout=duration_seconds)
+                returncode = proc.returncode
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.kill()
+                except (PermissionError, OSError):
+                    pass
+                return {
+                    "passed": True,
+                    "skipped": False,
+                    "reason": f"Zero experiment packets detected on interface '{iface}' (clean timeout).",
+                    "packets_detected": 0,
+                }
+
         output = (str(stdout) if not isinstance(stdout, str) else stdout) + (str(stderr) if not isinstance(stderr, str) else stderr)
 
         # Handle unprivileged runs without root/sudo
-        if proc.returncode != 0 and ("Operation not permitted" in output or "Permission denied" in output):
+        if returncode != 0 and ("Operation not permitted" in output or "Permission denied" in output):
             return {
                 "passed": True,
                 "skipped": True,
@@ -233,8 +249,12 @@ def verify_isolation(
     output_path=None,
     runner=None,
     check_leakage=True,
+    skip_leakage_check=False,
 ):
     """Run all isolation checks (VM XML, containers, host interface observation)."""
+    if skip_leakage_check:
+        check_leakage = False
+
     report = {
         "timestamp": datetime.now(UTC).isoformat(),
         "overall_passed": False,

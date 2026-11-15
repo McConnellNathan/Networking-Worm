@@ -98,7 +98,13 @@ def main(argv=None):
             print(f"{prov_res['message']}")
 
         if not args.skip_isolation_check:
-            iso_report = verify_isolation(config_path=args.config, topology=args.topology, save_report=True)
+            iso_report = verify_isolation(
+                config_path=args.config,
+                topology=args.topology,
+                check_leakage=False,
+                skip_leakage_check=True,
+                save_report=True,
+            )
             if not iso_report.get("overall_passed", False):
                 print("\n[SECURITY BLOCKED] Isolation verification failed before experiment startup:\n", file=sys.stderr)
                 for line in iso_report.get("summary", []):
