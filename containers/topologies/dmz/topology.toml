@@ -1,0 +1,115 @@
+# Topology: DMZ (Three-Tier Perimeter) Architecture
+# Simulates enterprise multi-tier perimeter: External -> Outer Router -> DMZ -> Inner Router -> Internal
+
+[topology]
+name = "dmz"
+description = "Three-tier DMZ perimeter with outer and inner boundary routers"
+experiment_id = "dmz-experiment"
+
+[networks.external-net]
+subnet = "10.0.1.0/24"
+gateway = "10.0.1.254"
+routes = [
+    "10.0.2.0/24,10.0.1.1",
+    "10.0.3.0/24,10.0.1.1",
+]
+internal = true
+
+[networks.dmz-net]
+subnet = "10.0.2.0/24"
+gateway = "10.0.2.254"
+routes = [
+    "10.0.1.0/24,10.0.2.1",
+    "10.0.3.0/24,10.0.2.2",
+]
+internal = true
+
+[networks.internal-net]
+subnet = "10.0.3.0/24"
+gateway = "10.0.3.254"
+routes = [
+    "10.0.1.0/24,10.0.3.1",
+    "10.0.2.0/24,10.0.3.1",
+]
+internal = true
+
+[routers.outer-router]
+name = "outer-router"
+image = "boundary-router:latest"
+firewall_mode = "filter"
+allowed_ports = [80, 443, 8080]
+volumes = ["experiment-logs-outer-router:/var/log/experiment:Z"]
+interfaces = [
+    { network = "external-net", ip = "10.0.1.1" },
+    { network = "dmz-net", ip = "10.0.2.1" },
+]
+
+[routers.inner-router]
+name = "inner-router"
+image = "boundary-router:latest"
+firewall_mode = "filter"
+allowed_ports = [3306, 5432, 6379]
+volumes = ["experiment-logs-inner-router:/var/log/experiment:Z"]
+interfaces = [
+    { network = "dmz-net", ip = "10.0.2.2" },
+    { network = "internal-net", ip = "10.0.3.1" },
+]
+
+# External nodes (simulating external clients / entrypoints)
+[nodes.ext-client]
+image = "experiment-node:latest"
+network = "external-net"
+ip = "10.0.1.10"
+hostname = "ext-client"
+volumes = ["experiment-logs-ext-client:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ext-client", EXPERIMENT_ID = "dmz-experiment", ROLE = "external-client" }
+
+[nodes.ext-scanner]
+image = "experiment-node:latest"
+network = "external-net"
+ip = "10.0.1.11"
+hostname = "ext-scanner"
+volumes = ["experiment-logs-ext-scanner:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ext-scanner", EXPERIMENT_ID = "dmz-experiment", ROLE = "external-scanner" }
+
+# DMZ nodes (public-facing exposed services)
+[nodes.dmz-web]
+image = "experiment-node:latest"
+network = "dmz-net"
+ip = "10.0.2.10"
+hostname = "dmz-web"
+volumes = ["experiment-logs-dmz-web:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dmz-web", EXPERIMENT_ID = "dmz-experiment", ROLE = "dmz-webserver" }
+
+[nodes.dmz-proxy]
+image = "experiment-node:latest"
+network = "dmz-net"
+ip = "10.0.2.11"
+hostname = "dmz-proxy"
+volumes = ["experiment-logs-dmz-proxy:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dmz-proxy", EXPERIMENT_ID = "dmz-experiment", ROLE = "dmz-reverse-proxy" }
+
+# Internal protected nodes (high-value targets / crown jewels)
+[nodes.int-app]
+image = "experiment-node:latest"
+network = "internal-net"
+ip = "10.0.3.10"
+hostname = "int-app"
+volumes = ["experiment-logs-int-app:/var/log/experiment:Z"]
+environment = { NODE_NAME = "int-app", EXPERIMENT_ID = "dmz-experiment", ROLE = "internal-appserver" }
+
+[nodes.int-db]
+image = "experiment-node:latest"
+network = "internal-net"
+ip = "10.0.3.11"
+hostname = "int-db"
+volumes = ["experiment-logs-int-db:/var/log/experiment:Z"]
+environment = { NODE_NAME = "int-db", EXPERIMENT_ID = "dmz-experiment", ROLE = "internal-database" }
+
+[nodes.int-vault]
+image = "experiment-node:latest"
+network = "internal-net"
+ip = "10.0.3.12"
+hostname = "int-vault"
+volumes = ["experiment-logs-int-vault:/var/log/experiment:Z"]
+environment = { NODE_NAME = "int-vault", EXPERIMENT_ID = "dmz-experiment", ROLE = "internal-keyvault" }

@@ -1,0 +1,156 @@
+# Topology: Ring / Redundant Mesh Architecture
+# Four subnets joined in a closed ring by four boundary routers.
+# Provides redundant multi-path routing: Net 1 <-> Net 2 <-> Net 3 <-> Net 4 <-> Net 1.
+
+[topology]
+name = "ring"
+description = "Cyclic four-subnet ring topology with redundant router interconnection"
+experiment_id = "ring-experiment"
+
+[networks.ring-net-1]
+subnet = "10.0.1.0/24"
+gateway = "10.0.1.254"
+routes = [
+    "10.0.2.0/24,10.0.1.1",
+    "10.0.3.0/24,10.0.1.1",
+    "10.0.4.0/24,10.0.1.2",
+]
+internal = true
+
+[networks.ring-net-2]
+subnet = "10.0.2.0/24"
+gateway = "10.0.2.254"
+routes = [
+    "10.0.1.0/24,10.0.2.1",
+    "10.0.3.0/24,10.0.2.2",
+    "10.0.4.0/24,10.0.2.2",
+]
+internal = true
+
+[networks.ring-net-3]
+subnet = "10.0.3.0/24"
+gateway = "10.0.3.254"
+routes = [
+    "10.0.1.0/24,10.0.3.2",
+    "10.0.2.0/24,10.0.3.1",
+    "10.0.4.0/24,10.0.3.2",
+]
+internal = true
+
+[networks.ring-net-4]
+subnet = "10.0.4.0/24"
+gateway = "10.0.4.254"
+routes = [
+    "10.0.1.0/24,10.0.4.2",
+    "10.0.2.0/24,10.0.4.1",
+    "10.0.3.0/24,10.0.4.1",
+]
+internal = true
+
+[routers.ring-router-12]
+name = "ring-router-12"
+image = "boundary-router:latest"
+firewall_mode = "allow"
+volumes = ["experiment-logs-ring-router-12:/var/log/experiment:Z"]
+interfaces = [
+    { network = "ring-net-1", ip = "10.0.1.1" },
+    { network = "ring-net-2", ip = "10.0.2.1" },
+]
+
+[routers.ring-router-23]
+name = "ring-router-23"
+image = "boundary-router:latest"
+firewall_mode = "allow"
+volumes = ["experiment-logs-ring-router-23:/var/log/experiment:Z"]
+interfaces = [
+    { network = "ring-net-2", ip = "10.0.2.2" },
+    { network = "ring-net-3", ip = "10.0.3.1" },
+]
+
+[routers.ring-router-34]
+name = "ring-router-34"
+image = "boundary-router:latest"
+firewall_mode = "allow"
+volumes = ["experiment-logs-ring-router-34:/var/log/experiment:Z"]
+interfaces = [
+    { network = "ring-net-3", ip = "10.0.3.2" },
+    { network = "ring-net-4", ip = "10.0.4.1" },
+]
+
+[routers.ring-router-41]
+name = "ring-router-41"
+image = "boundary-router:latest"
+firewall_mode = "allow"
+volumes = ["experiment-logs-ring-router-41:/var/log/experiment:Z"]
+interfaces = [
+    { network = "ring-net-4", ip = "10.0.4.2" },
+    { network = "ring-net-1", ip = "10.0.1.2" },
+]
+
+# Segment 1 Nodes
+[nodes.ring-node-1a]
+image = "experiment-node:latest"
+network = "ring-net-1"
+ip = "10.0.1.10"
+hostname = "ring-node-1a"
+volumes = ["experiment-logs-ring-node-1a:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ring-node-1a", EXPERIMENT_ID = "ring-experiment", SEGMENT = "1" }
+
+[nodes.ring-node-1b]
+image = "experiment-node:latest"
+network = "ring-net-1"
+ip = "10.0.1.11"
+hostname = "ring-node-1b"
+volumes = ["experiment-logs-ring-node-1b:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ring-node-1b", EXPERIMENT_ID = "ring-experiment", SEGMENT = "1" }
+
+# Segment 2 Nodes
+[nodes.ring-node-2a]
+image = "experiment-node:latest"
+network = "ring-net-2"
+ip = "10.0.2.10"
+hostname = "ring-node-2a"
+volumes = ["experiment-logs-ring-node-2a:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ring-node-2a", EXPERIMENT_ID = "ring-experiment", SEGMENT = "2" }
+
+[nodes.ring-node-2b]
+image = "experiment-node:latest"
+network = "ring-net-2"
+ip = "10.0.2.11"
+hostname = "ring-node-2b"
+volumes = ["experiment-logs-ring-node-2b:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ring-node-2b", EXPERIMENT_ID = "ring-experiment", SEGMENT = "2" }
+
+# Segment 3 Nodes
+[nodes.ring-node-3a]
+image = "experiment-node:latest"
+network = "ring-net-3"
+ip = "10.0.3.10"
+hostname = "ring-node-3a"
+volumes = ["experiment-logs-ring-node-3a:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ring-node-3a", EXPERIMENT_ID = "ring-experiment", SEGMENT = "3" }
+
+[nodes.ring-node-3b]
+image = "experiment-node:latest"
+network = "ring-net-3"
+ip = "10.0.3.11"
+hostname = "ring-node-3b"
+volumes = ["experiment-logs-ring-node-3b:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ring-node-3b", EXPERIMENT_ID = "ring-experiment", SEGMENT = "3" }
+
+# Segment 4 Nodes
+[nodes.ring-node-4a]
+image = "experiment-node:latest"
+network = "ring-net-4"
+ip = "10.0.4.10"
+hostname = "ring-node-4a"
+volumes = ["experiment-logs-ring-node-4a:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ring-node-4a", EXPERIMENT_ID = "ring-experiment", SEGMENT = "4" }
+
+[nodes.ring-node-4b]
+image = "experiment-node:latest"
+network = "ring-net-4"
+ip = "10.0.4.11"
+hostname = "ring-node-4b"
+volumes = ["experiment-logs-ring-node-4b:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ring-node-4b", EXPERIMENT_ID = "ring-experiment", SEGMENT = "4" }

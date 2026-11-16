@@ -1,0 +1,164 @@
+# Topology: Industrial Purdue Model Architecture (ISA-99 / IEC 62443)
+# Multi-zone critical infrastructure architecture with Enterprise (L4), IDMZ (L3.5),
+# Plant Operations (L3), and Control Cell (L1/L2) separated by multi-layer firewalls and diode.
+
+[topology]
+name = "purdue"
+description = "Hierarchical Purdue model for ICS/SCADA security with IDMZ and control cells"
+experiment_id = "purdue-experiment"
+
+[networks.purdue-level4-enterprise]
+subnet = "10.0.40.0/24"
+gateway = "10.0.40.254"
+routes = [
+    "10.0.30.0/24,10.0.40.1",
+    "10.0.20.0/24,10.0.40.1",
+    "10.0.10.0/24,10.0.40.1",
+]
+internal = true
+
+[networks.purdue-idmz]
+subnet = "10.0.30.0/24"
+gateway = "10.0.30.254"
+routes = [
+    "10.0.40.0/24,10.0.30.1",
+    "10.0.20.0/24,10.0.30.2",
+    "10.0.10.0/24,10.0.30.2",
+]
+internal = true
+
+[networks.purdue-level3-operations]
+subnet = "10.0.20.0/24"
+gateway = "10.0.20.254"
+routes = [
+    "10.0.40.0/24,10.0.20.1",
+    "10.0.30.0/24,10.0.20.1",
+    "10.0.10.0/24,10.0.20.2",
+]
+internal = true
+
+[networks.purdue-level1-control]
+subnet = "10.0.10.0/24"
+gateway = "10.0.10.254"
+routes = [
+    "10.0.40.0/24,10.0.10.1",
+    "10.0.30.0/24,10.0.10.1",
+    "10.0.20.0/24,10.0.10.1",
+]
+internal = true
+
+[routers.idmz-firewall]
+name = "idmz-firewall"
+image = "boundary-router:latest"
+firewall_mode = "filter"
+allowed_ports = [443, 8443, 3389]
+volumes = ["experiment-logs-idmz-firewall:/var/log/experiment:Z"]
+interfaces = [
+    { network = "purdue-level4-enterprise", ip = "10.0.40.1" },
+    { network = "purdue-idmz", ip = "10.0.30.1" },
+]
+
+[routers.ot-firewall]
+name = "ot-firewall"
+image = "boundary-router:latest"
+firewall_mode = "filter"
+allowed_ports = [502, 44818, 4840]
+volumes = ["experiment-logs-ot-firewall:/var/log/experiment:Z"]
+interfaces = [
+    { network = "purdue-idmz", ip = "10.0.30.2" },
+    { network = "purdue-level3-operations", ip = "10.0.20.1" },
+]
+
+[routers.safety-gateway]
+name = "safety-gateway"
+image = "boundary-router:latest"
+firewall_mode = "diode"
+volumes = ["experiment-logs-safety-gateway:/var/log/experiment:Z"]
+interfaces = [
+    { network = "purdue-level1-control", ip = "10.0.10.1" },
+    { network = "purdue-level3-operations", ip = "10.0.20.2" },
+]
+
+# Level 4 Enterprise Network Nodes
+[nodes.corp-erp-client]
+image = "experiment-node:latest"
+network = "purdue-level4-enterprise"
+ip = "10.0.40.10"
+hostname = "corp-erp-client"
+volumes = ["experiment-logs-corp-erp-client:/var/log/experiment:Z"]
+environment = { NODE_NAME = "corp-erp-client", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "4" }
+
+[nodes.corp-workstation]
+image = "experiment-node:latest"
+network = "purdue-level4-enterprise"
+ip = "10.0.40.11"
+hostname = "corp-workstation"
+volumes = ["experiment-logs-corp-workstation:/var/log/experiment:Z"]
+environment = { NODE_NAME = "corp-workstation", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "4" }
+
+# IDMZ (Industrial Demilitarized Zone) Nodes
+[nodes.idmz-jump-host]
+image = "experiment-node:latest"
+network = "purdue-idmz"
+ip = "10.0.30.10"
+hostname = "idmz-jump-host"
+volumes = ["experiment-logs-idmz-jump-host:/var/log/experiment:Z"]
+environment = { NODE_NAME = "idmz-jump-host", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3.5" }
+
+[nodes.idmz-historian-mirror]
+image = "experiment-node:latest"
+network = "purdue-idmz"
+ip = "10.0.30.11"
+hostname = "idmz-historian-mirror"
+volumes = ["experiment-logs-idmz-historian-mirror:/var/log/experiment:Z"]
+environment = { NODE_NAME = "idmz-historian-mirror", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3.5" }
+
+# Level 3 Operations & Control Nodes
+[nodes.scada-master-server]
+image = "experiment-node:latest"
+network = "purdue-level3-operations"
+ip = "10.0.20.10"
+hostname = "scada-master-server"
+volumes = ["experiment-logs-scada-master-server:/var/log/experiment:Z"]
+environment = { NODE_NAME = "scada-master-server", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3" }
+
+[nodes.engineering-workstation]
+image = "experiment-node:latest"
+network = "purdue-level3-operations"
+ip = "10.0.20.11"
+hostname = "engineering-workstation"
+volumes = ["experiment-logs-engineering-workstation:/var/log/experiment:Z"]
+environment = { NODE_NAME = "engineering-workstation", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3" }
+
+[nodes.plant-hmi-console]
+image = "experiment-node:latest"
+network = "purdue-level3-operations"
+ip = "10.0.20.12"
+hostname = "plant-hmi-console"
+volumes = ["experiment-logs-plant-hmi-console:/var/log/experiment:Z"]
+environment = { NODE_NAME = "plant-hmi-console", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3" }
+
+# Level 1/2 Control Cell Nodes
+[nodes.plc-reactor-controller]
+image = "experiment-node:latest"
+network = "purdue-level1-control"
+ip = "10.0.10.10"
+hostname = "plc-reactor-controller"
+volumes = ["experiment-logs-plc-reactor-controller:/var/log/experiment:Z"]
+environment = { NODE_NAME = "plc-reactor-controller", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "1" }
+
+[nodes.plc-cooling-pump]
+image = "experiment-node:latest"
+network = "purdue-level1-control"
+ip = "10.0.10.11"
+hostname = "plc-cooling-pump"
+volumes = ["experiment-logs-plc-cooling-pump:/var/log/experiment:Z"]
+environment = { NODE_NAME = "plc-cooling-pump", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "1" }
+
+[nodes.safety-instrumented-sys]
+image = "experiment-node:latest"
+network = "purdue-level1-control"
+ip = "10.0.10.12"
+hostname = "safety-instrumented-sys"
+volumes = ["experiment-logs-safety-instrumented-sys:/var/log/experiment:Z"]
+environment = { NODE_NAME = "safety-instrumented-sys", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "1" }
