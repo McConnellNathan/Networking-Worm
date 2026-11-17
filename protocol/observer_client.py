@@ -1,4 +1,4 @@
-"""Best-effort, bidirectional observer reporting on a loopback connection."""
+"""Best-effort, bidirectional observer reporting on one connection."""
 
 import json
 import logging
@@ -130,6 +130,10 @@ class ObserverReporter:
             self._send(
                 sock, {"type": "start_ack", "run_id": run_id, "accepted": accepted}
             )
+        elif kind == "run_active":
+            # The observer has recorded the run; events from now on are saved.
+            if self.run_id == run_id:
+                self.node.on_run_started()
         elif kind == "terminate":
             self._send(sock, {"type": "terminate_ack", "run_id": run_id})
             if self.run_id is None or self.run_id == run_id:

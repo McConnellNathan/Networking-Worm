@@ -1,6 +1,7 @@
-"""Loopback observer, persistent experiment history, and live graph API."""
+"""Observer: node reports, experiment control, saved history, and replay API."""
 
 import argparse
+import ipaddress
 import json
 import logging
 import os
@@ -16,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from protocol.validation import endpoint, identity
+from protocol.validation import allow_addresses, endpoint, identity
 
 logger = logging.getLogger(__name__)
 MAX_REPORT_BYTES = 64 * 1024
@@ -365,8 +366,12 @@ def _report_state(message):
     )
 
 
+class ExperimentAborted(RuntimeError):
+    """An unattended experiment could not run; nothing was recorded as active."""
+
+
 class ObserverService:
-    """Loopback report listener, acknowledged run controller, and HTTP replay API."""
+    """Report listener, acknowledged run controller, and loopback HTTP replay API."""
 
     def __init__(
         self,
@@ -381,7 +386,10 @@ class ObserverService:
         start_timeout=3,
     ):
         self.address = endpoint(host, port, allow_zero=True)
-        self.http_address = endpoint(host, http_port, allow_zero=True)
+        # Nodes report from other networks, but the UI and its control API
+        # (start, end, shutdown) are for a local person only: always loopback.
+        http_host = host if ipaddress.ip_address(host).is_loopback else "127.0.0.1"
+        self.http_address = endpoint(http_host, http_port, allow_zero=True)
         if (
             heartbeat_timeout <= 0
             or max_nodes < 1
@@ -832,8 +840,8 @@ class ObserverService:
     def preflight_connected_nodes(self):
         """Wait for connected membership to remain stable for five seconds.
 
-        TODO: Compare these registered instances to the future run configuration
-        and its displayed connected-node list before activating an experiment.
+        This takes whoever is connected. An unattended experiment first checks
+        the connected nodes against its expected list in ``run_unattended``.
         """
         with self._condition:
             if not any(state["online"] for state in self._nodes.values()):
@@ -923,6 +931,16 @@ class ObserverService:
                 )
                 self._starting = None
                 self._phase = "active"
+                # The run is recorded now, so reports from here on are saved.
+                # Initially infected nodes wait for this before they act.
+                for instance_id, connection in starting["sent"].items():
+                    if instance_id in starting["accepted"]:
+                        try:
+                            connection.send(
+                                {"type": "run_active", "run_id": self._active_run}
+                            )
+                        except OSError:
+                            connection.close()
                 return self._active_run
         except Exception as error:
             with self._condition:
@@ -941,6 +959,78 @@ class ObserverService:
                 self._last_start_error = str(error)
                 self._condition.notify_all()
             raise
+
+    def _not_ready(self, expected, links):
+        """Name the expected nodes and links that are not up; caller holds the lock."""
+        missing = [
+            f"node {name}"
+            for name in expected
+            if not self._nodes.get(name, {}).get("online")
+        ]
+        for first, second in links:
+            if second not in self._nodes.get(first, {}).get(
+                "peers", ()
+            ) or first not in self._nodes.get(second, {}).get("peers", ()):
+                missing.append(f"link {first}-{second}")
+        return missing
+
+    def run_unattended(
+        self, expected, *, links=(), join_timeout=60, duration=60, settle=1.0
+    ):
+        """Run one whole experiment with no person involved.
+
+        Start only when every expected node is online and every expected link
+        is connected in both directions; a partial set never runs. End when
+        every expected node is infected or after ``duration`` seconds,
+        whichever is first. Returns ``(run_id, reason)``.
+        """
+        expected = list(expected)
+        deadline = time.monotonic() + join_timeout
+        with self._condition:
+            while missing := self._not_ready(expected, links):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or self._stop.is_set():
+                    raise ExperimentAborted(
+                        "not ready at the join deadline; missing: " + ", ".join(missing)
+                    )
+                self._condition.wait(timeout=min(remaining, 0.5))
+        try:
+            run_id = self.start_run()
+        except RuntimeError as error:
+            raise ExperimentAborted(f"experiment did not start: {error}") from error
+        absent = set(expected) - {
+            p["node_id"] for p in self.store.participants(run_id)
+        }
+        if absent:
+            reason = "aborted"
+        else:
+            end = time.monotonic() + duration
+            with self._condition:
+                while True:
+                    if all(
+                        self._nodes.get(name, {}).get("health") == "infected"
+                        for name in expected
+                    ):
+                        reason = "all_infected"
+                        break
+                    remaining = end - time.monotonic()
+                    if remaining <= 0:
+                        reason = "duration"
+                        break
+                    if self._stop.is_set():
+                        reason = "interrupted"
+                        break
+                    self._condition.wait(timeout=min(remaining, 0.5))
+            if reason == "all_infected":
+                # Let the last acknowledgements arrive before the run closes.
+                self._stop.wait(settle)
+        self.store.record(run_id, "ended", None, {"reason": reason})
+        self.end_run(run_id)
+        if absent:
+            raise ExperimentAborted(
+                "nodes left while the experiment started: " + ", ".join(sorted(absent))
+            )
+        return run_id, reason
 
     def end_run(self, run_id, *, timeout=2):
         with self._condition:
@@ -1226,28 +1316,93 @@ class ObserverService:
         self.store.close()
 
 
+def _positive_seconds(value):
+    seconds = float(value)
+    if not 0 < seconds < float("inf"):
+        raise argparse.ArgumentTypeError("must be a positive number of seconds")
+    return int(seconds) if seconds.is_integer() else seconds
+
+
+def _link(value):
+    first, _, second = value.partition(":")
+    if not first or not second or ":" in second:
+        raise argparse.ArgumentTypeError("a link is written NODE:NODE")
+    return first, second
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
-        description="Local observer and saved experiment replay"
+        description="Observer: live view, unattended experiments, and saved replay"
     )
     parser.add_argument(
         "--db", default="experiments.sqlite", help="SQLite history file"
+    )
+    parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        metavar="IP",
+        help="address for node reports (0.0.0.0 inside the observer container); "
+        "the UI always stays on loopback",
     )
     parser.add_argument("--report-port", type=int, default=7000)
     parser.add_argument("--http-port", type=int, default=7001)
     parser.add_argument(
         "--no-open-ui", action="store_true", help="do not open the desktop browser"
     )
-    return parser.parse_args(argv)
+    parser.add_argument(
+        "--auto",
+        action="store_true",
+        help="run one experiment with no person: start when every expected node "
+        "and link is up, end by itself, then exit",
+    )
+    parser.add_argument("--expect-node", action="append", default=[], metavar="NODE")
+    parser.add_argument(
+        "--expect-link", action="append", default=[], type=_link, metavar="NODE:NODE"
+    )
+    parser.add_argument("--join-timeout", type=_positive_seconds, default=60)
+    parser.add_argument("--duration", type=_positive_seconds, default=60)
+    args = parser.parse_args(argv)
+    try:
+        allow_addresses([args.host])
+    except ValueError as error:
+        parser.error(str(error))
+    if args.auto and not args.expect_node:
+        parser.error("--auto needs at least one --expect-node")
+    for link in args.expect_link:
+        for name in link:
+            if name not in args.expect_node:
+                parser.error(f"--expect-link names {name}, which is not an --expect-node")
+    return args
+
+
+EXIT_ABORTED = 3
 
 
 def main(argv=None):
     args = parse_args(argv)
     observer = ObserverService(
-        db_path=args.db, port=args.report_port, http_port=args.http_port
+        db_path=args.db,
+        host=args.host,
+        port=args.report_port,
+        http_port=args.http_port,
     )
     try:
         observer.start()
+        if args.auto:
+            try:
+                run_id, reason = observer.run_unattended(
+                    args.expect_node,
+                    links=args.expect_link,
+                    join_timeout=args.join_timeout,
+                    duration=args.duration,
+                )
+                print(f"Experiment {run_id} ended: {reason}", flush=True)
+                return 0
+            except ExperimentAborted as error:
+                logger.error("experiment aborted: %s", error)
+                return EXIT_ABORTED
+            finally:
+                observer.shutdown()
         url = f"http://{observer.http_address[0]}:{observer.http_address[1]}/"
         print(f"Observer UI: {url}", flush=True)
         if not args.no_open_ui and not any(
@@ -1263,6 +1418,7 @@ def main(argv=None):
             except Exception:
                 logger.debug("could not open browser", exc_info=True)
         observer.shutdown_requested.wait()
+        return 0
     except KeyboardInterrupt:
         return 0
     finally:

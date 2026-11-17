@@ -202,3 +202,32 @@ def test_offline_live_node_is_removed_after_grace_period(tmp_path):
         assert 'a' not in service.live_state()['nodes']
     finally:
         service.close()
+
+
+def test_cli_auto_mode_arguments():
+    import pytest
+    from observer import parse_args
+    args = parse_args(['--auto', '--host', '0.0.0.0', '--expect-node', 'a', '--expect-node', 'b',
+                       '--expect-link', 'a:b', '--join-timeout', '30', '--duration', '5'])
+    assert args.auto and args.host == '0.0.0.0'
+    assert args.expect_node == ['a', 'b'] and args.expect_link == [('a', 'b')]
+    assert (args.join_timeout, args.duration) == (30, 5)
+    for bad in (['--auto'],                                        # nothing to wait for
+                ['--auto', '--expect-node', 'a', '--expect-link', 'a:zzz'],
+                ['--auto', '--expect-node', 'a', '--duration', '0'],
+                ['--host', '8.8.8.8'], ['--host', 'example.com']):
+        with pytest.raises(SystemExit):
+            parse_args(bad)
+
+
+def test_http_control_api_stays_on_loopback_when_reports_listen_on_all_networks(tmp_path):
+    """Nodes reach the report port across networks; the UI and its controls stay local."""
+    from observer import ObserverService
+    from protocol.validation import allow_addresses
+    allow_addresses(['0.0.0.0'])
+    observer = ObserverService(db_path=tmp_path / 'runs.sqlite', host='0.0.0.0', port=0, http_port=0)
+    try:
+        assert observer.address[0] == '0.0.0.0'
+        assert observer.http_address[0] == '127.0.0.1'
+    finally:
+        observer.store.close()

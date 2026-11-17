@@ -1,4 +1,4 @@
-"""Loopback messaging node. Startup connects peers; only explicit calls submit work."""
+"""Messaging node for loopback or topology addresses. Startup connects peers."""
 
 import argparse
 import logging
@@ -6,13 +6,15 @@ import signal
 import threading
 from contextlib import contextmanager
 
+import infections
+
 from protocol.client import Client
 from protocol.examples import run_demo
 from protocol.executor import positive_timeout
 from protocol.framing import ProtocolError
 from protocol.observer_client import ObserverReporter
 from protocol.server import Server
-from protocol.validation import endpoint, identity
+from protocol.validation import allow_addresses, endpoint, identity
 
 logger = logging.getLogger(__name__)
 
@@ -31,9 +33,13 @@ class Node:
         client_timeout=10,
         observer=None,
         trusted_context=None,
+        infection=None,
+        initially_infected=False,
         **server_options,
     ):
         self.node_id = identity(node_id)
+        self.infection = infection
+        self.initially_infected = bool(initially_infected)
         local = endpoint(host, port, allow_zero=True)
         self.peers = tuple(endpoint(*peer) for peer in peers)
         if len(set(self.peers)) != len(self.peers):
@@ -64,6 +70,7 @@ class Node:
             **server_options,
         )
         self.clients = {}
+        self._peer_addresses = {}
         self.peer_errors = {}
         self._started = False
         self._closed = False
@@ -110,6 +117,7 @@ class Node:
                     if peer_id == self.node_id or peer_id in self.clients:
                         raise ValueError("self or duplicate peer identity")
                     self.clients[peer_id] = client
+                    self._peer_addresses[peer_id] = address
                     registered = True
                     self._pending_clients.remove(client)
                     if self._reporter is not None:
@@ -146,6 +154,7 @@ class Node:
         with self._state_lock:
             if self.clients.get(peer_id) is client:
                 self.clients.pop(peer_id)
+                self._peer_addresses.pop(peer_id, None)
                 client.close()
                 if self._reporter is not None:
                     self._reporter.changed()
@@ -174,7 +183,7 @@ class Node:
         return self._send_to_peer(peer_id, "send_infection")
 
     def reconnect_peer(self, address):
-        """Explicitly reconnect only a configured loopback endpoint after failure."""
+        """Reconnect only a configured peer endpoint after failure."""
         address = endpoint(*address)
         if address not in self.peers:
             raise ValueError("peer endpoint is not configured")
@@ -197,6 +206,7 @@ class Node:
                 if self._closed or peer_id == self.node_id or peer_id in self.clients:
                     raise ValueError("closed, self, or duplicate peer")
                 self.clients[peer_id] = client
+                self._peer_addresses[peer_id] = address
                 self.peer_errors.pop(address, None)
                 registered = True
                 if self._reporter is not None:
@@ -213,10 +223,23 @@ class Node:
                 client.close()
 
     def _monitor_peers(self):
-        """Use explicit no-op pings to expire idle outbound peer connections."""
+        """Ping connected peers and redial configured peers that are not connected.
+
+        A peer that started later than this node is only reachable by redialling.
+        Only endpoints from the node's own configuration are ever dialled.
+        """
         while not self._peer_monitor_stop.wait(self._peer_interval):
             with self._state_lock:
                 peers = tuple(self.clients.items())
+                connected = set(self._peer_addresses.values())
+            for address in self.peers:
+                if self._peer_monitor_stop.is_set():
+                    break
+                if address not in connected:
+                    try:
+                        self.reconnect_peer(address)
+                    except (OSError, ValueError, RuntimeError) as error:
+                        logger.debug("peer %s:%s still unavailable: %s", *address, error)
             for peer_id, client in peers:
                 if self._peer_monitor_stop.is_set():
                     break
@@ -226,10 +249,27 @@ class Node:
                     self._drop_peer(peer_id, client)
 
     def _infect(self, peer_id):
-        if self.health == "healthy":
+        """Flip to infected once, report it, then let the infection act."""
+        with self._state_lock:
+            if self.health != "healthy":
+                return
             self.health = "infected"
-            if self._reporter is not None:
-                self._reporter.changed()
+        if self._reporter is not None:
+            self._reporter.changed()
+        if self.infection is not None:
+            # A worker thread: the peer that infected us must get its reply now.
+            threading.Thread(target=self._run_infection, daemon=True).start()
+
+    def _run_infection(self):
+        try:
+            self.infection.on_infected(self)
+        except Exception:  # noqa: BLE001 - infection code is swappable and untrusted
+            logger.exception("infection failed on node %s", self.node_id)
+
+    def on_run_started(self):
+        """Called when the observer says the experiment is active."""
+        if self.initially_infected:
+            self._infect(None)
 
     def request_stop(self):
         """Ask the owning application to leave its run and close this node."""
@@ -245,6 +285,7 @@ class Node:
             self._peer_monitor_stop.set()
             clients = tuple(self.clients.values()) + tuple(self._pending_clients)
             self.clients.clear()
+            self._peer_addresses.clear()
             self._pending_clients.clear()
         try:
             if self._reporter is not None:
@@ -270,9 +311,10 @@ def _port(value):
 
 
 def _peer(value):
+    """Split IP:PORT. The host is checked after the whole command line is read."""
     try:
         host, port = value.rsplit(":", 1)
-        return endpoint(host.strip("[]"), _port(port))
+        return host.strip("[]"), _port(port)
     except ValueError as error:
         raise argparse.ArgumentTypeError(str(error)) from error
 
@@ -288,6 +330,7 @@ def parse_args(argv=None):
     """Parse CLI configuration without opening sockets or submitting work."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--node-id", required=True, type=_identity)
+    parser.add_argument("--host", default="127.0.0.1", metavar="IP")
     parser.add_argument("--listen-port", type=_port, default=6000)
     parser.add_argument(
         "--peer", action="append", type=_peer, default=[], metavar="IP:PORT"
@@ -302,10 +345,35 @@ def parse_args(argv=None):
         "--artifact-kind", choices=("python-pyc", "linux-elf"), default="python-pyc"
     )
     parser.add_argument("--observer", type=_peer, metavar="IP:PORT")
+    parser.add_argument(
+        "--infection",
+        choices=infections.NAMES,
+        default="none",
+        help="what this node does when it becomes infected",
+    )
+    parser.add_argument(
+        "--initially-infected",
+        action="store_true",
+        help="become infected when the experiment starts",
+    )
     args = parser.parse_args(argv)
+    # The addresses named on the command line are the only non-loopback
+    # addresses this process may use. They are allowed once, then validated.
+    try:
+        allow_addresses(
+            [args.host]
+            + [host for host, _ in args.peer]
+            + ([args.observer[0]] if args.observer else [])
+        )
+        args.host = endpoint(args.host, args.listen_port)[0]
+        args.peer = [endpoint(*peer) for peer in args.peer]
+        if args.observer:
+            args.observer = endpoint(*args.observer)
+    except ValueError as error:
+        parser.error(str(error))
     if len(set(args.peer)) != len(args.peer):
         parser.error("duplicate peer endpoint")
-    if ("127.0.0.1", args.listen_port) in args.peer:
+    if (args.host, args.listen_port) in args.peer:
         parser.error("self connection")
     return args
 
@@ -342,10 +410,13 @@ def main(argv=None, *, trusted_context=None):
     instance = Node(
         args.node_id,
         peers=args.peer,
+        host=args.host,
         port=args.listen_port,
         allowed_node_ids=args.allow_node_id,
         observer=args.observer,
         trusted_context=trusted_context,
+        infection=infections.load(args.infection),
+        initially_infected=args.initially_infected,
     )
     with shutdown_signals() as stop:
         try:

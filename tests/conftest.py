@@ -92,3 +92,13 @@ def pytest_collection_modifyitems(config, items):
     for item in items:
         if "local_integration" in item.keywords:
             item.add_marker(skip)
+
+
+@pytest.fixture(autouse=True)
+def _reset_address_allowlist():
+    """The topology allowlist is process-wide; never let one test widen another."""
+    from protocol import validation
+    saved = set(validation._allowed)
+    yield
+    validation._allowed.clear()
+    validation._allowed.update(saved)

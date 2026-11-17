@@ -26,6 +26,9 @@ __pycache__/
 
 .vscode
 
+GLOSSARY.md
+docs/*
+
 # C extensions
 *.so
 

@@ -257,3 +257,67 @@ def test_node_explicit_transfer_and_execution_delegate_separately(components):
         client.execute_artifact.assert_called_once_with('a' * 64)
     finally:
         instance.close()
+
+
+def test_cli_accepts_topology_addresses_given_on_the_command_line():
+    """--host, --peer and --observer may name private addresses; nothing else may."""
+    from node import parse_args
+    from protocol.validation import endpoint
+
+    args = parse_args([
+        "--node-id", "node-a", "--host", "10.0.1.10", "--listen-port", "5000",
+        "--peer", "10.0.1.11:5000", "--observer", "10.0.1.250:7000",
+    ])
+    assert args.host == "10.0.1.10"
+    assert args.peer == [("10.0.1.11", 5000)]
+    assert args.observer == ("10.0.1.250", 7000)
+    with pytest.raises(ValueError):
+        endpoint("10.0.1.12", 5000)
+
+
+@pytest.mark.parametrize("argv", [
+    ["--peer", "8.8.8.8:5000"],
+    ["--host", "example.com"],
+    ["--observer", "192.0.2.1:7000"],
+    ["--host", "10.0.1.10", "--listen-port", "5000", "--peer", "10.0.1.10:5000"],
+])
+def test_cli_rejects_public_addresses_and_self_connection_on_any_host(argv):
+    from node import parse_args
+
+    with pytest.raises(SystemExit) as error:
+        parse_args(["--node-id", "a", *argv])
+    assert error.value.code == 2
+
+
+def test_cli_passes_host_to_node(monkeypatch):
+    import node
+
+    created = Mock()
+    created.stop_requested.is_set.return_value = True
+    factory = Mock(return_value=created)
+    monkeypatch.setattr(node, "Node", factory)
+    assert node.main(["--node-id", "a", "--host", "10.0.1.10"]) == 0
+    assert factory.call_args.kwargs["host"] == "10.0.1.10"
+
+
+def test_monitor_redials_a_configured_peer_that_was_not_up_at_startup(components):
+    """Containers start one after another, so the first dial often comes too early."""
+    import time
+    node, _, _ = components
+    down = Mock(spec=["connect", "close", "ping"])
+    down.connect.side_effect = ConnectionRefusedError("not listening yet")
+    up = Mock(spec=["connect", "close", "ping"])
+    up.connect.return_value = Mock(node_id="b")
+    node.Client.side_effect = [down, up]
+    instance = node.Node(node_id="a", peers=[("127.0.0.1", 6001)])
+    instance._peer_interval = 0.01
+    try:
+        instance.start()
+        deadline = time.monotonic() + 2
+        while instance.connected_peer_ids() != ["b"] and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert instance.connected_peer_ids() == ["b"]
+        time.sleep(0.05)
+        assert node.Client.call_count == 2, "a connected peer must not be redialled"
+    finally:
+        instance.close()

@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Run one whole experiment from the host with no person involved.
+
+  reset the VM to the gold snapshot -> verify isolation -> start the VM
+  -> the guest runs the experiment and powers off -> copy the results out
+  -> merge them into experiments/library.sqlite
+
+Usage:
+  python3 containment/run_experiment.py [--topology flat]
+  make experiment TOPOLOGY=flat
+"""
+
+import argparse
+import json
+import sys
+from datetime import datetime
+from pathlib import Path
+
+# Ensure repository root is on sys.path
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from containers.topologies import manager  # noqa: E402
+from containment.host import orchestrator, results  # noqa: E402
+from containment.verify_isolation import verify_isolation  # noqa: E402
+
+DEFAULT_EXPERIMENTS_DIR = _REPO_ROOT / "experiments"
+LIBRARY_NAME = "library.sqlite"
+UNSYNCED_MARKER = "unsynced.json"
+DEFAULT_BOOT_MARGIN = 300  # seconds for the VM to boot, clean up and power off
+
+
+def sync_results(experiments_dir, disk):
+    """Copy the database out of the stopped VM and merge it. Returns (folder, new ids)."""
+    folder = experiments_dir / "runs" / datetime.now().strftime("%Y%m%d-%H%M%S")
+    database = results.copy_out(disk, folder)
+    new_runs = results.merge_into_library(database, experiments_dir / LIBRARY_NAME)
+    (experiments_dir / UNSYNCED_MARKER).unlink(missing_ok=True)
+    return folder, database, new_runs
+
+
+def report(folder, database, new_runs):
+    """Print the summary. Returns 0 when at least one experiment was recorded."""
+    print(f"Results:  {folder}")
+    if not new_runs:
+        print(
+            "No experiment was recorded. The observer stopped before it started one, "
+            "for example because a node or link never came up.",
+            file=sys.stderr,
+        )
+        return 1
+    for run in results.summarize(database, new_runs):
+        print(
+            f"Experiment {run['id']}: {run['status']}, ended by {run['reason']}, "
+            f"{run['infected']} of {run['nodes']} nodes infected"
+        )
+    print("View:     make replays")
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Run one unattended, isolated experiment.")
+    parser.add_argument("--topology", default=orchestrator.DEFAULT_TOPOLOGY,
+                        choices=orchestrator.VALID_TOPOLOGIES)
+    parser.add_argument("--config", type=Path, default=orchestrator.DEFAULT_CONFIG_PATH,
+                        help="Path to VM TOML configuration")
+    parser.add_argument("--experiments-dir", type=Path, default=DEFAULT_EXPERIMENTS_DIR)
+    parser.add_argument("--boot-margin", type=float, default=DEFAULT_BOOT_MARGIN,
+                        help="Extra seconds allowed for VM boot and power-off")
+    parser.add_argument("--sync-only", action="store_true",
+                        help="Only copy out the previous experiment's results; do not touch the VM")
+    parser.add_argument("--discard-unsynced", action="store_true",
+                        help="Reset the VM although the previous experiment's results were never copied out")
+    args = parser.parse_args(argv)
+    experiments_dir = args.experiments_dir
+    marker = experiments_dir / UNSYNCED_MARKER
+
+    try:
+        results.require_tools()
+
+        if args.sync_only:
+            if not marker.is_file():
+                print("Nothing to sync: no experiment is waiting on the VM disk.")
+                return 0
+            return report(*sync_results(experiments_dir, json.loads(marker.read_text())["disk"]))
+
+        if marker.is_file() and not args.discard_unsynced:
+            print(
+                "The previous experiment's results are still on the VM disk and a reset would erase them.\n"
+                "  Copy them out first:   python3 containment/run_experiment.py --sync-only\n"
+                "  Or throw them away:    python3 containment/run_experiment.py --discard-unsynced",
+                file=sys.stderr,
+            )
+            return 1
+
+        topology = manager.load_topology(args.topology)
+        limit = (
+            topology["topology"].get("join_timeout", manager.DEFAULT_JOIN_TIMEOUT)
+            + topology["topology"].get("duration", manager.DEFAULT_DURATION)
+            + args.boot_margin
+        )
+
+        print(f"Resetting the VM to the gold snapshot ({args.topology} topology)...")
+        reset = orchestrator.reset_experiment_network(config_path=args.config, archive=False, force=True)
+        marker.unlink(missing_ok=True)
+
+        isolation_report = verify_isolation(
+            config_path=args.config,
+            topology=args.topology,
+            check_leakage=False,
+            skip_leakage_check=True,
+            save_report=True,
+        )
+        if not isolation_report.get("overall_passed", False):
+            print("\n[SECURITY BLOCKED] Isolation verification failed; the experiment was not started:\n",
+                  file=sys.stderr)
+            for line in isolation_report.get("summary", []):
+                print(f"  {line}", file=sys.stderr)
+            return 3
+
+        experiments_dir.mkdir(parents=True, exist_ok=True)
+        marker.write_text(json.dumps({
+            "disk": reset["target_disk"],
+            "topology": args.topology,
+            "started": datetime.now().isoformat(timespec="seconds"),
+        }))
+        try:
+            orchestrator.start_experiment_network(config_path=args.config, topology=args.topology)
+        except Exception:
+            marker.unlink(missing_ok=True)  # the VM never ran, so its disk holds nothing new
+            raise
+
+        print(f"Experiment running in the isolated VM (limit {limit:g} s)...")
+        powered_off = orchestrator.wait_for_vm_off(args.config, timeout=limit)
+        if not powered_off:
+            print(f"The VM did not power off within {limit:g} s; stopping it.", file=sys.stderr)
+            orchestrator.stop_experiment_network(config_path=args.config)
+
+        code = report(*sync_results(experiments_dir, reset["target_disk"]))
+        return code if powered_off else 1
+
+    except Exception as exc:  # noqa: BLE001
+        print(f"\nError: {exc}\n", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -17,6 +17,24 @@ VALID_MODES = (MODE_PROVISIONING, MODE_EXPERIMENT)
 DEFAULT_MODE_FILE = Path("/etc/containment/mode")
 DEFAULT_TOPOLOGY_FILE = Path("/etc/containment/topology")
 
+# The guest keeps a copy of the project laid out like the repository, so the
+# node image can be built from it and the topology manager can run from it.
+GUEST_PROJECT_DIR = Path("/home/experiment/project")
+AGENT_SOURCES = ("node.py", "observer.py", "observer_ui.html", "protocol", "infections")
+
+
+def _ancestor(levels):
+    """Directory ``levels`` above this file, or None when the path is too short."""
+    parents = Path(__file__).resolve().parents
+    return parents[levels] if len(parents) > levels else None
+
+
+CONTAINER_SOURCE_CANDIDATES = [
+    Path("/root/containers"),
+    Path("/opt/containers"),
+    *(base / "containers" for base in (_ancestor(2), _ancestor(1)) if base is not None),
+]
+
 
 class ContainmentError(Exception):
     pass
@@ -226,36 +244,67 @@ def get_status():
     }
 
 
+def _find_manager():
+    """Locate the topology manager script, newest layout first."""
+    for cand in (
+        GUEST_PROJECT_DIR / "containers" / "topologies" / "manager.py",
+        Path("/home/experiment/containers/topologies/manager.py"),
+        Path("/root/containers/topologies/manager.py"),
+        Path.cwd() / "containers" / "topologies" / "manager.py",
+    ):
+        try:
+            if cand.is_file():
+                return cand
+        except OSError:
+            continue
+    return None
+
+
+def _manager_command(manager_script, action, topology):
+    """Run the manager as the unprivileged 'experiment' user when we are root."""
+    if os.geteuid() == 0 and shutil.which("su"):
+        return ["su", "-", "experiment", "-c", f"python3 {manager_script} {action} {topology}"]
+    return [sys.executable, str(manager_script), action, topology]
+
+
 def start_experiment_topology():
     """Verify isolation and launch the configured container topology."""
     check_experiment_isolation()
     topology = get_configured_topology()
-
-    manager_candidates = [
-        Path("/home/experiment/containers/topologies/manager.py"),
-        Path("/root/containers/topologies/manager.py"),
-        Path.cwd() / "containers" / "topologies" / "manager.py",
-    ]
-    manager_script = None
-    for cand in manager_candidates:
-        try:
-            if cand.is_file():
-                manager_script = cand
-                break
-        except (OSError, PermissionError):
-            continue
-
+    manager_script = _find_manager()
     if not manager_script:
         print("Warning: Topology manager not found; skipping container launch.", file=sys.stderr)
         return 0
-
-    if os.geteuid() == 0 and shutil.which("su"):
-        cmd = ["su", "-", "experiment", "-c", f"python3 {manager_script} start {topology}"]
-    else:
-        cmd = [sys.executable, str(manager_script), "start", topology]
-
-    res = subprocess.run(cmd, check=False)
+    res = subprocess.run(_manager_command(manager_script, "start", topology), check=False)
     return res.returncode
+
+
+def _power_off():
+    subprocess.run(["systemctl", "poweroff", "--no-block"], check=False)
+
+
+def run_experiment(runner=None, power_off=None):
+    """Run one whole experiment, then power the VM off.
+
+    Isolation is verified first; when it fails, no container is launched. The
+    VM is powered off on every path, because power-off is how the host learns
+    that the guest is finished. Returns 0 only when the experiment ran.
+    """
+    exec_func = runner or subprocess.run
+    code = 1
+    try:
+        check_experiment_isolation()
+        manager_script = _find_manager()
+        if manager_script is None:
+            raise ContainmentError("Topology manager not found; cannot run the experiment.")
+        topology = get_configured_topology()
+        res = exec_func(_manager_command(manager_script, "run", topology), check=False)
+        code = res.returncode
+    except (ContainmentError, OSError) as exc:
+        print(f"Experiment did not run: {exc}", file=sys.stderr)
+    finally:
+        (power_off or _power_off)()
+    return code
 
 
 def provision_guest(
@@ -372,14 +421,9 @@ def provision_guest(
     if shutil.which("loginctl"):
         exec_func(["loginctl", "enable-linger", "experiment"], check=False)
 
-    # 7. Locate container sources and build images as 'experiment' user
+    # 7. Copy the project into the guest and build images as 'experiment' user
     containers_src = None
-    for cand in [
-        Path("/root/containers"),
-        Path("/opt/containers"),
-        Path(__file__).resolve().parents[2] / "containers",
-        Path(__file__).resolve().parents[1] / "containers",
-    ]:
+    for cand in CONTAINER_SOURCE_CANDIDATES:
         try:
             if (cand / "node" / "Containerfile").is_file():
                 containers_src = cand
@@ -388,35 +432,42 @@ def provision_guest(
             continue
 
     if containers_src:
-        dest_containers = Path("/home/experiment/containers")
+        source_root = containers_src.parent
+        missing = [name for name in AGENT_SOURCES if not (source_root / name).exists()]
+        if missing:
+            raise ContainmentError(
+                f"Messaging code is missing next to {containers_src}: {', '.join(missing)}. "
+                "The node image cannot be built without it."
+            )
+        project = GUEST_PROJECT_DIR
+        skip_caches = shutil.ignore_patterns("__pycache__", "*.pyc")
         try:
-            dest_containers.mkdir(parents=True, exist_ok=True)
-            # Copy contents
-            for item in containers_src.iterdir():
-                target = dest_containers / item.name
+            project.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(containers_src, project / "containers", dirs_exist_ok=True, ignore=skip_caches)
+            for name in AGENT_SOURCES:
+                item = source_root / name
                 if item.is_dir():
-                    shutil.copytree(item, target, dirs_exist_ok=True)
+                    shutil.copytree(item, project / name, dirs_exist_ok=True, ignore=skip_caches)
                 else:
-                    shutil.copy2(item, target)
+                    shutil.copy2(item, project / name)
+        except OSError as exc:
+            raise ContainmentError(f"Could not copy the project to {project}: {exc}") from exc
 
-            # chown to experiment
-            if shutil.which("chown"):
-                exec_func(["chown", "-R", "experiment:experiment", str(dest_containers)], check=False)
-        except OSError:
-            pass
+        if shutil.which("chown"):
+            exec_func(["chown", "-R", "experiment:experiment", str(project)], check=False)
 
         if shutil.which("podman"):
             print("Building experiment-node container image...", flush=True)
-            node_dir = "/home/experiment/containers/node"
+            # The build context is the project root: the image bakes in the messaging code.
             exec_func([
                 "su", "-", "experiment", "-c",
-                f"podman build -t experiment-node:0.1.0 -t experiment-node:latest {node_dir}",
+                f"podman build -f {project}/containers/node/Containerfile "
+                f"-t experiment-node:0.1.0 -t experiment-node:latest {project}",
             ], check=False)
 
-            router_cfile = dest_containers / "topologies" / "segmented" / "router" / "Containerfile"
-            if router_cfile.is_file():
+            router_dir = project / "containers" / "topologies" / "segmented" / "router"
+            if (router_dir / "Containerfile").is_file():
                 print("Building boundary-router container image...", flush=True)
-                router_dir = "/home/experiment/containers/topologies/segmented/router"
                 exec_func([
                     "su", "-", "experiment", "-c",
                     f"podman build -t boundary-router:0.1.0 -t boundary-router:latest {router_dir}",
@@ -453,6 +504,11 @@ def provision_guest(
     except OSError:
         pass
 
+    # 11. From now on every boot runs one experiment by itself. The unit's own
+    # isolation gate still decides, at each boot, whether anything may start.
+    if shutil.which("systemctl"):
+        exec_func(["systemctl", "enable", "containment-experiment.service"], check=False)
+
     print("Fedora Server guest provisioning complete. Current mode: experiment", flush=True)
 
 
@@ -468,6 +524,10 @@ def main(argv=None):
     subparsers.add_parser("check-experiment-mode", help="Fail closed if not isolated in experiment mode")
     subparsers.add_parser("verify-isolation", help="Verify 0 routes, 0 external NICs, and canary unreachable")
     subparsers.add_parser("start-experiment-topology", help="Launch the configured topology under verified isolation")
+    subparsers.add_parser(
+        "run-experiment",
+        help="Run one whole experiment under verified isolation, clean up, then power off",
+    )
     subparsers.add_parser("status", help="Print complete containment status in JSON format")
 
     prov_parser = subparsers.add_parser("provision", help="Provision guest environment and container images")
@@ -493,6 +553,8 @@ def main(argv=None):
             if rc == 0:
                 print(f"Started '{get_configured_topology()}' topology successfully.")
             return rc
+        elif args.command == "run-experiment":
+            return run_experiment()
         elif args.command == "status":
             print(json.dumps(get_status(), indent=2))
         elif args.command == "provision":

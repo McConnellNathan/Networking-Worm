@@ -121,15 +121,18 @@ class CommandGenerationTests(unittest.TestCase):
     def test_flat_start_commands(self):
         topo = load_topology("flat")
         cmds = generate_start_commands(topo)
-        self.assertEqual(len(cmds), 5)  # 1 network + 4 nodes
+        self.assertEqual(len(cmds), 6)  # 1 network + 1 observer + 4 nodes
 
         net_cmd = cmds[0]
         self.assertEqual(net_cmd[:3], ["podman", "network", "create"])
         self.assertIn("--internal", net_cmd)
         self.assertIn("10.0.1.0/24", net_cmd)
 
-        for n_cmd in cmds[1:]:
-            self.assertEqual(n_cmd[:3], ["podman", "run", "-d"])
+        for cmd in cmds[1:]:
+            self.assertEqual(cmd[:3], ["podman", "run", "-d"])
+            self.assertNotIn("-p", cmd)
+
+        for n_cmd in cmds[2:]:  # cmds[1] is the observer
             self.assertNotIn("--privileged", n_cmd)
             self.assertNotIn("--network host", " ".join(n_cmd))
             self.assertNotIn("-p", n_cmd)
@@ -140,7 +143,8 @@ class CommandGenerationTests(unittest.TestCase):
     def test_segmented_start_commands_include_routes_and_router(self):
         topo = load_topology("segmented")
         cmds = generate_start_commands(topo)
-        self.assertEqual(len(cmds), 8)  # 2 networks + 1 router run + 1 router connect + 4 nodes
+        # 2 networks + router run + router connect + observer run + observer connect + 4 nodes
+        self.assertEqual(len(cmds), 10)
 
         net_a_cmd = cmds[0]
         self.assertIn("--route", net_a_cmd)
@@ -158,10 +162,10 @@ class CommandGenerationTests(unittest.TestCase):
 
     def test_stop_commands(self):
         flat_cmds = generate_stop_commands(load_topology("flat"))
-        self.assertEqual(len(flat_cmds), 5)  # 4 rm node + 1 rm net
+        self.assertEqual(len(flat_cmds), 6)  # 4 rm node + 1 rm observer + 1 rm net
 
         seg_cmds = generate_stop_commands(load_topology("segmented"))
-        self.assertEqual(len(seg_cmds), 7)  # 4 rm node + 1 rm router + 2 rm net
+        self.assertEqual(len(seg_cmds), 8)  # 4 rm node + 1 rm observer + 1 rm router + 2 rm net
 
     def test_advanced_topologies_command_generation_invariants(self):
         advanced_topologies = ("dmz", "star", "chain", "diode", "ring", "enterprise", "purdue", "random_mesh")
@@ -191,13 +195,13 @@ class LifecycleExecutionTests(unittest.TestCase):
             return subprocess.CompletedProcess(cmd, 0, stdout="mock-ok", stderr="")
 
         cmds = start_topology("flat", runner=mock_runner)
-        self.assertEqual(len(cmds), 5)
-        self.assertEqual(len(executed), 5)
+        self.assertEqual(len(cmds), 6)
+        self.assertEqual(len(executed), 6)
 
         executed.clear()
         stop_cmds = stop_topology("flat", runner=mock_runner)
-        self.assertEqual(len(stop_cmds), 5)
-        self.assertEqual(len(executed), 5)
+        self.assertEqual(len(stop_cmds), 6)
+        self.assertEqual(len(executed), 6)
 
     def test_status_with_mock_runner(self):
         def mock_runner(cmd):

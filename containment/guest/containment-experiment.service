@@ -8,10 +8,13 @@ ConditionPathExists=/etc/containment/mode
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-# Fail-closed check: verify mode is experiment and zero external routes exist
+# Fail-closed check: verify mode is experiment and zero external routes exist.
+# If it fails, ExecStart does not run: nothing is launched and the VM stays up.
 ExecStartPre=/usr/local/bin/guest-control check-experiment-mode
-ExecStart=/usr/local/bin/guest-control start-experiment-topology
+# Run one whole experiment with no person involved, remove every container
+# and network, then power the VM off. Power-off tells the host it is finished.
+ExecStart=/usr/local/bin/guest-control run-experiment
 
 [Install]
-# Kept disabled during provisioning; enabled only when transitioning to experiment mode.
+# Disabled while provisioning runs; enabled as its last step.
 WantedBy=multi-user.target

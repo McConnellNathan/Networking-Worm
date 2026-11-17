@@ -13,7 +13,60 @@ The goal of this project is to model and analyze network worm propagation dynami
 
 ---
 
-## Quick Start: Containment Testbed
+## Quick Start: Run and View an Experiment
+
+```bash
+# Run one whole experiment in the isolated VM with no person involved.
+# Resets the VM to the gold snapshot, verifies isolation, runs, then copies the results out.
+make experiment                     # flat topology
+make experiment TOPOLOGY=segmented
+
+# Replay every past experiment in the observer UI (http://127.0.0.1:7001/)
+make replays
+```
+
+Each experiment's raw database is kept in `experiments/runs/<timestamp>/` and merged into
+`experiments/library.sqlite`. Nothing is overwritten. There is no live view: in experiment mode
+the VM has no network interface, so experiments are viewed by replay only.
+
+The host needs the libguestfs tools (`virt-copy-out`, `virt-customize`). After changing
+`node.py`, `observer.py`, `protocol/` or `infections/`, re-provision the VM
+(`python3 containment/start_network.py --auto-provision`), because the code is baked into the
+node image and every experiment starts from the gold snapshot.
+
+### Describing an experiment
+
+Experiment settings live under `[topology]` in `containers/topologies/<name>/topology.toml`:
+
+```toml
+[topology]
+name = "flat"
+links = [["node-a", "node-b"], ["node-b", "node-c"]]   # two-way; no link, no connection
+infection = "flood"                                     # none | flood | flood-c
+initial_infected = ["node-a"]                           # infected when the experiment starts
+duration = 60                                           # seconds; ends earlier if all are infected
+join_timeout = 60                                       # abort if a node or link is missing by then
+port = 5000                                             # the port every node listens on
+```
+
+A link is rejected when the topology is loaded if its two nodes cannot reach each other: they must
+share a network, or be joined by routers that each pass the node port (`diode` and `drop` routers block).
+
+### Adding an infection
+
+An infection decides what a node does when it becomes infected. See [infections/](infections/).
+
+- **Python**: write a class with `on_infected(self, node)` and add it to `_REGISTRY` in
+  `infections/__init__.py`. It may call `node.connected_peer_ids()` and `node.send_infection(peer_id)`.
+- **C**: add `infections/<name>.c` and a registry entry `ProcessInfection([binary("<name>")])`.
+  The program reads `infected`, `peer <name>` lines and `go` on stdin, and prints `infect <name>`
+  on stdout. It must not open sockets; the node does the sending. `infections/flood.c` is the reference.
+
+Vocabulary is defined in [GLOSSARY.md](GLOSSARY.md); design decisions are in [docs/adr/](docs/adr/).
+
+---
+
+## Containment Testbed: Manual Operations
 
 Experiment lifecycle operations are run using the orchestrator scripts in `containment/`:
 
@@ -52,6 +105,7 @@ Networking-Worm/
 │   ├── config/             # VM configuration (vm.toml)
 │   ├── host/               # Hypervisor automation, preflight checks, isolation verifiers
 │   ├── guest/              # Guest-side systemd units and containment scripts
+│   ├── run_experiment.py   # One unattended experiment: reset, verify, run, copy results out
 │   ├── start_network.py    # Main entry point to verify isolation and launch VM
 │   ├── stop_network.py     # Shutdown entry point
 │   └── reset_network.py    # Log archiving and clean snapshot reset
@@ -59,6 +113,12 @@ Networking-Worm/
 ├── containers/             # Container definitions and network topologies
 │   ├── node/               # Experiment node image (Alpine + Python3 diagnostic tools)
 │   └── topologies/         # Topology configurations (flat and segmented)
+│
+├── node.py, observer.py    # Messaging node and observer (baked into the node image)
+├── protocol/               # Node-to-node and node-to-observer messaging
+├── infections/             # Swappable infections (Python classes and C programs)
+├── replays.py              # Replay every past experiment in the observer UI
+├── Makefile                # Thin wrapper: make experiment | replays | test
 │
 ├── tests/                  # Unit and integration test suite
 │
@@ -72,7 +132,8 @@ Networking-Worm/
 Run the full unit test suite from the repository root:
 
 ```bash
-python3 -m unittest discover -s tests -v
+make test          # python3 -m pytest -q
+make test-local    # also the loopback tests: real nodes and an observer on 127.0.0.1 only
 ```
 
 All host virtualization, libvirt connections, and command runners are safely mocked, so tests can run in any environment without KVM access or privileged permissions.

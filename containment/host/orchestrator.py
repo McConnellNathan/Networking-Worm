@@ -27,6 +27,8 @@ VALID_TOPOLOGIES = (
     "purdue",
     "random_mesh",
 )
+# Copied into the guest next to containers/ and baked into the node image.
+AGENT_SOURCES = ("node.py", "observer.py", "observer_ui.html", "protocol", "infections")
 DEFAULT_SHUTDOWN_TIMEOUT = 5.0
 DEFAULT_POLL_INTERVAL = 0.25
 DEFAULT_CONFIG_PATH = preflight.DEFAULT_CONFIG_PATH
@@ -128,6 +130,11 @@ def auto_provision_vm(config_path=None, runner=None):
             cmd.extend([
                 "--copy-in", f"{containers_dir}:/root/",
             ])
+        # The node image bakes in the messaging code, so the guest needs it too.
+        for name in AGENT_SOURCES:
+            if not (repo_root / name).exists():
+                raise OrchestrationError(f"Messaging code '{name}' is missing from {repo_root}.")
+            cmd.extend(["--copy-in", f"{repo_root / name}:/root/"])
 
         cmd.extend([
             "--network",
@@ -389,6 +396,34 @@ def stop_experiment_network(
             "forced": False,
             "message": "Domain shut down cleanly.",
         }
+
+
+def wait_for_vm_off(
+    config_path=None,
+    timeout=600.0,
+    poll_interval=2.0,
+    sleep=time.sleep,
+    clock=time.monotonic,
+):
+    """Wait until the guest has powered the VM off. Read-only: nothing is stopped.
+
+    Returns True when the VM is off, False when ``timeout`` seconds passed first.
+    """
+    cfg_path = config_path or preflight.DEFAULT_CONFIG_PATH
+    with vm.ProjectVMManager(cfg_path, mode=vm.MODE_EXPERIMENT) as manager:
+        domain = manager.get_domain()
+        if domain is None:
+            return True
+        deadline = clock() + timeout
+        while True:
+            try:
+                if not domain.isActive():
+                    return True
+            except Exception as exc:
+                raise OrchestrationError(f"Cannot inspect domain state '{manager.vm_name}': {exc}") from exc
+            if clock() >= deadline:
+                return False
+            sleep(poll_interval)
 
 
 def reset_experiment_network(

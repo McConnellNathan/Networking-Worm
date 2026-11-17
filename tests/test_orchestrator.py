@@ -277,6 +277,8 @@ min_disk_gb = 1
             self.assertIn("--copy-in", cmd_str)
             self.assertIn("guest_control.py", cmd_str)
             self.assertIn("python3 /root/guest_control.py provision", cmd_str)
+            for name in ("node.py", "observer.py", "observer_ui.html", "protocol", "infections"):
+                self.assertIn(f"{orchestrator.Path(orchestrator.__file__).resolve().parents[2] / name}:/root/", cmd_str)
 
     # -------------------------------------------------------------------------
     # CLI entry point tests (start_network, stop_network, reset_network)
