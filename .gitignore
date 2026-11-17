@@ -26,8 +26,6 @@ __pycache__/
 
 .vscode
 
-GLOSSARY.md
-docs/*
 
 # C extensions
 *.so
@@ -195,10 +193,6 @@ venv.bak/
 # mkdocs/Zensical documentation
 /site
 
-.agents/*
-Agents.md
-skills-lock.json
-.devcontainer/*
 
 # mypy
 .mypy_cache/
@@ -535,17 +529,17 @@ __marimo__/
 hs_err_pid*
 replay_pid*
 
-AGENTS.md
-Agents.md
-.agents/
-.claude/
-.devcontainer/
-CLAUDE.md
-plan/
-docs/agents/
-Agents.md
-docs/*
-!docs/adr/
+# AGENTS.md
+# .agents/
+# .claude/
+# .devcontainer/
+# CLAUDE.md
+# plan/
+# docs/agents/
+# docs/*
+# !docs/adr/
+# skills-lock.json
+# GLOSSARY.md
 
 # AI agent tooling
 CLAUDE.local.md

@@ -1,0 +1,69 @@
+# Standalone Fedora development image based on the author's original container.
+# Change the Fedora base tag and package set for the target project's needs.
+FROM registry.fedoraproject.org/fedora:44
+
+ARG USERNAME=agent
+ARG UID=1000
+ARG GID=1000
+
+ENV LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8 \
+    HOME=/home/agent \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+RUN dnf install -y \
+    fish \
+    bash \
+    git \
+    gh \
+    curl \
+    wget \
+    ca-certificates \
+    openssh-clients \
+    which \
+    findutils \
+    procps-ng \
+    iproute \
+    lsof \
+    jq \
+    ripgrep \
+    tar \
+    gzip \
+    unzip \
+    xz \
+    nodejs \
+    npm \
+    python3 \
+    python3-pip \
+    uv \
+    python3-pytest \
+    gcc \
+    gcc-c++ \
+    cmake \
+    make \
+    pkgconf-pkg-config \
+    python3-libvirt \
+    && dnf clean all \
+    && rm -rf /var/cache/dnf
+
+# Optional: remove this line if Codex/OpenCode should not be present in an image.
+# OpenCode's official npm package currently uses a native-binary postinstall.
+RUN npm install -g @colbymchenry/codegraph \
+    && codegraph --version
+
+# Context7 uses a hosted MCP endpoint configured in agent-shared, not an
+# installer that writes ~/.codex or ~/.config/opencode at image build time.
+
+RUN groupadd --gid "${GID}" "${USERNAME}" \
+    && useradd --uid "${UID}" --gid "${GID}" \
+        --create-home --shell /usr/bin/fish "${USERNAME}" \
+    && mkdir -p "/home/${USERNAME}/.vscode-server" /workspace \
+    && chown -R "${USERNAME}:${USERNAME}" "/home/${USERNAME}" /workspace
+
+RUN chmod 1777 /tmp
+
+USER ${USERNAME}
+WORKDIR /workspace
+CMD ["fish"]
