@@ -2,9 +2,11 @@
 
 import hashlib
 import io
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from containment import reset_network, start_network, stop_network
@@ -51,6 +53,14 @@ min_disk_gb = 1
 """,
             encoding="utf-8",
         )
+
+        # The libvirt bindings are not installed on CI runners; vm.py imports
+        # them lazily, so provide a double instead of depending on the host.
+        self.enterContext(patch.dict(sys.modules, {"libvirt": SimpleNamespace(
+            libvirtError=type("libvirtError", (Exception,), {}),
+            VIR_DOMAIN_XML_INACTIVE=2,
+            VIR_ERR_NO_DOMAIN=42,
+        )}))
 
         # Mock libvirt domain
         self.mock_domain = MagicMock()
