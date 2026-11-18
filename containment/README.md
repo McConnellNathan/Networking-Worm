@@ -37,7 +37,31 @@ Physical Host (Linux / Ubuntu / Fedora)
 
 ---
 
-## Quick Start: Testbed Commands
+## Quick Start: Unattended Experiment
+
+```bash
+# Reset to gold snapshot -> verify isolation -> start VM -> guest runs the experiment and
+# powers off -> copy the database out read-only -> merge into experiments/library.sqlite
+python3 containment/run_experiment.py --topology flat      # or: make experiment TOPOLOGY=flat
+
+# The previous experiment's results were never copied out (for example the copy failed):
+python3 containment/run_experiment.py --sync-only          # copy them out now
+python3 containment/run_experiment.py --discard-unsynced   # or reset anyway and lose them
+```
+
+How it works:
+
+- Provisioning enables `containment-experiment.service`. At every boot in experiment mode the
+  unit first runs the fail-closed isolation gate, then `guest-control run-experiment`: run the
+  configured topology, remove every container and network, power the VM off.
+- Power-off is the host's "finished" signal. The host waits `join_timeout + duration +
+  --boot-margin` seconds, then stops the VM itself and reports a failure.
+- Results are read from the stopped disk with `virt-copy-out` (read-only). The host needs the
+  libguestfs tools and read access to the VM disk.
+- The command exits non-zero when isolation verification fails, when the VM does not power
+  off in time, or when no experiment was recorded.
+
+## Testbed Commands (manual)
 
 Operators run all experiment lifecycle tasks through these scripts:
 

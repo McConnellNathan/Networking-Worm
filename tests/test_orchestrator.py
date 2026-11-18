@@ -2,9 +2,11 @@
 
 import hashlib
 import io
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from containment import reset_network, start_network, stop_network
@@ -15,6 +17,9 @@ class OrchestratorTests(unittest.TestCase):
     """Test start, stop, and reset orchestration workflows."""
 
     def setUp(self):
+        # Domain validation compares <emulator> with shutil.which(); pin it so
+        # results don't depend on QEMU being installed on the test host.
+        self.enterContext(patch("shutil.which", side_effect=lambda name: "/usr/bin/" + name))
         self.temp_dir = tempfile.TemporaryDirectory()
         self.root = Path(self.temp_dir.name)
 
@@ -48,6 +53,14 @@ min_disk_gb = 1
 """,
             encoding="utf-8",
         )
+
+        # The libvirt bindings are not installed on CI runners; vm.py imports
+        # them lazily, so provide a double instead of depending on the host.
+        self.enterContext(patch.dict(sys.modules, {"libvirt": SimpleNamespace(
+            libvirtError=type("libvirtError", (Exception,), {}),
+            VIR_DOMAIN_XML_INACTIVE=2,
+            VIR_ERR_NO_DOMAIN=42,
+        )}))
 
         # Mock libvirt domain
         self.mock_domain = MagicMock()
@@ -277,6 +290,8 @@ min_disk_gb = 1
             self.assertIn("--copy-in", cmd_str)
             self.assertIn("guest_control.py", cmd_str)
             self.assertIn("python3 /root/guest_control.py provision", cmd_str)
+            for name in ("node.py", "observer.py", "observer_ui.html", "protocol", "infections"):
+                self.assertIn(f"{orchestrator.Path(orchestrator.__file__).resolve().parents[2] / name}:/root/", cmd_str)
 
     # -------------------------------------------------------------------------
     # CLI entry point tests (start_network, stop_network, reset_network)

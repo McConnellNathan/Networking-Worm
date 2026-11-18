@@ -3,6 +3,7 @@
 import os
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 from unittest.mock import patch
 
@@ -182,7 +183,11 @@ class GuestControlTests(unittest.TestCase):
         def fake_runner(cmd, **kwargs):
             executed_cmds.append(cmd)
 
-        with patch("sys.stdout"), patch("shutil.which") as mock_which:
+        with (
+            patch("sys.stdout"),
+            patch("shutil.which") as mock_which,
+            patch.object(cgc, "GUEST_PROJECT_DIR", self.root / "project"),
+        ):
             mock_which.side_effect = lambda binary: f"/usr/bin/{binary}" if binary in ("dnf", "podman", "useradd", "chown", "loginctl") else None
             cgc.provision_guest(
                 images_to_cache=["alpine:latest"],
@@ -196,6 +201,108 @@ class GuestControlTests(unittest.TestCase):
         self.assertTrue(any("useradd" in cmd[0] for cmd in executed_cmds))
         self.assertTrue(any("alpine:latest" in str(arg) for cmd in executed_cmds for arg in cmd))
         self.assertTrue(any("/tmp/test.tar" in str(arg) for cmd in executed_cmds for arg in cmd))
+
+    def provision_into(self, project_dir, which=("podman", "chown", "systemctl")):
+        executed = []
+        with (
+            patch("sys.stdout"),
+            patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}" if b in which else None),
+            patch.object(cgc, "GUEST_PROJECT_DIR", project_dir),
+        ):
+            cgc.provision_guest(runner=lambda cmd, **kwargs: executed.append(cmd))
+        return executed
+
+    def test_provision_copies_messaging_code_and_builds_from_the_project_root(self):
+        """The node image needs node.py, protocol/ and infections/ in its build context."""
+        project = self.root / "home" / "experiment" / "project"
+        executed = self.provision_into(project)
+        for item in ("node.py", "observer.py", "observer_ui.html", "protocol/validation.py",
+                     "infections/flood.c", "containers/node/Containerfile",
+                     "containers/topologies/manager.py"):
+            self.assertTrue((project / item).is_file(), f"{item} was not copied")
+        builds = [cmd[-1] for cmd in executed if "podman build" in str(cmd[-1])]
+        node_build = next(b for b in builds if "experiment-node:latest" in b)
+        self.assertIn(f"-f {project}/containers/node/Containerfile", node_build)
+        self.assertTrue(node_build.rstrip().endswith(str(project)), node_build)
+        self.assertFalse(any(part.startswith("__pycache__") for path in project.rglob("*") for part in path.parts))
+
+    def test_provision_enables_the_experiment_service_last(self):
+        """A provisioned VM must run its experiment at boot with no person logging in."""
+        executed = self.provision_into(self.root / "project")
+        systemctl = [cmd for cmd in executed if cmd[0] == "systemctl"]
+        self.assertEqual(systemctl[-1], ["systemctl", "enable", "containment-experiment.service"])
+
+    def test_provision_fails_when_messaging_code_is_missing(self):
+        incomplete = self.root / "src"
+        (incomplete / "containers" / "node").mkdir(parents=True)
+        (incomplete / "containers" / "node" / "Containerfile").write_text("FROM scratch\n")
+        with patch.object(cgc, "CONTAINER_SOURCE_CANDIDATES", [incomplete / "containers"]):
+            with self.assertRaises(cgc.ContainmentError) as ctx:
+                self.provision_into(self.root / "project")
+        self.assertIn("node.py", str(ctx.exception))
+
+    def isolated(self):
+        self.mode_file.write_text("experiment\n", encoding="utf-8")
+        self.topo_file.write_text("segmented\n", encoding="utf-8")
+        return (
+            patch("containment.guest.guest_control.get_default_routes", return_value=[]),
+            patch("containment.guest.guest_control.get_network_interfaces",
+                  return_value=[{"name": "lo", "is_external": False, "operstate": "up"}]),
+        )
+
+    def test_run_experiment_runs_the_topology_then_powers_off(self):
+        calls = []
+        routes, interfaces = self.isolated()
+        with routes, interfaces:
+            code = cgc.run_experiment(
+                runner=lambda cmd, **kwargs: calls.append(("run", cmd)) or unittest.mock.Mock(returncode=0),
+                power_off=lambda: calls.append(("power_off", None)),
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual([kind for kind, _ in calls], ["run", "power_off"])
+        command = " ".join(map(str, calls[0][1]))
+        self.assertIn("manager.py run segmented", command)
+
+    def test_run_experiment_powers_off_when_the_run_fails(self):
+        for failure in (unittest.mock.Mock(returncode=3), OSError("podman is gone")):
+            with self.subTest(failure=failure):
+                powered = []
+
+                def runner(cmd, **kwargs):
+                    if isinstance(failure, Exception):
+                        raise failure
+                    return failure
+
+                routes, interfaces = self.isolated()
+                with routes, interfaces, patch("sys.stderr"):
+                    code = cgc.run_experiment(runner=runner, power_off=lambda: powered.append(True))
+                self.assertNotEqual(code, 0)
+                self.assertEqual(powered, [True])
+
+    def test_run_experiment_never_launches_containers_when_not_isolated(self):
+        self.mode_file.write_text("experiment\n", encoding="utf-8")
+        launched, powered = [], []
+        with (
+            patch("containment.guest.guest_control.get_default_routes", return_value=["eth0"]),
+            patch("sys.stderr"),
+        ):
+            code = cgc.run_experiment(
+                runner=lambda cmd, **kwargs: launched.append(cmd),
+                power_off=lambda: powered.append(True),
+            )
+        self.assertNotEqual(code, 0)
+        self.assertEqual(launched, [])
+        self.assertEqual(powered, [True])
+
+    def test_main_run_experiment_dispatches(self):
+        with patch.object(cgc, "run_experiment", return_value=3) as run:
+            self.assertEqual(cgc.main(["run-experiment"]), 3)
+        run.assert_called_once_with()
+
+    def test_service_unit_runs_the_whole_experiment_after_the_isolation_gate(self):
+        unit = (Path(cgc.__file__).parent / "containment-experiment.service").read_text()
+        self.assertIn("ExecStartPre=/usr/local/bin/guest-control check-experiment-mode", unit)
+        self.assertIn("ExecStart=/usr/local/bin/guest-control run-experiment", unit)
 
     @patch("containment.guest.guest_control.provision_guest")
     def test_main_provision_subcommand_dispatches(self, mock_prov):

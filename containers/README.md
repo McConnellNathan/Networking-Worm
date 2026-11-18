@@ -77,16 +77,16 @@ The node image is defined in `containers/node/Containerfile`:
 
 Inside the Fedora Server guest (as the `experiment` user):
 
-```bash
-cd /home/experiment/containers/node
-podman build -t experiment-node:0.1.0 -t experiment-node:latest .
-```
-
-Or from the repository root:
+The build context is the **project root**, because the image bakes in the messaging code
+(`node.py`, `observer.py`, `protocol/`, `infections/`). Guest provisioning does this for you.
 
 ```bash
-podman build -t experiment-node:0.1.0 -t experiment-node:latest containers/node
+cd /home/experiment/project
+podman build -f containers/node/Containerfile -t experiment-node:0.1.0 -t experiment-node:latest .
 ```
+
+The same image runs every node and the observer. C infections are compiled in a build stage;
+the running image contains no compiler.
 
 ### Verifying Security Constraints
 
@@ -246,5 +246,23 @@ python3 -m containers.topologies.manager status flat
 
 # Stop a topology
 python3 -m containers.topologies.manager stop flat
+
+# Run one whole experiment: start, wait for the observer to finish, always clean up
+python3 -m containers.topologies.manager run flat
+
+# Print the commands without running anything
+python3 -m containers.topologies.manager run segmented --dry-run
 ```
+
+### What runs in a topology
+
+- **Nodes** run `node.py`. Each node dials and admits only the nodes it is linked to
+  (`links` under `[topology]`). Two nodes without a link never connect.
+- **One observer** container is placed on every network at host address `.250`. It starts the
+  experiment when every node and link is up, ends it, and saves the history to the
+  `experiment-observer-db` volume. It has no `NET_ADMIN`, no IP forwarding and no published
+  ports, and its HTTP control API stays on loopback inside its container.
+- Loading a topology rejects: non-internal or non-private networks, host networking, published
+  ports, addresses outside their network, anything using a `.250` address, and links that are
+  not routable.
 

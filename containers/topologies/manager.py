@@ -1,10 +1,43 @@
 #!/usr/bin/env python3
-"""Manage internal container topologies (flat and segmented) using Podman."""
+"""Manage internal container topologies using Podman.
+
+A topology describes networks, routers, nodes and the links between nodes.
+Every node container runs the messaging node; one observer container sits on
+every network and runs the experiment by itself.
+"""
 
 import argparse
+import ipaddress
+import re
 import subprocess
 import sys
+from collections import deque
 from pathlib import Path
+
+# Allow running this file as a script: the infection registry lives at the
+# project root, two levels above this directory.
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from infections import NAMES as INFECTION_NAMES  # noqa: E402
+
+OBSERVER_NAME = "observer"
+OBSERVER_HOST_NUMBER = 250
+OBSERVER_PORT = 7000
+OBSERVER_VOLUME = "experiment-observer-db"
+OBSERVER_DB = "/data/experiments.sqlite"
+AGENT_DIR = "/app/agent"
+DEFAULT_IMAGE = "experiment-node:latest"
+DEFAULT_NODE_PORT = 5000
+DEFAULT_ROUTER_PORTS = (8080, 5000)
+DEFAULT_DURATION = 60
+DEFAULT_JOIN_TIMEOUT = 60
+_PRIVATE_NETWORKS = tuple(
+    ipaddress.ip_network(block)
+    for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+)
+_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 
 try:
     import tomllib
@@ -48,33 +81,273 @@ def get_routers(topo):
     return routers
 
 
-def load_topology(name_or_path):
-    """Read and parse a topology TOML configuration."""
-    path = find_topology_file(name_or_path)
-    with path.open("rb") as f:
-        data = tomllib.load(f)
+def _setting(topo, key, default=None):
+    return topo.get("topology", {}).get(key, default)
 
-    # Basic safety sanity-checks
-    for net_name, net in data.get("networks", {}).items():
+
+def _positive_number(topo, key, default):
+    value = _setting(topo, key, default)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        raise ValueError(f"[topology] {key} must be a positive number of seconds")
+    return value
+
+
+def get_port(topo):
+    """Return the one port every node listens on."""
+    port = _setting(topo, "port", DEFAULT_NODE_PORT)
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("[topology] port must be an integer between 1 and 65535")
+    return port
+
+
+def get_links(topo):
+    """Return the declared links as (node, node) pairs.
+
+    A link is declared once and is two-way. Two nodes without a link never
+    connect to each other, in either direction.
+    """
+    raw = _setting(topo, "links", [])
+    if not isinstance(raw, list):
+        raise ValueError("[topology] links must be a list of [node, node] pairs")
+    nodes = topo.get("nodes", {})
+    links, seen = [], set()
+    for entry in raw:
+        if (
+            not isinstance(entry, list)
+            or len(entry) != 2
+            or not all(isinstance(name, str) for name in entry)
+        ):
+            raise ValueError(f"link {entry!r} must be a list of two node names")
+        first, second = entry
+        for name in entry:
+            if name not in nodes:
+                raise ValueError(f"link {entry!r} names unknown node '{name}'")
+        if first == second:
+            raise ValueError(f"link {entry!r} connects node '{first}' to itself")
+        if frozenset(entry) in seen:
+            raise ValueError(f"duplicate link between '{first}' and '{second}'")
+        seen.add(frozenset(entry))
+        links.append((first, second))
+    return links
+
+
+def linked_nodes(topo, name):
+    """Return the nodes linked to ``name``, in declaration order."""
+    linked = []
+    for first, second in get_links(topo):
+        if name == first:
+            linked.append(second)
+        elif name == second:
+            linked.append(first)
+    return linked
+
+
+def _router_passes(router, port):
+    """Model the router firewall: can a new TCP connection to ``port`` cross both ways?"""
+    mode = str(router.get("firewall_mode", "filter")).lower().strip()
+    if mode == "allow":
+        return True
+    if mode == "filter":
+        return port in router.get("allowed_ports", DEFAULT_ROUTER_PORTS)
+    return False  # "diode" is one-way and "drop" passes nothing
+
+
+def link_is_routable(topo, first, second):
+    """True when two nodes share a network or a chain of passing routers joins them.
+
+    This models the router firewall modes only, not the static ``routes`` entries.
+    """
+    port = get_port(topo)
+    nodes = topo["nodes"]
+    start, goal = nodes[first]["network"], nodes[second]["network"]
+    joined = [
+        {iface["network"] for iface in router.get("interfaces", [])}
+        for router in get_routers(topo)
+        if _router_passes(router, port)
+    ]
+    seen, queue = {start}, deque([start])
+    while queue:
+        network = queue.popleft()
+        if network == goal:
+            return True
+        for networks in joined:
+            if network in networks:
+                for reachable in networks - seen:
+                    seen.add(reachable)
+                    queue.append(reachable)
+    return False
+
+
+def observer_interfaces(topo):
+    """Return the observer's address on every network: host number 250."""
+    taken = {}
+    for name, node in topo.get("nodes", {}).items():
+        taken[str(node.get("ip"))] = f"node '{name}'"
+    for router in get_routers(topo):
+        for iface in router.get("interfaces", []):
+            taken[str(iface.get("ip"))] = f"router '{router.get('name', 'router')}'"
+    interfaces = []
+    for net_name, net in topo.get("networks", {}).items():
+        subnet = ipaddress.ip_network(net["subnet"])
+        if subnet.num_addresses <= OBSERVER_HOST_NUMBER + 1:
+            raise ValueError(
+                f"Network '{net_name}' ({subnet}) is too small for the observer "
+                f"address (host number {OBSERVER_HOST_NUMBER})"
+            )
+        address = str(subnet.network_address + OBSERVER_HOST_NUMBER)
+        if address == str(net.get("gateway")):
+            taken[address] = f"the gateway of network '{net_name}'"
+        if address in taken:
+            raise ValueError(
+                f"Address {address} is reserved for the observer but is used by {taken[address]}"
+            )
+        interfaces.append({"network": net_name, "ip": address})
+    return interfaces
+
+
+def _check_inside(owner, ip, network_name, networks):
+    if network_name not in networks:
+        raise ValueError(f"{owner} uses unknown network '{network_name}'")
+    subnet = ipaddress.ip_network(networks[network_name]["subnet"])
+    try:
+        inside = ipaddress.ip_address(ip) in subnet
+    except ValueError:
+        inside = False
+    if not inside:
+        raise ValueError(f"{owner} address '{ip}' is not inside network '{network_name}' ({subnet})")
+
+
+def validate_topology(data):
+    """Reject a topology that is unsafe or cannot work. Returns ``data`` unchanged."""
+    networks = data.get("networks", {})
+    nodes = data.get("nodes", {})
+
+    # Containment: every network is internal and uses a private IPv4 range.
+    for net_name, net in networks.items():
         if not net.get("internal", True):
             raise ValueError(f"Network '{net_name}' must be internal=true for containment safety")
+        try:
+            subnet = ipaddress.ip_network(net["subnet"])
+        except (KeyError, ValueError) as error:
+            raise ValueError(f"Network '{net_name}' needs a valid subnet") from error
+        if subnet.version != 4 or not any(subnet.subnet_of(block) for block in _PRIVATE_NETWORKS):
+            raise ValueError(f"Network '{net_name}' subnet {subnet} must be a private IPv4 range")
 
-    for node_name, node in data.get("nodes", {}).items():
+    # Containment: no container shares the host network or publishes a port.
+    members = [(f"Node '{name}'", node) for name, node in nodes.items()]
+    members += [(f"Router '{r.get('name', 'router')}'", r) for r in get_routers(data)]
+    for owner, config in members:
+        if config.get("network_mode") == "host":
+            raise ValueError(f"{owner} uses host networking, which is prohibited")
+        if config.get("ports"):
+            raise ValueError(f"{owner} publishes ports: {config['ports']}, which is prohibited")
+
+    for node_name, node in nodes.items():
+        if node_name == OBSERVER_NAME:
+            raise ValueError(f"Node name '{OBSERVER_NAME}' is reserved for the observer")
+        if not _NAME.fullmatch(node_name):
+            raise ValueError(f"Node name '{node_name}' may only use letters, digits, '-', '_' and '.'")
         for vol in node.get("volumes", []):
             if not (vol.endswith((":Z", ":z"))):
                 raise ValueError(f"Node '{node_name}' volume '{vol}' must specify ':Z' for SELinux relabeling")
+        _check_inside(f"Node '{node_name}'", node.get("ip"), node.get("network"), networks)
 
     for r in get_routers(data):
         r_name = r.get("name", "router")
         for vol in r.get("volumes", []):
             if not (vol.endswith((":Z", ":z"))):
                 raise ValueError(f"Router '{r_name}' volume '{vol}' must specify ':Z' for SELinux relabeling")
+        for iface in r.get("interfaces", []):
+            _check_inside(f"Router '{r_name}'", iface.get("ip"), iface.get("network"), networks)
 
+    observer_interfaces(data)
+
+    # Experiment settings.
+    get_port(data)
+    _positive_number(data, "duration", DEFAULT_DURATION)
+    _positive_number(data, "join_timeout", DEFAULT_JOIN_TIMEOUT)
+    for first, second in get_links(data):
+        if not link_is_routable(data, first, second):
+            raise ValueError(
+                f"Link between '{first}' and '{second}' is not routable: no router path "
+                f"passes port {get_port(data)} in both directions"
+            )
+    initial = _setting(data, "initial_infected", [])
+    if not isinstance(initial, list):
+        raise ValueError("[topology] initial_infected must be a list of node names")
+    for name in initial:
+        if name not in nodes:
+            raise ValueError(f"initial_infected names unknown node '{name}'")
+    infection = _setting(data, "infection", "none")
+    if infection not in INFECTION_NAMES:
+        raise ValueError(
+            f"unknown infection '{infection}'; available: {', '.join(INFECTION_NAMES)}"
+        )
     return data
 
 
+def load_topology(name_or_path):
+    """Read, parse and validate a topology TOML configuration."""
+    path = find_topology_file(name_or_path)
+    with path.open("rb") as f:
+        data = tomllib.load(f)
+    return validate_topology(data)
+
+
+def _observer_commands(topo):
+    """One observer on every network. It reports and controls; it never forwards."""
+    first, *others = observer_interfaces(topo)
+    command = [
+        "podman", "run", "-d",
+        "--name", OBSERVER_NAME,
+        "--hostname", OBSERVER_NAME,
+        "--network", f"{first['network']}:ip={first['ip']}",
+        "-v", f"{OBSERVER_VOLUME}:/data:Z",
+        DEFAULT_IMAGE,
+        "python3", f"{AGENT_DIR}/observer.py",
+        "--host", "0.0.0.0",
+        "--db", OBSERVER_DB,
+        "--no-open-ui",
+        "--auto",
+        "--join-timeout", str(_setting(topo, "join_timeout", DEFAULT_JOIN_TIMEOUT)),
+        "--duration", str(_setting(topo, "duration", DEFAULT_DURATION)),
+    ]
+    for name in topo.get("nodes", {}):
+        command.extend(["--expect-node", name])
+    for first_node, second_node in get_links(topo):
+        command.extend(["--expect-link", f"{first_node}:{second_node}"])
+    commands = [command]
+    for other in others:
+        commands.append([
+            "podman", "network", "connect", "--ip", other["ip"], other["network"], OBSERVER_NAME,
+        ])
+    return commands
+
+
+def _node_arguments(topo, node_name):
+    """The messaging node command line: its own address, its links, its observer."""
+    nodes = topo["nodes"]
+    node, port = nodes[node_name], get_port(topo)
+    observer_ip = next(
+        iface["ip"] for iface in observer_interfaces(topo) if iface["network"] == node["network"]
+    )
+    arguments = [
+        "python3", f"{AGENT_DIR}/node.py",
+        "--node-id", node_name,
+        "--host", node["ip"],
+        "--listen-port", str(port),
+        "--observer", f"{observer_ip}:{OBSERVER_PORT}",
+        "--infection", _setting(topo, "infection", "none"),
+    ]
+    for linked in linked_nodes(topo, node_name):
+        arguments.extend(["--peer", f"{nodes[linked]['ip']}:{port}", "--allow-node-id", linked])
+    if node_name in _setting(topo, "initial_infected", []):
+        arguments.append("--initially-infected")
+    return arguments
+
+
 def generate_start_commands(topo):
-    """Generate the podman commands to start all networks, router, and nodes."""
+    """Generate the podman commands: networks, routers, observer, then nodes."""
     cmds = []
     exp_id = topo.get("topology", {}).get("experiment_id", "default")
 
@@ -118,7 +391,11 @@ def generate_start_commands(topo):
                 r_name,
             ])
 
-    # 3. Nodes
+    # 3. Observer (before the nodes, so they can register as soon as they start)
+    if topo.get("networks"):
+        cmds.extend(_observer_commands(topo))
+
+    # 4. Nodes
     for node_name, node in topo.get("nodes", {}).items():
         n_cmd = [
             "podman", "run", "-d",
@@ -134,17 +411,23 @@ def generate_start_commands(topo):
             n_cmd.extend(["-e", f"{k}={v}"])
         for v in node.get("volumes", []):
             n_cmd.extend(["-v", v])
-        n_cmd.append(node.get("image", "experiment-node:latest"))
+        n_cmd.append(node.get("image", DEFAULT_IMAGE))
+        n_cmd.extend(_node_arguments(topo, node_name))
         cmds.append(n_cmd)
 
     return cmds
 
 
 def generate_stop_commands(topo):
-    """Generate the podman commands to stop and remove all nodes, router, and networks."""
+    """Generate the podman commands to remove nodes, observer, routers and networks.
+
+    The observer's database volume is kept: it holds the experiment results.
+    """
     cmds = []
     for node_name in topo.get("nodes", {}):
         cmds.append(["podman", "rm", "-f", node_name])
+    if topo.get("networks"):
+        cmds.append(["podman", "rm", "-f", OBSERVER_NAME])
     for r in get_routers(topo):
         cmds.append(["podman", "rm", "-f", r.get("name", "boundary-router")])
     for net_name in topo.get("networks", {}):
@@ -176,6 +459,37 @@ def stop_topology(name_or_path, dry_run=False, runner=None):
     for c in cmds:
         run_fn(c)
     return cmds
+
+
+def _checked(command):
+    return subprocess.run(command, check=True, capture_output=True, text=True)
+
+
+def _unchecked(command):
+    return subprocess.run(command, check=False, capture_output=True, text=True)
+
+
+def run_topology(name_or_path, runner=None):
+    """Run one whole experiment: start, wait for the observer to finish, clean up.
+
+    Returns the observer's exit code (0 means the experiment ran). Containers
+    and networks are removed on every path, including when a step fails.
+    """
+    topo = load_topology(name_or_path)
+    try:
+        for command in generate_start_commands(topo):
+            (runner or _checked)(command)
+        waited = (runner or _checked)(["podman", "wait", OBSERVER_NAME])
+        try:
+            return int(str(waited.stdout).strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return 1
+    finally:
+        for command in generate_stop_commands(topo):
+            try:
+                (runner or _unchecked)(command)
+            except (OSError, subprocess.SubprocessError) as error:
+                print(f"Cleanup command failed: {' '.join(command)}: {error}", file=sys.stderr)
 
 
 def status_topology(name_or_path, runner=None):
@@ -269,7 +583,7 @@ def verify_topology(name_or_path, runner=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="CS 585 Podman Topology Manager")
-    parser.add_argument("action", choices=["start", "stop", "status", "verify"], help="Lifecycle action")
+    parser.add_argument("action", choices=["start", "stop", "run", "status", "verify"], help="Lifecycle action")
     parser.add_argument("topology", help="Topology name ('flat', 'segmented') or TOML file path")
     parser.add_argument("--dry-run", action="store_true", help="Print podman commands without executing")
     args = parser.parse_args(argv)
@@ -282,6 +596,19 @@ def main(argv=None):
                     print(" ".join(c))
             else:
                 print(f"Started topology '{args.topology}'.")
+        elif args.action == "run":
+            if args.dry_run:
+                topo = load_topology(args.topology)
+                for c in (
+                    generate_start_commands(topo)
+                    + [["podman", "wait", OBSERVER_NAME]]
+                    + generate_stop_commands(topo)
+                ):
+                    print(" ".join(c))
+                return 0
+            code = run_topology(args.topology)
+            print(f"Experiment on topology '{args.topology}' finished with observer exit code {code}.")
+            return code
         elif args.action == "stop":
             cmds = stop_topology(args.topology, dry_run=args.dry_run)
             if args.dry_run:

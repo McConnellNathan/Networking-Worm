@@ -1,0 +1,333 @@
+"""Topology rules for messaging: links, routability, observer placement, commands.
+
+Everything here is pure data or uses an inert runner. No Podman, no VM.
+"""
+
+import copy
+import subprocess
+
+import pytest
+
+from containers.topologies import manager
+from containers.topologies.manager import (
+    generate_start_commands,
+    generate_stop_commands,
+    get_links,
+    link_is_routable,
+    load_topology,
+    observer_interfaces,
+    run_topology,
+    validate_topology,
+)
+
+ALL_TOPOLOGIES = ("flat", "segmented", "dmz", "star", "chain", "diode", "ring",
+                  "enterprise", "purdue", "random_mesh")
+
+
+def two_networks(mode="filter", ports=(5000,), **router_extra):
+    """a,b on net-a; c on net-b; one router between them."""
+    return {
+        "topology": {"name": "t"},
+        "networks": {
+            "net-a": {"subnet": "10.0.1.0/24", "internal": True},
+            "net-b": {"subnet": "10.0.2.0/24", "internal": True},
+        },
+        "nodes": {
+            "a": {"network": "net-a", "ip": "10.0.1.10"},
+            "b": {"network": "net-a", "ip": "10.0.1.11"},
+            "c": {"network": "net-b", "ip": "10.0.2.10"},
+        },
+        "router": {
+            "name": "r1", "firewall_mode": mode, "allowed_ports": list(ports),
+            "interfaces": [{"network": "net-a", "ip": "10.0.1.1"},
+                           {"network": "net-b", "ip": "10.0.2.1"}],
+            **router_extra,
+        },
+    }
+
+
+def with_settings(topo, **settings):
+    topo = copy.deepcopy(topo)
+    topo["topology"].update(settings)
+    return topo
+
+
+def node_command(cmds, name):
+    return next(c for c in cmds if c[:3] == ["podman", "run", "-d"] and c[c.index("--name") + 1] == name)
+
+
+def flag_values(cmd, flag):
+    return [cmd[i + 1] for i, part in enumerate(cmd) if part == flag]
+
+
+# --- links -----------------------------------------------------------------
+
+def test_links_are_optional_and_declared_once_for_both_directions():
+    assert get_links(two_networks()) == []
+    topo = with_settings(two_networks(), links=[["a", "b"], ["b", "c"]])
+    assert get_links(topo) == [("a", "b"), ("b", "c")]
+
+
+@pytest.mark.parametrize("links, message", [
+    ([["a", "zzz"]], "unknown node"),
+    ([["a", "a"]], "itself"),
+    ([["a", "b"], ["b", "a"]], "duplicate"),
+    ([["a", "b", "c"]], "two node names"),
+    ("a-b", "list"),
+])
+def test_malformed_links_are_rejected_at_load(links, message):
+    with pytest.raises(ValueError, match=message):
+        validate_topology(with_settings(two_networks(), links=links))
+
+
+# --- routability -----------------------------------------------------------
+
+def test_same_network_is_routable_without_a_router():
+    assert link_is_routable(two_networks(mode="drop"), "a", "b")
+
+
+@pytest.mark.parametrize("mode, ports, expected", [
+    ("allow", [], True),
+    ("filter", [5000], True),
+    ("filter", [8080], False),
+    ("diode", [5000], False),
+    ("drop", [5000], False),
+])
+def test_router_firewall_mode_decides_cross_network_links(mode, ports, expected):
+    topo = two_networks(mode=mode, ports=ports)
+    assert link_is_routable(topo, "a", "c") is expected
+    assert link_is_routable(topo, "c", "a") is expected
+
+
+def test_filter_router_follows_a_custom_node_port():
+    topo = with_settings(two_networks(mode="filter", ports=[6000]), port=6000)
+    assert link_is_routable(topo, "a", "c")
+
+
+def test_multi_hop_needs_every_router_on_the_path_to_pass():
+    topo = two_networks(mode="allow")
+    del topo["router"]
+    topo["networks"]["net-c"] = {"subnet": "10.0.3.0/24", "internal": True}
+    topo["nodes"]["d"] = {"network": "net-c", "ip": "10.0.3.10"}
+    topo["routers"] = {
+        "r1": {"firewall_mode": "allow",
+               "interfaces": [{"network": "net-a", "ip": "10.0.1.1"}, {"network": "net-b", "ip": "10.0.2.1"}]},
+        "r2": {"firewall_mode": "allow",
+               "interfaces": [{"network": "net-b", "ip": "10.0.2.2"}, {"network": "net-c", "ip": "10.0.3.1"}]},
+    }
+    assert link_is_routable(topo, "a", "d")
+    topo["routers"]["r2"]["firewall_mode"] = "drop"
+    assert not link_is_routable(topo, "a", "d")
+    assert link_is_routable(topo, "a", "c")
+
+
+def test_unroutable_link_is_rejected_at_load():
+    topo = with_settings(two_networks(mode="diode"), links=[["a", "c"]])
+    with pytest.raises(ValueError, match="not routable"):
+        validate_topology(topo)
+
+
+# --- addresses and observer ------------------------------------------------
+
+def test_observer_takes_host_address_250_on_every_network():
+    assert observer_interfaces(two_networks()) == [
+        {"network": "net-a", "ip": "10.0.1.250"},
+        {"network": "net-b", "ip": "10.0.2.250"},
+    ]
+
+
+@pytest.mark.parametrize("change", [
+    lambda t: t["nodes"]["a"].update(ip="10.0.1.250"),
+    lambda t: t["router"]["interfaces"][1].update(ip="10.0.2.250"),
+    lambda t: t["networks"]["net-a"].update(gateway="10.0.1.250"),
+    lambda t: t["networks"]["net-a"].update(subnet="10.0.1.0/28"),
+])
+def test_observer_address_clash_or_small_subnet_is_rejected(change):
+    topo = two_networks()
+    change(topo)
+    if topo["networks"]["net-a"]["subnet"].endswith("/28"):
+        topo["nodes"]["a"]["ip"] = "10.0.1.2"
+        topo["nodes"]["b"]["ip"] = "10.0.1.3"
+    with pytest.raises(ValueError, match="observer"):
+        validate_topology(topo)
+
+
+@pytest.mark.parametrize("change, message", [
+    (lambda t: t["nodes"]["a"].update(ip="10.0.9.10"), "not inside"),
+    (lambda t: t["nodes"]["a"].update(network="nowhere"), "unknown network"),
+    (lambda t: t["nodes"]["a"].update(ip="8.8.8.8"), "not inside"),
+    (lambda t: t["nodes"].update(observer={"network": "net-a", "ip": "10.0.1.50"}), "reserved"),
+    (lambda t: t["networks"]["net-a"].update(subnet="8.8.8.0/24"), "private"),
+    (lambda t: t["nodes"]["a"].update(network_mode="host"), "host networking"),
+    (lambda t: t["nodes"]["a"].update(ports=["8080:80"]), "publishes ports"),
+    (lambda t: t["router"].update(ports=["8080:80"]), "publishes ports"),
+    (lambda t: t["networks"]["net-a"].update(internal=False), "internal=true"),
+])
+def test_bad_node_and_network_addresses_are_rejected(change, message):
+    topo = two_networks()
+    change(topo)
+    with pytest.raises(ValueError, match=message):
+        validate_topology(topo)
+
+
+@pytest.mark.parametrize("settings, message", [
+    ({"port": 0}, "port"),
+    ({"port": "5000"}, "port"),
+    ({"duration": 0}, "duration"),
+    ({"join_timeout": -1}, "join_timeout"),
+    ({"initial_infected": ["zzz"]}, "unknown node"),
+    ({"initial_infected": "a"}, "list"),
+    ({"infection": "does-not-exist"}, "unknown infection"),
+])
+def test_bad_experiment_settings_are_rejected(settings, message):
+    with pytest.raises(ValueError, match=message):
+        validate_topology(with_settings(two_networks(), **settings))
+
+
+@pytest.mark.parametrize("name", ALL_TOPOLOGIES)
+def test_every_shipped_topology_loads(name):
+    assert load_topology(name)["topology"]["name"] == name
+
+
+# --- generated commands ----------------------------------------------------
+
+def test_commands_run_in_order_networks_routers_observer_nodes():
+    cmds = generate_start_commands(load_topology("segmented"))
+    kinds = []
+    for c in cmds:
+        if c[:3] == ["podman", "network", "create"]:
+            kinds.append("network")
+        elif c[:3] == ["podman", "network", "connect"]:
+            kinds.append("connect-" + c[-1])
+        else:
+            kinds.append(c[c.index("--name") + 1])
+    assert kinds == ["network", "network", "boundary-router", "connect-boundary-router",
+                     "observer", "connect-observer", "node-a", "node-b", "node-c", "node-d"]
+
+
+def test_observer_container_listens_everywhere_but_cannot_forward_or_publish():
+    cmds = generate_start_commands(load_topology("segmented"))
+    observer = node_command(cmds, "observer")
+    text = " ".join(observer)
+    assert "NET_ADMIN" not in text and "ip_forward" not in text
+    assert "-p" not in observer and "--publish" not in observer and "--privileged" not in observer
+    assert "net-a:ip=10.0.1.250" in observer
+    assert ["podman", "network", "connect", "--ip", "10.0.2.250", "net-b", "observer"] in cmds
+    assert "experiment-observer-db:/data:Z" in observer
+    tail = observer[observer.index("python3"):]
+    assert tail[:2] == ["python3", "/app/agent/observer.py"]
+    assert flag_values(tail, "--host") == ["0.0.0.0"]
+    assert flag_values(tail, "--db") == ["/data/experiments.sqlite"]
+    assert "--no-open-ui" in tail and "--auto" in tail
+    assert flag_values(tail, "--expect-node") == ["node-a", "node-b", "node-c", "node-d"]
+    assert flag_values(tail, "--expect-link") == ["node-a:node-b", "node-b:node-c", "node-c:node-d"]
+    assert flag_values(tail, "--duration") == ["60"]
+    assert flag_values(tail, "--join-timeout") == ["60"]
+
+
+def test_each_node_dials_and_admits_exactly_its_linked_nodes():
+    cmds = generate_start_commands(load_topology("segmented"))
+    expected = {
+        "node-a": (["10.0.1.11:5000"], ["node-b"], "10.0.1.250:7000"),
+        "node-b": (["10.0.1.10:5000", "10.0.2.10:5000"], ["node-a", "node-c"], "10.0.1.250:7000"),
+        "node-c": (["10.0.1.11:5000", "10.0.2.11:5000"], ["node-b", "node-d"], "10.0.2.250:7000"),
+        "node-d": (["10.0.2.10:5000"], ["node-c"], "10.0.2.250:7000"),
+    }
+    for name, (peers, admitted, observer) in expected.items():
+        cmd = node_command(cmds, name)
+        tail = cmd[cmd.index("python3"):]
+        assert tail[:2] == ["python3", "/app/agent/node.py"]
+        assert flag_values(tail, "--node-id") == [name]
+        assert flag_values(tail, "--listen-port") == ["5000"]
+        assert flag_values(tail, "--peer") == peers
+        assert flag_values(tail, "--allow-node-id") == admitted
+        assert flag_values(tail, "--observer") == [observer]
+        assert flag_values(tail, "--host") == [cmd[cmd.index("--ip") + 1]]
+        assert "-p" not in cmd and "--privileged" not in cmd
+
+
+def test_unlinked_nodes_get_no_peers_and_admit_nobody():
+    cmds = generate_start_commands(validate_topology(two_networks()))
+    for name in "abc":
+        tail = node_command(cmds, name)
+        assert flag_values(tail, "--peer") == []
+        assert flag_values(tail, "--allow-node-id") == []
+
+
+def test_infection_and_initial_infected_reach_only_the_named_nodes():
+    topo = validate_topology(with_settings(
+        two_networks(), links=[["a", "b"]], infection="flood", initial_infected=["b"], duration=5))
+    cmds = generate_start_commands(topo)
+    for name in "abc":
+        cmd = node_command(cmds, name)
+        assert flag_values(cmd, "--infection") == ["flood"]
+        assert ("--initially-infected" in cmd) is (name == "b")
+    assert flag_values(node_command(cmds, "observer"), "--duration") == ["5"]
+
+
+def test_generated_node_arguments_are_accepted_by_the_node_cli():
+    """The manager and node.py must agree on flags; parse every generated command."""
+    import node
+    for name in ("flat", "segmented"):
+        for cmd in generate_start_commands(load_topology(name)):
+            if "/app/agent/node.py" in cmd:
+                args = node.parse_args(cmd[cmd.index("/app/agent/node.py") + 1:])
+                assert args.node_id == cmd[cmd.index("--name") + 1]
+
+
+def test_generated_observer_arguments_are_accepted_by_the_observer_cli():
+    import observer
+    for name in ("flat", "segmented"):
+        for cmd in generate_start_commands(load_topology(name)):
+            if "/app/agent/observer.py" in cmd:
+                args = observer.parse_args(cmd[cmd.index("/app/agent/observer.py") + 1:])
+                assert args.auto and args.host == "0.0.0.0"
+
+
+def test_stop_also_removes_the_observer_but_keeps_its_database_volume():
+    cmds = generate_stop_commands(load_topology("flat"))
+    assert ["podman", "rm", "-f", "observer"] in cmds
+    assert not any("volume" in c for c in cmds)
+    assert cmds.index(["podman", "rm", "-f", "observer"]) < cmds.index(["podman", "network", "rm", "flat-net"])
+
+
+# --- run: start, wait for the observer, always stop -------------------------
+
+def recording_runner(wait_stdout="0\n", fail_on=None):
+    executed = []
+
+    def runner(cmd):
+        executed.append(cmd)
+        if fail_on is not None and cmd[:len(fail_on)] == fail_on:
+            raise subprocess.CalledProcessError(125, cmd)
+        out = wait_stdout if cmd[:2] == ["podman", "wait"] else ""
+        return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+
+    return executed, runner
+
+
+def test_run_starts_waits_for_observer_then_stops_everything():
+    executed, runner = recording_runner()
+    assert run_topology("flat", runner=runner) == 0
+    topo = load_topology("flat")
+    start, stop = generate_start_commands(topo), generate_stop_commands(topo)
+    assert executed == start + [["podman", "wait", "observer"]] + stop
+
+
+def test_run_reports_the_observer_exit_code():
+    _, runner = recording_runner(wait_stdout="3\n")
+    assert run_topology("flat", runner=runner) == 3
+
+
+@pytest.mark.parametrize("fail_on", [["podman", "wait"], ["podman", "run"], ["podman", "network", "create"]])
+def test_run_always_issues_stop_commands_when_a_step_fails(fail_on):
+    executed, runner = recording_runner(fail_on=fail_on)
+    with pytest.raises(subprocess.CalledProcessError):
+        run_topology("flat", runner=runner)
+    stop = generate_stop_commands(load_topology("flat"))
+    assert executed[-len(stop):] == stop
+
+
+def test_cli_run_returns_nonzero_when_the_experiment_aborts(monkeypatch, capsys):
+    monkeypatch.setattr(manager, "run_topology", lambda name: 3)
+    assert manager.main(["run", "flat"]) == 3

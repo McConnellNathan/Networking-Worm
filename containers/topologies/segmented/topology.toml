@@ -4,6 +4,11 @@
 name = "segmented"
 description = "Two-subnet segmented internal network with router/firewall boundary"
 experiment_id = "default"
+# Messaging: every link is two-way. No link, no connection in either direction.
+links = [["node-a", "node-b"], ["node-b", "node-c"], ["node-c", "node-d"]]
+infection = "flood"
+initial_infected = ["node-a"]
+duration = 60
 
 [networks.net-a]
 subnet = "10.0.1.0/24"

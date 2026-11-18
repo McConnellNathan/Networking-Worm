@@ -1,5 +1,20 @@
 # Minimal, reproducible container image for CS 585 experimental nodes.
 # Pinned to alpine:3.20.3 for minimal footprint (~50 MB) and fast multi-node startup.
+#
+# Build context is the REPOSITORY ROOT, because the messaging code lives there:
+#   podman build -f containers/node/Containerfile -t experiment-node:latest .
+# The same image runs every node and the observer.
+
+# --- Build stage: compile the C infections. The compiler stays in this stage. ---
+FROM docker.io/library/alpine:3.20.3 AS build
+RUN apk add --no-cache build-base
+COPY infections/ /src/
+RUN mkdir -p /out && \
+    for source in /src/*.c; do \
+        cc -O2 -Wall -Werror -static -o "/out/$(basename "$source" .c)" "$source" || exit 1; \
+    done
+
+# --- Runtime stage ---
 FROM docker.io/library/alpine:3.20.3
 
 # Install Python 3 and basic networking diagnostics
@@ -18,15 +33,21 @@ RUN addgroup -g 1000 nodeuser && \
 # Grant ping permissions for non-root users
 RUN chmod 4755 /bin/ping 2>/dev/null || true
 
-# Create experiment workspace and log directory
-RUN mkdir -p /app/agent /app/config /var/log/experiment && \
-    chown -R nodeuser:nodeuser /app /var/log/experiment
+# Create experiment workspace, log directory, and the observer database directory
+RUN mkdir -p /app/agent /app/config /var/log/experiment /data && \
+    chown -R nodeuser:nodeuser /app /var/log/experiment /data
 
 WORKDIR /app
 
 # Copy entrypoint script
-COPY --chown=nodeuser:nodeuser entrypoint.py /app/entrypoint.py
+COPY --chown=nodeuser:nodeuser containers/node/entrypoint.py /app/entrypoint.py
 RUN chmod 0755 /app/entrypoint.py
+
+# Bake in the messaging code. It is part of the image and is never sent between nodes.
+COPY --chown=nodeuser:nodeuser node.py observer.py observer_ui.html /app/agent/
+COPY --chown=nodeuser:nodeuser protocol/ /app/agent/protocol/
+COPY --chown=nodeuser:nodeuser infections/ /app/agent/infections/
+COPY --from=build --chown=nodeuser:nodeuser /out/ /app/agent/infections/bin/
 
 # Run as non-root user inside container namespace
 USER nodeuser:nodeuser
