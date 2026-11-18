@@ -44,7 +44,7 @@ COPY --chown=nodeuser:nodeuser containers/node/entrypoint.py /app/entrypoint.py
 RUN chmod 0755 /app/entrypoint.py
 
 # Bake in the messaging code. It is part of the image and is never sent between nodes.
-COPY --chown=nodeuser:nodeuser node.py observer.py experiment_names.py observer_ui.html /app/agent/
+COPY --chown=nodeuser:nodeuser node.py observer.py experiment_names.py experiment_library.py observer_ui.html /app/agent/
 COPY --chown=nodeuser:nodeuser protocol/ /app/agent/protocol/
 COPY --chown=nodeuser:nodeuser infections/ /app/agent/infections/
 COPY --from=build --chown=nodeuser:nodeuser /out/ /app/agent/infections/bin/

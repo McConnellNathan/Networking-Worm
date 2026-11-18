@@ -30,7 +30,7 @@ VALID_TOPOLOGIES = (
 )
 # Copied into the guest next to containers/ and baked into the node image.
 AGENT_SOURCES = (
-    "node.py", "observer.py", "experiment_names.py", "observer_ui.html", "protocol", "infections",
+    "node.py", "observer.py", "experiment_names.py", "experiment_library.py", "observer_ui.html", "protocol", "infections",
 )
 # Rootless Podman cannot build inside virt-customize's chroot, so the images are
 # built on the host and loaded in the guest at every experiment boot (ADR 0004).

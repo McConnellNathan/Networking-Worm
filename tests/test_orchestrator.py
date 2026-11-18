@@ -320,7 +320,7 @@ min_disk_gb = 1
         self.assertIn(f"--copy-in {archive}:/var/lib/containment", virt)
         self.assertIn("--chmod 0644:/var/lib/containment/images.tar", virt)
         self.assertLess(virt.index(archive), virt.index("python3 /root/guest_control.py provision"))
-        for name in ("node.py", "observer.py", "experiment_names.py", "observer_ui.html",
+        for name in ("node.py", "observer.py", "experiment_names.py", "experiment_library.py", "observer_ui.html",
                      "protocol", "infections"):
             self.assertIn(f"{repo / name}:/root/", virt)
 

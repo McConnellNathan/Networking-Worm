@@ -76,3 +76,35 @@ def test_other_os_errors_are_not_disguised_as_a_busy_port(tmp_path, monkeypatch)
     monkeypatch.setattr(replay.observer, "main", denied)
     with pytest.raises(PermissionError):
         replay.main(["--library", str(library)])
+
+
+# --- The replay holds the library open, so clearing it is refused ---------------------
+
+import experiment_library  # noqa: E402
+
+
+def test_the_replay_holds_the_shared_library_lock_while_the_observer_runs(tmp_path, monkeypatch):
+    experiments = tmp_path / "experiments"
+    experiments.mkdir()
+    (experiments / "library.sqlite").write_bytes(b"")
+    seen = {}
+
+    def observe(argv):
+        seen["clear_refused"] = experiment_library.try_exclusive(experiments) is None
+        return 0
+
+    monkeypatch.setattr(replay.observer, "main", observe)
+    assert replay.main(["--library", str(experiments / "library.sqlite")]) == 0
+    assert seen["clear_refused"] is True
+    with experiment_library.try_exclusive(experiments) as lock:
+        assert lock is not None  # released once the observer returns
+
+
+def test_a_replay_started_while_the_library_is_being_cleared_says_so(tmp_path, monkeypatch, capsys):
+    experiments = tmp_path / "experiments"
+    experiments.mkdir()
+    (experiments / "library.sqlite").write_bytes(b"")
+    serve_nothing(monkeypatch)
+    with experiment_library.try_exclusive(experiments):
+        assert replay.main(["--library", str(experiments / "library.sqlite")]) == 1
+    assert "being cleared" in capsys.readouterr().err

@@ -121,13 +121,14 @@ def _reconcile_columns(library, table, columns):
     return ",".join(column if column in source else f"NULL AS {column}" for column in wanted)
 
 
-def merge_into_library(run_db, library_db):
+def merge_into_library(run_db, library_db, output_root=None):
     """Add the experiments in ``run_db`` that the library does not hold yet.
 
     Returns the ids that were added. Running it again adds nothing. Rows
     already in the library are never updated or deleted, and ``run_db`` is
     opened read-only. Every run in the library without a name gets its
-    default one (see ``experiment_names``); existing names are kept.
+    default one (see ``experiment_names``), skipping a name whose folder already
+    exists under ``output_root``; existing names are kept.
     """
     source = _read_only_uri(run_db)
     library_db = Path(library_db)
@@ -157,7 +158,7 @@ def merge_into_library(run_db, library_db):
                         (run_id,),
                     )
             # Names live apart from the merged tables and are only ever added here.
-            experiment_names.name_unnamed_experiments(library)
+            experiment_names.name_unnamed_experiments(library, output_root)
         return new
     except sqlite3.Error as error:
         raise ResultsError(f"Could not merge {run_db} into {library_db}: {error}") from error

@@ -24,6 +24,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+import experiment_names  # noqa: E402
 from containers.topologies import manager  # noqa: E402
 from containment.host import orchestrator, results  # noqa: E402
 from containment.verify_isolation import verify_isolation  # noqa: E402
@@ -46,7 +47,9 @@ def sync_results(experiments_dir, disk):
         # Nothing ran, so there is nothing to sync and nothing a reset could erase.
         (experiments_dir / UNSYNCED_MARKER).unlink(missing_ok=True)
         raise
-    new_runs = results.merge_into_library(database, library)
+    # A kept output folder (say, a deleted experiment's) is never taken over by a new name.
+    new_runs = results.merge_into_library(
+        database, library, output_root=experiment_names.default_output_root())
     (experiments_dir / UNSYNCED_MARKER).unlink(missing_ok=True)
     return folder, database, new_runs, library
 

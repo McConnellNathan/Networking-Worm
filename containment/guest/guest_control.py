@@ -21,7 +21,7 @@ DEFAULT_TOPOLOGY_FILE = Path("/etc/containment/topology")
 # topology manager can run from it.
 GUEST_PROJECT_DIR = Path("/home/experiment/project")
 AGENT_SOURCES = (
-    "node.py", "observer.py", "experiment_names.py", "observer_ui.html", "protocol", "infections",
+    "node.py", "observer.py", "experiment_names.py", "experiment_library.py", "observer_ui.html", "protocol", "infections",
 )
 
 # The host builds the images and copies them in as one archive (ADR 0004).

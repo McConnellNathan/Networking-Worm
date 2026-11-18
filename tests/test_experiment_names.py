@@ -267,3 +267,72 @@ def test_oversized_snapshot_is_rejected(replay, monkeypatch):
 def test_snapshot_without_the_token_is_forbidden(replay):
     assert replay.snapshot("run-1", 0, "svg", SVG, token=False)[0] == 403
     assert not replay.output.exists()
+
+
+# --- A kept output folder reserves its slug -------------------------------------------
+
+
+def test_default_naming_skips_a_slug_whose_output_folder_exists(tmp_path):
+    import sqlite3
+    from datetime import datetime
+    names = results.experiment_names
+    started = datetime(2026, 11, 18, 10, 0, 0).timestamp()
+    # A deleted experiment's analysis output is kept on disk.
+    (tmp_path / "output" / "flat-2026-11-18-10-00-00").mkdir(parents=True)
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE runs (id TEXT PRIMARY KEY, topology TEXT, started REAL)")
+    db.execute("INSERT INTO runs VALUES ('a','flat',?)", (started,))
+    names.name_unnamed_experiments(db, output_root=tmp_path / "output")
+    assert db.execute("SELECT name FROM experiment_names").fetchone() == (
+        "flat 2026-11-18 10:00:00 (2)",)
+
+
+def test_output_folder_lookup_skips_an_existing_folder_for_an_unnamed_experiment(tmp_path):
+    import sqlite3
+    names = results.experiment_names
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE runs (id TEXT PRIMARY KEY, topology TEXT, started REAL)")
+    db.execute("INSERT INTO runs VALUES ('a','ring',0)")
+    taken = tmp_path / names.slugify(names.default_name("ring", 0))
+    taken.mkdir()
+    name, folder = names.output_folder(db, "a", tmp_path)
+    assert name.endswith(" (2)") and folder != taken
+
+
+def test_the_merge_passes_the_output_root_through(tmp_path):
+    run_db = make_run_db(tmp_path / "one.sqlite", "run-1", topology="ring")
+    import sqlite3
+    with sqlite3.connect(run_db) as db:
+        started = db.execute("SELECT started FROM runs").fetchone()[0]
+    names = results.experiment_names
+    (tmp_path / "output" / names.slugify(names.default_name("ring", started))).mkdir(parents=True)
+    library = tmp_path / "experiments" / "library.sqlite"
+    results.merge_into_library(run_db, library, output_root=tmp_path / "output")
+    with sqlite3.connect(library) as db:
+        assert db.execute("SELECT name FROM experiment_names").fetchone()[0].endswith(" (2)")
+
+
+def test_the_default_output_root_is_output_under_the_current_directory(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert results.experiment_names.default_output_root() == tmp_path / "output"
+
+
+def test_sync_names_new_experiments_around_kept_output_folders(tmp_path, monkeypatch):
+    from containment import run_experiment
+    run_db = make_run_db(tmp_path / "vm.sqlite", "run-1", topology="ring")
+    import sqlite3
+    with sqlite3.connect(run_db) as db:
+        started = db.execute("SELECT started FROM runs").fetchone()[0]
+    names = results.experiment_names
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "output" / names.slugify(names.default_name("ring", started))).mkdir(parents=True)
+
+    def copy_out(disk, folder):
+        folder.mkdir(parents=True)
+        (folder / "experiments.sqlite").write_bytes(run_db.read_bytes())
+        return folder / "experiments.sqlite"
+
+    monkeypatch.setattr(run_experiment.results, "copy_out", copy_out)
+    *_, library = run_experiment.sync_results(tmp_path / "experiments", "disk.qcow2")
+    with sqlite3.connect(library) as db:
+        assert db.execute("SELECT name FROM experiment_names").fetchone()[0].endswith(" (2)")

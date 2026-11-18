@@ -98,6 +98,7 @@
         <label for="renameInput">Name</label>
         <input id="renameInput" type="text" maxlength="120" autocomplete="off" placeholder="Select an experiment" disabled>
         <button id="renameSave" type="submit" disabled>Rename</button>
+        <button id="deleteExperiment" type="button" disabled>Delete</button>
       </form>
       <div class="controls">
         <button id="play" disabled>Play</button>
@@ -115,7 +116,7 @@
     const $ = id => document.getElementById(id);
     const observerToken = '__OBSERVER_TOKEN__';
     const svg = $('graph'), NS = 'http://www.w3.org/2000/svg';
-    let runNames = {}, renamedFor = '';
+    let runNames = {}, runOrder = [], renamedFor = '';
     let selected = '', run = null, frame = 0, playing = null;
     let replayNodes = {}, experimentCount = 0, exiting = false;
     const playButtons = ['headerPlay', 'play'];  // header and replay panel: one replay state
@@ -290,6 +291,7 @@
         const runs=await response.json();
         experimentCount=runs.length;
         runNames=Object.fromEntries(runs.map(item=>[item.id,item.name||'']));
+        runOrder=runs.map(item=>item.id);
         const options=[new Option(experimentCount?'Choose an experiment…':'No experiments yet',''), ...runs.map(item=>new Option(
           (item.name||item.id.slice(0,12))+' · '+item.status+' · '+new Date(item.started*1000).toLocaleString(),item.id))];
         $('runs').replaceChildren(...options);
@@ -302,7 +304,7 @@
     // The name box follows the chosen experiment; the poll leaves it alone while it is being edited.
     function syncRenameBox() {
       const input=$('renameInput');
-      input.disabled=!selected; $('renameSave').disabled=!selected;
+      input.disabled=!selected; $('renameSave').disabled=!selected; $('deleteExperiment').disabled=!selected;
       input.placeholder=selected?'Experiment name':'Select an experiment';
       if (!selected) { input.value=''; renamedFor=''; }
       else if (renamedFor!==selected || document.activeElement!==input) { input.value=runNames[selected]||''; renamedFor=selected; }
@@ -321,6 +323,29 @@
         await refresh();
         $('status').textContent='Renamed to '+body.name;
       } catch(error) { $('status').textContent='Not renamed: '+error.message; }
+    }
+    // Deleting is permanent: the recorded history and its unneeded raw copy go, the output folder stays.
+    async function deleteExperiment() {
+      if (!selected) return;
+      const id=selected, name=runNames[id]||id.slice(0,12);
+      if (!confirm('Delete "'+name+'"? Its recorded history is removed for good; its output folder is kept.')) return;
+      // The neighbour in the list as it stood: the next one, or the one before the last.
+      const position=runOrder.indexOf(id), neighbours=[...runOrder.slice(position+1), ...runOrder.slice(0,position).reverse()];
+      try {
+        const response=await fetch('/api/experiments/'+encodeURIComponent(id)+'/delete',{method:'POST',
+          headers:{'X-Observer-Token':observerToken}});
+        const body=await response.json();
+        if (!response.ok) throw Error(body.error||'Delete failed');
+        stopPlayback(); selected=''; run=null;
+        await refresh();
+        const next=neighbours.find(other=>runOrder.includes(other))||'';
+        selected=next; renamedFor=''; $('runs').value=next; syncRenameBox();
+        await loadRun(next);
+        const removed=body.raw_copies.removed, kept=body.raw_copies.kept;
+        $('status').textContent='Deleted '+name+'; its output folder kept'+
+          (removed.length?'; raw copy removed: '+removed.join(', '):'')+
+          (kept.length?'; raw copies kept: '+kept.join(', '):'')+'.';
+      } catch(error) { $('status').textContent='Not deleted: '+error.message; }
     }
     // A snapshot is the graph exactly as drawn, made standalone: its own background and a caption naming the moment.
     function snapshotSvg(name, at) {
@@ -385,6 +410,7 @@
     }
     $('exit').addEventListener('click',()=>{if(confirm('Exit observer and ask all connected nodes to stop?')) exitObserver();});
     $('renameForm').addEventListener('submit',renameExperiment);
+    $('deleteExperiment').addEventListener('click',()=>{ deleteExperiment(); });
     $('exportMenu').addEventListener('click',()=>showExportMenu($('exportItems').hidden));
     $('exportSnapshot').addEventListener('click',()=>{ exportSnapshot(); });
     document.addEventListener('click',event=>{

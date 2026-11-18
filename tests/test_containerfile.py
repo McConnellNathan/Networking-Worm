@@ -46,7 +46,7 @@ class ContainerfileTests(unittest.TestCase):
 
     def test_messaging_code_is_baked_into_the_image(self):
         runtime = " ".join(self.runtime_stage())
-        for source in ("node.py", "observer.py", "experiment_names.py", "observer_ui.html",
+        for source in ("node.py", "observer.py", "experiment_names.py", "experiment_library.py", "observer_ui.html",
                        "protocol/", "infections/"):
             self.assertIn(source, runtime, f"{source} must be copied into the image")
         self.assertIn("/app/agent/", runtime)

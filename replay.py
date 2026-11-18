@@ -9,7 +9,8 @@ Usage:
   make replays
 
 Stops on the UI's Exit button, Ctrl-C, or after --idle-exit seconds (default
-300) with no browser window polling the UI.
+300) with no browser window polling the UI. While it runs it holds the library
+open (a shared lock), so `make clear-experiments` refuses until it exits.
 """
 
 import argparse
@@ -17,6 +18,7 @@ import errno
 import sys
 from pathlib import Path
 
+import experiment_library
 import observer
 
 # The UI polls every second while open; a hidden browser tab may poll only once a
@@ -44,9 +46,25 @@ def main(argv=None):
     args = parser.parse_args(argv)
     args.library = args.library.absolute()
     if not args.library.is_file():
-        print(f"No experiments yet ({args.library} does not exist). Run one first: make experiment",
-              file=sys.stderr)
+        return _no_experiments(args.library)
+    try:
+        with experiment_library.hold_shared(args.library.parent):
+            # It may have been cleared between the check above and taking the lock.
+            if not args.library.is_file():
+                return _no_experiments(args.library)
+            return _serve(args)
+    except experiment_library.LibraryBusy as error:
+        print(f"Cannot open the library: {error}.", file=sys.stderr)
         return 1
+
+
+def _no_experiments(library):
+    print(f"No experiments yet ({library} does not exist). Run one first: make experiment",
+          file=sys.stderr)
+    return 1
+
+
+def _serve(args):
     # A replay receives no node reports, so its report listener takes any free port
     # (0): a leftover replay or observer on 7000 can never block it.
     forwarded = ["--db", str(args.library), "--report-port", "0",

@@ -225,7 +225,7 @@ class GuestControlTests(unittest.TestCase):
         """The topology manager runs from the guest's copy of the project."""
         project = self.root / "home" / "experiment" / "project"
         self.provision_into(project)
-        for item in ("node.py", "observer.py", "experiment_names.py", "observer_ui.html",
+        for item in ("node.py", "observer.py", "experiment_names.py", "experiment_library.py", "observer_ui.html",
                      "protocol/validation.py",
                      "infections/flood.c", "containers/node/Containerfile",
                      "containers/topologies/manager.py"):

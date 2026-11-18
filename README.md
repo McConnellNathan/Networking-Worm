@@ -38,6 +38,11 @@ make provision
 # Replay every past experiment in the observer UI (any free port; the address is printed)
 make replays                        # or: python3 replay.py
 
+# Clear the library: delete every experiment (library.sqlite and runs/). Lists what it
+# removes and asks first (YES=1 skips the prompt). Keeps ./output/ and any experiment
+# still waiting on the VM disk. Refuses while a replay is open.
+make clear-experiments
+
 # Undo the setup. Both list what they remove and ask first (YES=1 skips the prompt).
 # Neither touches ./experiments.
 make clean       # VM domain, VM disks + gold snapshot, base image, host Podman images.
@@ -54,7 +59,11 @@ their `0644` mode in place.
 Experiment data lives in `./experiments/` in the directory you run the commands from. Each
 experiment's raw database is kept in `experiments/runs/<timestamp>/` and merged into
 `experiments/library.sqlite`. Nothing is overwritten. Use `--experiments-dir` (run) and
-`--library` (replay) to point somewhere else. There is no live view: in experiment mode
+`--library` (replay) to point somewhere else. Delete one experiment with **Delete** in the
+replay UI: its recorded history leaves the library and its raw copy is removed once no other
+experiment in the library needs it, while its analysis output in `./output/<name>/` is kept (and
+no later experiment takes over that folder). `make clear-experiments` deletes them all. Both are
+permanent. There is no live view: in experiment mode
 the VM has no network interface, so experiments are viewed by replay only.
 
 A replay stops when you click **Exit** in the UI, press Ctrl-C, or leave it for 5 minutes with no
@@ -62,7 +71,8 @@ browser window open (`--idle-exit SECONDS`, `0` = never). It serves the UI on an
 prints the address and opens it; `--http-port PORT` pins a fixed port instead.
 
 The host needs the libguestfs tools (`virt-copy-out`, `virt-customize`) and Podman. After changing
-`node.py`, `observer.py`, `protocol/` or `infections/`, re-provision the VM
+`node.py`, `observer.py`, `experiment_names.py`, `experiment_library.py`, `protocol/` or
+`infections/`, re-provision the VM
 (`make provision`), because the code is baked into the node image and every experiment
 starts from the gold snapshot.
 

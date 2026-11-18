@@ -16,6 +16,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from xml.etree import ElementTree
 
+import experiment_library
 import experiment_names
 from protocol.validation import allow_addresses, endpoint, identity
 
@@ -285,6 +286,11 @@ class ExperimentStore:
         with self._lock:
             return experiment_names.rename(self._db, run_id, name, output_root)
 
+    def delete(self, run_id, experiments_dir):
+        """Delete an experiment and prune its raw copy; see ``experiment_library.delete_experiment``."""
+        with self._lock:
+            return experiment_library.delete_experiment(self._db, run_id, experiments_dir)
+
     def save_snapshot(self, run_id, event, fmt, data, output_root):
         """Write one snapshot into the experiment's output folder; return ``(name, path)``.
 
@@ -436,10 +442,14 @@ class ExperimentAborted(RuntimeError):
 class ObserverService:
     """Report listener, unattended experiment runner, and loopback HTTP replay API.
 
-    The HTTP API reads saved experiments and offers three controls: Exit
-    (``POST /api/shutdown``), rename (``POST /api/experiments/<id>/name``) and
-    snapshot export (``POST /api/experiments/<id>/snapshot?event=<n>&format=svg|png``),
-    which writes into that experiment's own output folder.
+    The HTTP API reads saved experiments and offers four controls, each needing
+    the control token: Exit (``POST /api/shutdown``), rename
+    (``POST /api/experiments/<id>/name``), snapshot export
+    (``POST /api/experiments/<id>/snapshot?event=<n>&format=svg|png``), which
+    writes into that experiment's own output folder, and delete
+    (``POST /api/experiments/<id>/delete``), which removes the experiment's
+    recorded history and its no-longer-needed raw copy under ``experiments_dir``
+    but keeps its output folder.
     Experiments start and end only through ``run_unattended`` (``--auto``).
     """
 
@@ -455,6 +465,7 @@ class ObserverService:
         preflight_quiet_seconds=5,
         start_timeout=3,
         output_root=None,
+        experiments_dir=None,
     ):
         self.address = endpoint(host, port, allow_zero=True)
         # Nodes report from other networks, but the replay UI and its Exit
@@ -474,7 +485,13 @@ class ObserverService:
         self.start_timeout = start_timeout
         self.store = ExperimentStore(db_path)
         # Analysis outputs, one folder per experiment name; a rename moves its folder.
-        self.output_root = Path.cwd() / "output" if output_root is None else Path(output_root)
+        self.output_root = (
+            experiment_names.default_output_root() if output_root is None else Path(output_root)
+        )
+        # Where the library's raw copies live (runs/); a delete prunes them.
+        self.experiments_dir = (
+            Path(db_path).parent if experiments_dir is None else Path(experiments_dir)
+        )
         self._lock = threading.RLock()
         self._condition = threading.Condition(self._lock)
         self._nodes = {}
@@ -1262,6 +1279,8 @@ class ObserverService:
                     return self.rename(parts[2])
                 if len(parts) == 4 and parts[:2] == ["api", "experiments"] and parts[3] == "snapshot":
                     return self.snapshot(parts[2], parse_qs(urlparse(self.path).query))
+                if len(parts) == 4 and parts[:2] == ["api", "experiments"] and parts[3] == "delete":
+                    return self.delete(parts[2])
                 if path != "/api/shutdown":
                     return self.respond(404, {"error": "not found"})
                 result = service.shutdown()
@@ -1290,6 +1309,21 @@ class ObserverService:
                 except experiment_names.OutputFolderError as error:
                     return self.respond(500, {"error": str(error)})
                 self.respond(200, {"id": run_id, "name": name})
+
+            def delete(self, run_id):
+                # Under the service lock, so the run cannot start ending meanwhile.
+                with service._lock:
+                    if run_id in (service._active_run, service._ending_run):
+                        return self.respond(409, {
+                            "error": "the experiment is still running or ending; "
+                                     "delete it once it has finished"})
+                    try:
+                        raw_copies = service.store.delete(run_id, service.experiments_dir)
+                    except experiment_names.UnknownExperiment:
+                        return self.respond(404, {"error": "experiment not found"})
+                    except (sqlite3.Error, OSError) as error:
+                        return self.respond(500, {"error": f"not deleted: {error}"})
+                self.respond(200, {"id": run_id, "raw_copies": raw_copies})
 
             def snapshot(self, run_id, query):
                 try:

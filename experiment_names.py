@@ -26,6 +26,15 @@ class OutputFolderError(Exception):
     """The output folder could not be moved; the message says what was left where."""
 
 
+def default_output_root():
+    """``./output`` under the current directory, resolved when called.
+
+    Analysis output lives here, one folder per experiment name. The observer
+    and the post-experiment sync share this one default.
+    """
+    return Path.cwd() / "output"
+
+
 def ensure_table(db):
     """Create the ``experiment_names`` table in ``db`` (an open sqlite3 connection)."""
     db.execute(
@@ -48,31 +57,37 @@ def _slug_holders(db, slug):
     }
 
 
-def _unused(db, base):
+def _unused(db, base, output_root=None):
     """``base``, or ``base (2)``, ``base (3)``... whichever no experiment holds yet.
 
-    A name is held when an experiment has it or has a name with the same output folder.
+    A name is held when an experiment has it or has a name with the same output
+    folder, or when that folder already exists under ``output_root`` (a deleted
+    experiment's kept analysis output reserves its folder).
     """
     name, number = base, 1
     while db.execute(
         "SELECT 1 FROM experiment_names WHERE name=?", (name,)
-    ).fetchone() or _slug_holders(db, slugify(name)):
+    ).fetchone() or _slug_holders(db, slugify(name)) or (
+        output_root is not None and os.path.lexists(Path(output_root) / slugify(name))
+    ):
         number += 1
         name = f"{base} ({number})"
     return name
 
 
-def _assign_default(db, run_id, topology, started):
+def _assign_default(db, run_id, topology, started, output_root=None):
     """Store and return the default name for ``run_id``; the caller commits."""
-    name = _unused(db, default_name(topology, started))
+    name = _unused(db, default_name(topology, started), output_root)
     db.execute("INSERT INTO experiment_names(run_id,name) VALUES (?,?)", (run_id, name))
     return name
 
 
-def name_unnamed_experiments(db):
+def name_unnamed_experiments(db, output_root=None):
     """Give every experiment without a name its default one, oldest first.
 
-    Existing names are never changed, so calling it again does nothing.
+    A default name whose folder already exists under ``output_root`` is skipped
+    for the next free one. Existing names are never changed, so calling it again
+    does nothing.
     """
     ensure_table(db)
     unnamed = db.execute(
@@ -80,7 +95,7 @@ def name_unnamed_experiments(db):
         "WHERE id NOT IN (SELECT run_id FROM experiment_names) ORDER BY started, id"
     ).fetchall()
     for run_id, topology, started in unnamed:
-        _assign_default(db, run_id, topology, started)
+        _assign_default(db, run_id, topology, started, output_root)
 
 
 def slugify(name):
@@ -160,8 +175,8 @@ def rename(db, run_id, name, output_root):
 def output_folder(db, run_id, output_root):
     """The folder that holds experiment ``run_id``'s analysis outputs.
 
-    An experiment without a name is first given its default one, which is
-    committed. Raises ``UnknownExperiment`` for an unknown ID and
+    An experiment without a name is first given its default one (skipping any
+    whose folder already exists), which is committed. Raises ``UnknownExperiment`` for an unknown ID and
     ``NameRejected`` when another experiment's name gives the same folder
     (possible only for names stored before folders had to differ). The folder is
     not created.
@@ -177,7 +192,7 @@ def output_folder(db, run_id, output_root):
     topology, started, name = row
     if name is None:
         try:
-            name = _assign_default(db, run_id, topology, started)
+            name = _assign_default(db, run_id, topology, started, output_root)
             db.commit()
         except BaseException:
             db.rollback()

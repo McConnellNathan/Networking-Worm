@@ -274,3 +274,94 @@ def test_saved_experiment_list_and_replay_routes_still_serve(tmp_path):
         assert get(f'/{run}/frame?before=1')['a']['health'] == 'infected'
     finally:
         service.close()
+
+
+# --- Deleting an experiment through the replay API ------------------------------------
+
+
+@pytest.fixture
+def library_replay(tmp_path):
+    """A replay over experiments/library.sqlite holding run-1 and run-2, each with a raw copy."""
+    import sqlite3
+
+    from containment.host import results
+    from observer import ObserverService
+    from tests.test_results import make_run_db
+
+    experiments = tmp_path / 'experiments'
+    library = experiments / 'library.sqlite'
+    for stamp, run_id in (('20261118-100000', 'run-1'), ('20261118-110000', 'run-2')):
+        folder = experiments / 'runs' / stamp
+        folder.mkdir(parents=True)
+        results.merge_into_library(make_run_db(folder / 'experiments.sqlite', run_id), library)
+    service = ObserverService(db_path=library, port=0, http_port=0, output_root=tmp_path / 'output')
+    service.start()
+
+    class Replay:
+        base = f'http://127.0.0.1:{service.http_address[1]}'
+
+        def __init__(self):
+            self.service, self.experiments = service, experiments
+
+        def delete(self, run_id, *, token=True):
+            headers = {'X-Observer-Token': service.control_token} if token else {}
+            request = Request(f'{self.base}/api/experiments/{run_id}/delete', method='POST',
+                              headers=headers)
+            try:
+                with urlopen(request, timeout=2) as response:
+                    return response.status, json.load(response)
+            except HTTPError as error:
+                return error.code, json.load(error)
+
+        def rows(self, run_id):
+            with sqlite3.connect(library) as db:
+                return [db.execute(f'SELECT count(*) FROM {table} WHERE {key}=?', (run_id,)).fetchone()[0]
+                        for table, key in (('runs', 'id'), ('participants', 'run_id'),
+                                           ('events', 'run_id'), ('experiment_names', 'run_id'))]
+
+    try:
+        yield Replay()
+    finally:
+        service.close()
+
+
+def test_delete_without_the_token_is_forbidden(library_replay):
+    assert library_replay.delete('run-1', token=False)[0] == 403
+    assert library_replay.rows('run-1') == [1, 1, 4, 1]
+
+
+def test_deleting_an_unknown_experiment_is_not_found(library_replay):
+    assert library_replay.delete('nope') == (404, {'error': 'experiment not found'})
+
+
+def test_the_active_or_ending_experiment_cannot_be_deleted(library_replay):
+    library_replay.service._active_run = 'run-1'
+    status, body = library_replay.delete('run-1')
+    assert status == 409 and 'still running' in body['error']
+    library_replay.service._active_run = None
+    library_replay.service._ending_run = 'run-1'
+    assert library_replay.delete('run-1')[0] == 409
+    assert library_replay.rows('run-1') == [1, 1, 4, 1]
+    library_replay.service._ending_run = None
+
+
+def test_a_delete_removes_the_rows_and_raw_copy_and_reports_them(library_replay):
+    status, body = library_replay.delete('run-1')
+    assert status == 200
+    assert body == {'id': 'run-1', 'raw_copies': {'removed': ['20261118-100000'],
+                                                  'kept': ['20261118-110000']}}
+    assert library_replay.rows('run-1') == [0, 0, 0, 0]
+    assert library_replay.rows('run-2') == [1, 1, 4, 1]
+    assert not (library_replay.experiments / 'runs' / '20261118-100000').exists()
+    with urlopen(library_replay.base + '/api/experiments', timeout=2) as response:
+        assert [run['id'] for run in json.load(response)] == ['run-2']
+
+
+def test_the_experiments_folder_defaults_to_the_librarys_parent(tmp_path):
+    from observer import ObserverService
+
+    service = ObserverService(db_path=tmp_path / 'lib' / 'library.sqlite', port=0, http_port=0)
+    try:
+        assert service.experiments_dir == tmp_path / 'lib'
+    finally:
+        service.close()
