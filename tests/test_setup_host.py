@@ -35,7 +35,7 @@ def safe(value):
     if not path.resolve().is_relative_to(root.resolve()):
         raise SystemExit("refusing nonfixture path")
     return path
-if name in ("apt", "dnf", "usermod", "systemctl", "chown", "restorecon"):
+if name in ("apt-get", "dnf", "usermod", "systemctl", "chown", "restorecon"):
     pass
 elif name == "chmod":
     safe(args[-1]).chmod(int(args[-2], 8))
@@ -119,13 +119,14 @@ class SetupHostTests(unittest.TestCase):
             "curl",
             "wget",
             "virt-customize",
-            "apt",
+            "apt-get",
             "dnf",
             "usermod",
             "systemctl",
             "qemu-system-x86_64",
             "qemu-img",
             "virsh",
+            "virt-copy-out",
         ):
             executable = self.bin / name
             executable.write_text(FAKE_COMMAND)
@@ -148,6 +149,13 @@ class SetupHostTests(unittest.TestCase):
         self.os_release = self.root / "os-release"
         self.os_release.write_text("ID=ubuntu\n")
         self.env["HOST_OS_RELEASE"] = str(self.os_release)
+        # A fixture /boot whose kernel the user can read, so tests never
+        # depend on the real host's /boot permissions.
+        self.boot = self.root / "boot"
+        self.boot.mkdir()
+        self.kernel = self.boot / "vmlinuz-fixture"
+        self.kernel.write_bytes(b"fixture kernel")
+        self.env["HOST_BOOT_DIR"] = str(self.boot)
 
     def run_setup(self, *, sha256=None, extra_env=None, tracing=False):
         env = self.env | (extra_env or {})
@@ -239,20 +247,21 @@ class SetupHostTests(unittest.TestCase):
         result = self.run_setup()
         self.assertEqual(result.returncode, 0, result.stderr)
         events = self.events()
-        self.assertIn({"command": "apt", "args": ["update"], "via_sudo": True}, events)
+        self.assertIn({"command": "apt-get", "args": ["update"], "via_sudo": True}, events)
         self.assertIn(
             {
-                "command": "apt",
+                "command": "apt-get",
                 "via_sudo": True,
                 "args": [
                     "install",
                     "-y",
-                    "qemu-kvm",
+                    "qemu-system-x86",
                     "qemu-utils",
                     "libvirt-daemon-system",
                     "libvirt-clients",
                     "python3-libvirt",
                     "guestfs-tools",
+                    "curl",
                 ],
             },
             events,
@@ -280,6 +289,7 @@ class SetupHostTests(unittest.TestCase):
                     "libvirt-client",
                     "python3-libvirt",
                     "guestfs-tools",
+                    "curl",
                 ],
             },
             events,
@@ -298,14 +308,14 @@ class SetupHostTests(unittest.TestCase):
             },
             events,
         )
-        self.assertFalse(any(e.get("command") == "apt" for e in events))
+        self.assertFalse(any(e.get("command") == "apt-get" for e in events))
         self.assertTrue(self.base.exists())
 
     def test_debian_family_uses_apt(self):
         self.os_release.write_text('ID=derivative\nID_LIKE="debian"\n')
         result = self.run_setup()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn({"command": "apt", "args": ["update"], "via_sudo": True}, self.events())
+        self.assertIn({"command": "apt-get", "args": ["update"], "via_sudo": True}, self.events())
 
     def test_fedora_customization_runs_as_invoking_user(self):
         self.os_release.write_text("ID=fedora\n")
@@ -313,6 +323,43 @@ class SetupHostTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         customize = next(e for e in self.events() if e.get("command") == "virt-customize")
         self.assertFalse(customize["via_sudo"])
+
+    def test_unreadable_host_kernel_customizes_with_sudo(self):
+        # Ubuntu ships /boot/vmlinuz-* as 0600, which libguestfs cannot read
+        # as a normal user, so customization must run through sudo there.
+        self.kernel.chmod(0o600)
+        self.kernel.chmod(0o000)
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        customize = next(e for e in self.events() if e.get("command") == "virt-customize")
+        self.assertTrue(customize["via_sudo"])
+
+    def test_readable_host_kernel_customizes_as_invoking_user(self):
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        customize = next(e for e in self.events() if e.get("command") == "virt-customize")
+        self.assertFalse(customize["via_sudo"])
+
+    def test_missing_tool_after_install_fails_before_download(self):
+        (self.bin / "virt-customize").unlink()
+        result = self.run_setup()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("did not provide virt-customize", result.stderr)
+        self.assertFalse(any(e.get("command") == "curl" for e in self.events()))
+
+    def test_packages_and_groups_installed_even_when_verified_image_exists(self):
+        # A host that already has the image (e.g. copied in) still needs the
+        # virtualization packages and group membership.
+        self.base.write_bytes(b"already customized")
+        Path(str(self.base) + ".sha256").write_text(hashlib.sha256(self.base.read_bytes()).hexdigest())
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        commands = [e.get("command") for e in self.events()]
+        self.assertIn("apt-get", commands)
+        self.assertIn(
+            {"command": "usermod", "args": ["-aG", "libvirt,kvm", "fixture-user"], "via_sudo": True},
+            self.events(),
+        )
 
     def test_missing_package_manager_fails_before_download(self):
         self.os_release.write_text("ID=fedora\n")
@@ -330,7 +377,7 @@ class SetupHostTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Unsupported host distribution", result.stderr)
         self.assertFalse(
-            any(e.get("command") in ("curl", "apt", "dnf") for e in self.events())
+            any(e.get("command") in ("curl", "apt-get", "dnf") for e in self.events())
         )
 
     def test_checksum_mismatch_prevents_customization_and_publication(self):

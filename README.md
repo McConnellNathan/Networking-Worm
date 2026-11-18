@@ -21,6 +21,11 @@ The goal of this project is to model and analyze network worm propagation dynami
 make experiment                     # flat topology
 make experiment TOPOLOGY=segmented
 
+# Host setup (packages, libvirt, storage, verified base image). Uses sudo.
+# `make experiment` runs it automatically if the host is not ready; disable with AUTO_SETUP=0.
+make setup
+make check-host                     # read-only: is the host ready?
+
 # Replay every past experiment in the observer UI (http://127.0.0.1:7001/)
 make replays                        # or: python3 replay.py
 ```
