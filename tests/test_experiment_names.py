@@ -42,6 +42,21 @@ def replay(tmp_path):
             except HTTPError as error:
                 return error.code, json.load(error)
 
+        def snapshot(self, run_id, event, fmt, data, *, token=True):
+            return self.snapshot_raw(run_id, f"event={event}&format={fmt}", data, token=token)
+
+        def snapshot_raw(self, run_id, query, data, *, token=True):
+            headers = {"Content-Type": "application/octet-stream"}
+            if token:
+                headers["X-Observer-Token"] = service.control_token
+            request = Request(f"{self.base}/api/experiments/{run_id}/snapshot?{query}",
+                              data=data, method="POST", headers=headers)
+            try:
+                with urlopen(request, timeout=2) as response:
+                    return response.status, json.load(response)
+            except HTTPError as error:
+                return error.code, json.load(error)
+
     try:
         yield Replay()
     finally:
@@ -136,3 +151,119 @@ def test_merging_again_keeps_a_renamed_experiment_name(replay, tmp_path):
     assert listed["run-1"]["name"] == "Ring baseline"
     assert listed["run-3"]["name"].startswith("flat ")
 
+
+
+# --- One output folder per experiment ------------------------------------------------
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"synthetic"
+SVG = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle r="1"/></svg>'
+
+
+def library_execute(tmp_path, query, params=()):
+    import sqlite3
+    with sqlite3.connect(tmp_path / "experiments" / "library.sqlite") as db:
+        db.execute(query, params)
+
+
+def test_rename_rejects_a_name_sharing_another_experiments_folder_before_it_exists(replay):
+    assert replay.rename("run-2", {"name": "Ring Test"})[0] == 200
+    status, body = replay.rename("run-1", {"name": "ring-test"})
+    assert status == 409 and "ring-test" in body["error"]
+    assert not replay.output.exists()
+
+
+def test_default_names_never_share_a_folder(tmp_path):
+    import sqlite3
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE runs (id TEXT PRIMARY KEY, topology TEXT, started REAL)")
+    db.execute("INSERT INTO runs VALUES ('a','Ring',0),('b','ring',0)")
+    results.experiment_names.name_unnamed_experiments(db)
+    names = dict(db.execute("SELECT run_id,name FROM experiment_names"))
+    slugs = {results.experiment_names.slugify(name) for name in names.values()}
+    assert len(slugs) == 2 and names["b"].endswith(" (2)")
+
+
+def test_snapshot_is_saved_in_the_experiments_own_folder(replay):
+    assert replay.rename("run-1", {"name": "Ring baseline"})[0] == 200
+    status, body = replay.snapshot("run-1", 1, "svg", SVG)
+    assert status == 200 and body == {
+        "id": "run-1", "name": "Ring baseline", "path": "ring-baseline/snapshot-event-00001.svg"}
+    assert (replay.output / "ring-baseline" / "snapshot-event-00001.svg").read_bytes() == SVG
+    assert replay.snapshot("run-1", 1, "png", PNG)[0] == 200
+    assert sorted(p.name for p in replay.output.iterdir()) == ["ring-baseline"]
+
+
+def test_the_same_moment_overwrites_and_another_moment_adds(replay):
+    replay.rename("run-1", {"name": "Ring baseline"})
+    folder = replay.output / "ring-baseline"
+    replay.snapshot("run-1", 1, "svg", SVG)
+    replay.snapshot("run-1", 1, "svg", SVG.replace(b"r=\"1\"", b"r=\"2\""))
+    replay.snapshot("run-1", 2, "svg", SVG)
+    assert sorted(p.name for p in folder.iterdir()) == [
+        "snapshot-event-00001.svg", "snapshot-event-00002.svg"]
+    assert b'r="2"' in (folder / "snapshot-event-00001.svg").read_bytes()
+
+
+def test_two_experiments_snapshots_never_mix(replay):
+    replay.rename("run-1", {"name": "Alpha"})
+    replay.rename("run-2", {"name": "Beta"})
+    replay.snapshot("run-1", 1, "svg", SVG)
+    replay.snapshot("run-2", 2, "png", PNG)
+    assert [p.name for p in (replay.output / "alpha").iterdir()] == ["snapshot-event-00001.svg"]
+    assert [p.name for p in (replay.output / "beta").iterdir()] == ["snapshot-event-00002.png"]
+
+
+def test_an_unnamed_experiment_gets_its_default_name_on_export(replay, tmp_path):
+    library_execute(tmp_path, "DELETE FROM experiment_names WHERE run_id='run-1'")
+    assert replay.experiments()["run-1"]["name"] is None
+    status, body = replay.snapshot("run-1", 0, "svg", SVG)
+    assert status == 200 and body["name"].startswith("ring ")
+    assert replay.experiments()["run-1"]["name"] == body["name"]
+    assert (replay.output / body["path"]).read_bytes() == SVG
+
+
+def test_export_refuses_names_that_already_share_a_folder(replay, tmp_path):
+    library_execute(tmp_path, "UPDATE experiment_names SET name='Clash' WHERE run_id='run-1'")
+    library_execute(tmp_path, "UPDATE experiment_names SET name='clash' WHERE run_id='run-2'")
+    status, body = replay.snapshot("run-1", 1, "svg", SVG)
+    assert status == 409 and "rename" in body["error"]
+    assert not replay.output.exists()
+
+
+def test_snapshots_move_with_a_rename(replay):
+    replay.rename("run-1", {"name": "Before"})
+    replay.snapshot("run-1", 1, "png", PNG)
+    assert replay.rename("run-1", {"name": "After"})[0] == 200
+    assert (replay.output / "after" / "snapshot-event-00001.png").read_bytes() == PNG
+    assert not (replay.output / "before").exists()
+
+
+@pytest.mark.parametrize("run_id, query, data, expected", [
+    ("missing", "event=0&format=svg", SVG, 404),
+    ("run-1", "event=0&format=gif", SVG, 400),
+    ("run-1", "event=x&format=svg", SVG, 400),
+    ("run-1", "event=-1&format=svg", SVG, 400),
+    ("run-1", "event=999&format=svg", SVG, 400),
+    ("run-1", "event=0&format=png", b"not a png", 400),
+    ("run-1", "event=0&format=svg", b"<html/>", 400),
+    ("run-1", "event=0&format=svg", b"<svg", 400),
+    ("run-1", "event=0&format=svg",
+     b'<!DOCTYPE svg [<!ENTITY x "y">]><svg xmlns="http://www.w3.org/2000/svg">&x;</svg>', 400),
+    ("run-1", "event=0&format=svg", b"\xff\xfe<svg/>", 400),
+    ("run-1", "event=0&format=svg", b"", 400),
+])
+def test_snapshot_rejects_bad_requests(replay, run_id, query, data, expected):
+    assert replay.snapshot_raw(run_id, query, data)[0] == expected
+    assert not replay.output.exists()
+
+
+def test_oversized_snapshot_is_rejected(replay, monkeypatch):
+    import observer
+    monkeypatch.setattr(observer, "MAX_SNAPSHOT_BYTES", len(PNG) - 1)
+    assert replay.snapshot("run-1", 0, "png", PNG)[0] == 400
+    assert not replay.output.exists()
+
+
+def test_snapshot_without_the_token_is_forbidden(replay):
+    assert replay.snapshot("run-1", 0, "svg", SVG, token=False)[0] == 403
+    assert not replay.output.exists()

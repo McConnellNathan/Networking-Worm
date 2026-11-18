@@ -15,13 +15,13 @@ Run from the repository root using Python 3 and pytest from the development imag
 python -m pytest --collect-only -q
 python -m pytest tests/unit -q
 python -m pytest tests/integration --run-local-integration -q
-node --test tests/ui/activity_labels.test.cjs
+node --test tests/ui/*.test.cjs
 ```
 
 `python -m pytest -q` runs the unit suite and skips opt-in integration bodies before
 fixtures start. `tests/conftest.py` registers `--run-local-integration`; the
 `local_integration` marker alone does not enable sockets or subprocesses. The UI
-formatter checks use Node's built-in test runner without additional packages.
+checks (labels, replay controls, snapshot export) use Node's built-in test runner without additional packages.
 
 Focused regression commands:
 

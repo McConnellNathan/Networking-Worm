@@ -14,6 +14,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+from xml.etree import ElementTree
 
 import experiment_names
 from protocol.validation import allow_addresses, endpoint, identity
@@ -21,10 +22,36 @@ from protocol.validation import allow_addresses, endpoint, identity
 logger = logging.getLogger(__name__)
 MAX_REPORT_BYTES = 64 * 1024
 MAX_RENAME_BYTES = 4096
+MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+SNAPSHOT_FORMATS = ("svg", "png")
 
 
 def _json(value):
     return json.dumps(value, separators=(",", ":"), sort_keys=True)
+
+
+def snapshot_is_valid(fmt, data):
+    """Whether ``data`` looks like a snapshot image of format ``fmt`` (``svg`` or ``png``).
+
+    An SVG must be UTF-8 XML with an ``<svg>`` root and no DOCTYPE or entity
+    declarations, so parsing it can never expand entities.
+    """
+    if fmt == "png":
+        return data.startswith(PNG_SIGNATURE)
+    if fmt != "svg":
+        return False
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    if "<!DOCTYPE" in text.upper() or "<!ENTITY" in text.upper():
+        return False
+    try:
+        root = ElementTree.fromstring(text)
+    except ElementTree.ParseError:
+        return False
+    return root.tag in ("svg", "{http://www.w3.org/2000/svg}svg")
 
 
 class ExperimentStore:
@@ -258,6 +285,28 @@ class ExperimentStore:
         with self._lock:
             return experiment_names.rename(self._db, run_id, name, output_root)
 
+    def save_snapshot(self, run_id, event, fmt, data, output_root):
+        """Write one snapshot into the experiment's output folder; return ``(name, path)``.
+
+        ``path`` is relative to ``output_root``. The same event and format
+        overwrite the earlier file. Holding the store lock keeps a rename from
+        moving the folder mid-write. Raises ``experiment_names.UnknownExperiment``,
+        ``experiment_names.NameRejected`` or ``OSError``.
+        """
+        if fmt not in SNAPSHOT_FORMATS or isinstance(event, bool) or not isinstance(event, int):
+            raise ValueError("invalid snapshot format or event")
+        with self._lock:
+            name, folder = experiment_names.output_folder(self._db, run_id, output_root)
+            folder.mkdir(parents=True, exist_ok=True)
+            target = folder / f"snapshot-event-{event:05d}.{fmt}"
+            partial = folder / f".{target.name}.{uuid.uuid4().hex}.partial"
+            try:
+                partial.write_bytes(data)
+                os.replace(partial, target)
+            finally:
+                partial.unlink(missing_ok=True)
+        return name, f"{folder.name}/{target.name}"
+
     def runs(self):
         with self._lock:
             rows = self._db.execute(
@@ -387,8 +436,10 @@ class ExperimentAborted(RuntimeError):
 class ObserverService:
     """Report listener, unattended experiment runner, and loopback HTTP replay API.
 
-    The HTTP API reads saved experiments and offers two controls: Exit
-    (``POST /api/shutdown``) and rename (``POST /api/experiments/<id>/name``).
+    The HTTP API reads saved experiments and offers three controls: Exit
+    (``POST /api/shutdown``), rename (``POST /api/experiments/<id>/name``) and
+    snapshot export (``POST /api/experiments/<id>/snapshot?event=<n>&format=svg|png``),
+    which writes into that experiment's own output folder.
     Experiments start and end only through ``run_unattended`` (``--auto``).
     """
 
@@ -1209,6 +1260,8 @@ class ObserverService:
                 parts = path.strip("/").split("/")
                 if len(parts) == 4 and parts[:2] == ["api", "experiments"] and parts[3] == "name":
                     return self.rename(parts[2])
+                if len(parts) == 4 and parts[:2] == ["api", "experiments"] and parts[3] == "snapshot":
+                    return self.snapshot(parts[2], parse_qs(urlparse(self.path).query))
                 if path != "/api/shutdown":
                     return self.respond(404, {"error": "not found"})
                 result = service.shutdown()
@@ -1237,6 +1290,39 @@ class ObserverService:
                 except experiment_names.OutputFolderError as error:
                     return self.respond(500, {"error": str(error)})
                 self.respond(200, {"id": run_id, "name": name})
+
+            def snapshot(self, run_id, query):
+                try:
+                    fmt = query.get("format", [""])[0]
+                    event = int(query.get("event", [""])[0])
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < length <= MAX_SNAPSHOT_BYTES:
+                        raise ValueError("body size")
+                    if fmt not in SNAPSHOT_FORMATS:
+                        raise ValueError("format")
+                except ValueError:
+                    return self.respond(400, {
+                        "error": "expected ?event=<n>&format=svg|png and a body of at most "
+                                 f"{MAX_SNAPSHOT_BYTES} bytes"})
+                data = self.rfile.read(length)
+                try:
+                    count = service.store.run_metadata(run_id)["event_count"]
+                except KeyError:
+                    return self.respond(404, {"error": "experiment not found"})
+                if not 0 <= event <= count:
+                    return self.respond(400, {"error": f"event must be 0 to {count}"})
+                if not snapshot_is_valid(fmt, data):
+                    return self.respond(400, {"error": f"the body is not a {fmt.upper()} image"})
+                try:
+                    name, path = service.store.save_snapshot(
+                        run_id, event, fmt, data, service.output_root)
+                except experiment_names.UnknownExperiment:
+                    return self.respond(404, {"error": "experiment not found"})
+                except experiment_names.NameRejected as error:
+                    return self.respond(409, {"error": str(error)})
+                except OSError as error:
+                    return self.respond(500, {"error": f"snapshot not saved: {error}"})
+                self.respond(200, {"id": run_id, "name": name, "path": path})
 
         return Handler
 

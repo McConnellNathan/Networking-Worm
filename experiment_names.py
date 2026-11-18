@@ -39,12 +39,33 @@ def default_name(topology, started):
     return f"{topology or 'unknown'} {datetime.fromtimestamp(started):%Y-%m-%d %H:%M:%S}"
 
 
+def _slug_holders(db, slug):
+    """The IDs of every experiment whose name gives the output folder ``slug``."""
+    return {
+        run_id
+        for run_id, name in db.execute("SELECT run_id,name FROM experiment_names")
+        if slugify(name) == slug
+    }
+
+
 def _unused(db, base):
-    """``base``, or ``base (2)``, ``base (3)``... whichever no experiment holds yet."""
+    """``base``, or ``base (2)``, ``base (3)``... whichever no experiment holds yet.
+
+    A name is held when an experiment has it or has a name with the same output folder.
+    """
     name, number = base, 1
-    while db.execute("SELECT 1 FROM experiment_names WHERE name=?", (name,)).fetchone():
+    while db.execute(
+        "SELECT 1 FROM experiment_names WHERE name=?", (name,)
+    ).fetchone() or _slug_holders(db, slugify(name)):
         number += 1
         name = f"{base} ({number})"
+    return name
+
+
+def _assign_default(db, run_id, topology, started):
+    """Store and return the default name for ``run_id``; the caller commits."""
+    name = _unused(db, default_name(topology, started))
+    db.execute("INSERT INTO experiment_names(run_id,name) VALUES (?,?)", (run_id, name))
     return name
 
 
@@ -59,10 +80,7 @@ def name_unnamed_experiments(db):
         "WHERE id NOT IN (SELECT run_id FROM experiment_names) ORDER BY started, id"
     ).fetchall()
     for run_id, topology, started in unnamed:
-        db.execute(
-            "INSERT INTO experiment_names(run_id,name) VALUES (?,?)",
-            (run_id, _unused(db, default_name(topology, started))),
-        )
+        _assign_default(db, run_id, topology, started)
 
 
 def slugify(name):
@@ -96,6 +114,11 @@ def rename(db, run_id, name, output_root):
     output_root = Path(output_root)
     old_folder = output_root / slugify(row[0]) if row else None
     new_folder = output_root / slugify(name)
+    if _slug_holders(db, slugify(name)) - {run_id}:
+        raise NameRejected(
+            f"the output folder {new_folder} belongs to another experiment's name; "
+            "choose a name that differs in more than case or punctuation"
+        )
     if new_folder != old_folder and os.path.lexists(new_folder):
         raise NameRejected(
             f"the output folder {new_folder} already belongs to another name; "
@@ -132,3 +155,37 @@ def rename(db, run_id, name, output_root):
         db.rollback()
         raise
     return name
+
+
+def output_folder(db, run_id, output_root):
+    """The folder that holds experiment ``run_id``'s analysis outputs.
+
+    An experiment without a name is first given its default one, which is
+    committed. Raises ``UnknownExperiment`` for an unknown ID and
+    ``NameRejected`` when another experiment's name gives the same folder
+    (possible only for names stored before folders had to differ). The folder is
+    not created.
+    """
+    ensure_table(db)
+    row = db.execute(
+        "SELECT runs.topology,runs.started,experiment_names.name FROM runs "
+        "LEFT JOIN experiment_names ON experiment_names.run_id=runs.id WHERE runs.id=?",
+        (run_id,),
+    ).fetchone()
+    if row is None:
+        raise UnknownExperiment(run_id)
+    topology, started, name = row
+    if name is None:
+        try:
+            name = _assign_default(db, run_id, topology, started)
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+    slug = slugify(name)
+    if _slug_holders(db, slug) - {run_id}:
+        raise NameRejected(
+            f"another experiment's name also gives the output folder {slug!r}; "
+            "rename one of them first"
+        )
+    return name, Path(output_root) / slug
