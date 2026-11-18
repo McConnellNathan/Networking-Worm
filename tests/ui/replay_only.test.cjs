@@ -46,7 +46,7 @@ async function loadPage(experiments) {
   const context = {structuredClone, setInterval() {}, clearInterval() {}, confirm: () => false,
     Option: function (text, value) { this.text = text; this.value = value; },
     document: {getElementById: id => elements[id] || (elements[id] = element(id)),
-      createElementNS: (_, tag) => element(tag), createElement: tag => element(tag)},
+      createElementNS: (_, tag) => element(tag), createElement: tag => element(tag), addEventListener() {}},
     fetch: async url => { requests.push(url); return {ok: true, json: async () => experiments}; }};
   elements.graph = element('graph'); elements.graph.children = [{}];  // <defs> stays first
   const script = html.slice(html.indexOf('<script>') + 8, html.indexOf('</script>'));
