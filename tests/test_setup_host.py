@@ -64,7 +64,7 @@ elif name == "virt-customize":
 elif name == "install":
     source, destination = map(safe, args[-2:])
     shutil.copyfile(source, destination)
-    os.chmod(destination, 0o644)
+    os.chmod(destination, int(args[args.index("-m") + 1], 8) if "-m" in args else 0o755)
 elif name == "mktemp":
     template = safe(args[-1])
     fd, path = tempfile.mkstemp(prefix=".published-", dir=template.parent)
@@ -156,6 +156,8 @@ class SetupHostTests(unittest.TestCase):
         self.kernel = self.boot / "vmlinuz-fixture"
         self.kernel.write_bytes(b"fixture kernel")
         self.env["HOST_BOOT_DIR"] = str(self.boot)
+        self.hook = self.root / "postinst.d" / "zz-networking-worm-guestfs-kernel"
+        self.env["HOST_KERNEL_POSTINST_DIR"] = str(self.hook.parent)
 
     def run_setup(self, *, sha256=None, extra_env=None, tracing=False):
         env = self.env | (extra_env or {})
@@ -324,15 +326,43 @@ class SetupHostTests(unittest.TestCase):
         customize = next(e for e in self.events() if e.get("command") == "virt-customize")
         self.assertFalse(customize["via_sudo"])
 
-    def test_unreadable_host_kernel_customizes_with_sudo(self):
-        # Ubuntu ships /boot/vmlinuz-* as 0600, which libguestfs cannot read
-        # as a normal user, so customization must run through sudo there.
-        self.kernel.chmod(0o600)
+    def test_ubuntu_makes_root_only_kernel_readable_and_installs_hook(self):
+        # Ubuntu ships /boot/vmlinuz-* root-only; libguestfs runs as the user.
         self.kernel.chmod(0o000)
         result = self.run_setup()
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            {"command": "chmod", "args": ["0644", str(self.kernel)], "via_sudo": True},
+            self.events(),
+        )
+        self.assertEqual(stat.S_IMODE(self.kernel.stat().st_mode), 0o644)
+        # The hook keeps future kernels readable after upgrades.
+        self.assertEqual(stat.S_IMODE(self.hook.stat().st_mode), 0o755)
+        self.assertIn('chmod 0644 "${2:-/boot/vmlinuz-$1}"', self.hook.read_text())
         customize = next(e for e in self.events() if e.get("command") == "virt-customize")
-        self.assertTrue(customize["via_sudo"])
+        self.assertFalse(customize["via_sudo"])
+
+    def test_ubuntu_with_readable_kernel_still_installs_hook(self):
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.hook.is_file())
+        self.assertFalse(any(
+            e.get("command") == "chmod" and e["args"][-1] == str(self.kernel) for e in self.events()
+        ))
+
+    def test_fedora_never_touches_boot_or_kernel_hooks(self):
+        self.os_release.write_text("ID=fedora\n")
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.hook.exists())
+
+    def test_fedora_unreadable_kernel_fails_before_download(self):
+        self.os_release.write_text("ID=fedora\n")
+        self.kernel.chmod(0o000)
+        result = self.run_setup()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not readable", result.stderr)
+        self.assertFalse(any(e.get("command") == "curl" for e in self.events()))
 
     def test_readable_host_kernel_customizes_as_invoking_user(self):
         result = self.run_setup()

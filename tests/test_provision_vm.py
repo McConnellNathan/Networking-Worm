@@ -1,0 +1,84 @@
+"""Tests for the provision_vm.py CLI. The orchestrator is mocked; no VM is touched."""
+
+import io
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+from containment import provision_vm
+from containment.host import orchestrator
+
+
+class ProvisionVmCliTests(unittest.TestCase):
+    def setUp(self):
+        self.experiments = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.is_provisioned = self.enterContext(
+            patch.object(orchestrator, "is_provisioned", return_value=False)
+        )
+        self.provision = self.enterContext(
+            patch.object(
+                orchestrator,
+                "auto_provision_vm",
+                return_value={"message": "Automated guest provisioning complete."},
+            )
+        )
+
+    def run_cli(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = provision_vm.main([*args, "--experiments-dir", str(self.experiments)])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_check_reports_state_without_provisioning(self):
+        for provisioned, expected in ((True, 0), (False, 1)):
+            with self.subTest(provisioned=provisioned):
+                self.is_provisioned.return_value = provisioned
+                code, _, _ = self.run_cli("--check")
+                self.assertEqual(code, expected)
+        self.provision.assert_not_called()
+
+    def test_default_always_provisions(self):
+        self.is_provisioned.return_value = True
+        code, out, _ = self.run_cli()
+        self.assertEqual(code, 0)
+        self.provision.assert_called_once()
+        self.assertIn("complete", out)
+
+    def test_if_needed_skips_when_gold_snapshot_exists(self):
+        self.is_provisioned.return_value = True
+        code, out, _ = self.run_cli("--if-needed")
+        self.assertEqual(code, 0)
+        self.provision.assert_not_called()
+        self.assertIn("already provisioned", out)
+
+    def test_if_needed_provisions_when_gold_snapshot_missing(self):
+        code, _, _ = self.run_cli("--if-needed")
+        self.assertEqual(code, 0)
+        self.provision.assert_called_once()
+
+    def test_refuses_while_experiment_results_are_unsynced(self):
+        # Provisioning rewrites the VM disk that still holds those results.
+        (self.experiments / "unsynced.json").write_text("{}")
+        code, _, err = self.run_cli()
+        self.assertEqual(code, 1)
+        self.assertIn("--sync-only", err)
+        self.provision.assert_not_called()
+
+    def test_orchestration_failure_is_reported_with_nonzero_exit(self):
+        self.provision.side_effect = orchestrator.OrchestrationError("VM is running")
+        code, _, err = self.run_cli()
+        self.assertEqual(code, 1)
+        self.assertIn("VM is running", err)
+
+    def test_failed_customization_is_reported_without_traceback(self):
+        import subprocess
+        self.provision.side_effect = subprocess.CalledProcessError(1, ["virt-customize", "-a", "disk"])
+        code, _, err = self.run_cli()
+        self.assertEqual(code, 1)
+        self.assertIn("virt-customize exited with status 1", err)
+
+
+if __name__ == "__main__":
+    unittest.main()

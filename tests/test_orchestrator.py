@@ -275,6 +275,7 @@ min_disk_gb = 1
             patch("sys.stdout"),
             patch("shutil.which", return_value="/usr/bin/virt-customize"),
             patch.object(vm.ProjectVMManager, "create_and_define_vm"),
+            patch.object(vm.ProjectVMManager, "get_domain", return_value=None),
         ):
             res = orchestrator.auto_provision_vm(
                 config_path=self.config_path,
@@ -316,6 +317,50 @@ min_disk_gb = 1
         self.assertFalse(self.target_disk.with_suffix(".provisioned").exists())
         self.assertEqual(len(calls), 1)
         self.assertIn("python3 /root/guest_control.py provision", " ".join(calls[0]))
+
+    def test_auto_provision_vm_refuses_while_vm_is_running(self):
+        """virt-customize must never write to the disk of a running VM."""
+        runner = MagicMock()
+        self.mock_domain.isActive.return_value = True
+        with (
+            patch("sys.stdout"),
+            patch("shutil.which", return_value="/usr/bin/virt-customize"),
+            patch.object(vm.ProjectVMManager, "get_domain", return_value=self.mock_domain),
+        ):
+            with self.assertRaisesRegex(orchestrator.OrchestrationError, "is running"):
+                orchestrator.auto_provision_vm(config_path=self.config_path, runner=runner)
+        runner.assert_not_called()
+        self.assertEqual(self.target_disk.read_bytes(), b"mock overlay bytes")
+
+    def test_auto_provision_vm_reprovisions_from_gold_snapshot(self):
+        """Re-provisioning starts from the clean gold disk, not the last run's disk."""
+        gold = orchestrator.get_gold_disk_path(self.target_disk, "fedora-server")
+        gold.write_bytes(b"clean gold bytes")
+        self.target_disk.write_bytes(b"dirty disk after an experiment")
+        seen = []
+
+        def fake_runner(cmd, **kwargs):
+            seen.append(self.target_disk.read_bytes())
+            self.target_disk.write_bytes(b"reprovisioned bytes")
+            return MagicMock(returncode=0)
+
+        self.mock_domain.isActive.return_value = False
+        with (
+            patch("sys.stdout"),
+            patch("shutil.which", return_value="/usr/bin/virt-customize"),
+            patch.object(vm.ProjectVMManager, "get_domain", return_value=self.mock_domain),
+        ):
+            orchestrator.auto_provision_vm(config_path=self.config_path, runner=fake_runner)
+        self.assertEqual(seen, [b"clean gold bytes"])
+        self.assertEqual(gold.read_bytes(), b"reprovisioned bytes")
+
+    def test_is_provisioned_checks_gold_snapshot_without_libvirt(self):
+        self.assertFalse(orchestrator.is_provisioned(self.config_path))
+        # The marker alone is not enough: reset recreates a blank disk without gold.
+        orchestrator.get_provisioned_marker_path(self.target_disk, "fedora-server").write_text("{}")
+        self.assertFalse(orchestrator.is_provisioned(self.config_path))
+        orchestrator.get_gold_disk_path(self.target_disk, "fedora-server").write_bytes(b"gold")
+        self.assertTrue(orchestrator.is_provisioned(self.config_path))
 
     # -------------------------------------------------------------------------
     # CLI entry point tests (start_network, stop_network, reset_network)

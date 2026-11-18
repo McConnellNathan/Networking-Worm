@@ -5,6 +5,7 @@ import argparse
 import getpass
 import hashlib
 import os
+import pwd
 import re
 import shutil
 import stat
@@ -15,6 +16,22 @@ from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 DEFAULT_CONFIG_PATH = SCRIPT_DIR.parent / "config" / "vm.toml"
+
+# Packages per package manager. Ubuntu needs 24.04+ (guestfs-tools, Python 3.11).
+HOST_PACKAGES = {
+    "apt-get": (
+        "qemu-system-x86", "qemu-utils", "libvirt-daemon-system", "libvirt-clients",
+        "python3-libvirt", "guestfs-tools", "curl",
+    ),
+    "dnf": (
+        "qemu-kvm", "qemu-img", "libvirt-daemon-kvm", "libvirt-client",
+        "python3-libvirt", "guestfs-tools", "curl",
+    ),
+}
+# Host executables the setup and experiment need, whatever the distribution.
+REQUIRED_TOOLS = (
+    "qemu-system-x86_64", "qemu-img", "virsh", "virt-customize", "virt-copy-out", "curl",
+)
 
 
 def run_cmd(cmd, check=True, capture_output=False, text=True):
@@ -30,10 +47,14 @@ def check_storage_parents(paths):
                 sys.exit(1)
 
 
+def invoking_user():
+    return os.environ.get("USER") or pwd.getpwuid(os.getuid()).pw_name
+
+
 def configure_storage(storage_dir, base_image_path):
     run_cmd(["sudo", "mkdir", "-p", "--", str(storage_dir), str(base_image_path.parent)])
     check_storage_parents([storage_dir, base_image_path])
-    user = os.environ.get("USER", "root")
+    user = invoking_user()
     run_cmd(["sudo", "chown", f"{user}:libvirt", str(storage_dir)])
     # mode 2771: setgid + traversal for others (needed by libvirt QEMU user)
     run_cmd(["sudo", "chmod", "2771", str(storage_dir)])
@@ -57,7 +78,7 @@ def parse_os_release():
     like = props.get("ID_LIKE", "").lower()
 
     if distro in ("ubuntu", "debian") or "debian" in like or "ubuntu" in like:
-        pkg_manager = "apt"
+        pkg_manager = "apt-get"
     elif distro == "fedora" or "fedora" in like:
         pkg_manager = "dnf"
     else:
@@ -69,6 +90,76 @@ def parse_os_release():
         sys.exit(1)
 
     return pkg_manager
+
+
+def install_host_packages(pkg_manager):
+    """Install virtualization packages, start libvirt, and join its groups.
+
+    Idempotent, so it runs on every setup, including when the image exists.
+    """
+    print("Installing host dependencies and configuring libvirt...")
+    if pkg_manager == "apt-get":
+        run_cmd(["sudo", "apt-get", "update"])
+        run_cmd(["sudo", "apt-get", "install", "-y", *HOST_PACKAGES["apt-get"]])
+        # Debian/Ubuntu still ship the monolithic libvirtd daemon.
+        units = ["libvirtd"]
+    else:
+        run_cmd(["sudo", "dnf", "install", "-y", *HOST_PACKAGES["dnf"]])
+        # Fedora uses libvirt's modular daemons, started on demand by sockets.
+        units = ["virtqemud.socket", "virtlogd.socket", "virtlockd.socket"]
+
+    for tool in REQUIRED_TOOLS:
+        if not shutil.which(tool):
+            print(f"Host package installation did not provide {tool}.", file=sys.stderr)
+            sys.exit(1)
+
+    run_cmd(["sudo", "systemctl", "enable", "--now", *units])
+    run_cmd(["sudo", "usermod", "-aG", "libvirt,kvm", invoking_user()])
+    ensure_kernel_readable(pkg_manager)
+
+
+# Kernel postinst hook (Debian/Ubuntu): keeps newly installed kernels readable.
+# Hooks get the kernel version as $1 and the image path as $2.
+KERNEL_HOOK_NAME = "zz-networking-worm-guestfs-kernel"
+KERNEL_HOOK = """#!/bin/sh
+# Installed by Networking-Worm host setup (containment/host/setup_host.py).
+# libguestfs (virt-customize, virt-copy-out) runs as a normal user and boots the
+# host kernel, but Debian/Ubuntu install kernels as root-only (0600).
+set -e
+chmod 0644 "${2:-/boot/vmlinuz-$1}"
+"""
+
+
+def ensure_kernel_readable(pkg_manager):
+    """Let libguestfs, running as this user, read the host kernel.
+
+    Debian/Ubuntu install /boot/vmlinuz-* as root-only, so there setup makes the
+    current kernels readable and installs a hook for future ones. Other hosts
+    ship readable kernels; if one does not, fail before downloading anything.
+    """
+    from preflight import guestfs_kernel_readable
+
+    boot_dir = Path(os.environ.get("HOST_BOOT_DIR", "/boot"))
+    if pkg_manager == "apt-get":
+        for kernel in sorted(boot_dir.glob("vmlinuz-*")):
+            if not os.access(kernel, os.R_OK):
+                run_cmd(["sudo", "chmod", "0644", str(kernel)])
+        hook_dir = Path(os.environ.get("HOST_KERNEL_POSTINST_DIR", "/etc/kernel/postinst.d"))
+        hook = hook_dir / KERNEL_HOOK_NAME
+        if not hook.is_file():
+            with tempfile.TemporaryDirectory() as tmp:
+                staged = Path(tmp) / KERNEL_HOOK_NAME
+                staged.write_text(KERNEL_HOOK, encoding="utf-8")
+                run_cmd(["sudo", "mkdir", "-p", "--", str(hook_dir)])
+                run_cmd(["sudo", "install", "-m", "0755", "--", str(staged), str(hook)])
+
+    if not guestfs_kernel_readable(boot_dir):
+        print(
+            f"Host kernel images in {boot_dir} are missing or not readable by this user; "
+            "libguestfs (virt-customize) cannot run.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
 
 def publish_file(source, destination):
@@ -94,6 +185,13 @@ def main():
     parser.add_argument("--help", "-h", action="store_true")
 
     args, unknown = parser.parse_known_args()
+    if sys.version_info < (3, 11):
+        print("Python 3.11+ is required (Ubuntu 22.04 ships 3.10; use Ubuntu 24.04+).", file=sys.stderr)
+        sys.exit(1)
+    if os.geteuid() == 0:
+        print("Run setup as your normal user, not root; it uses sudo where needed.", file=sys.stderr)
+        sys.exit(1)
+
     if args.help:
         print(f"Usage: {sys.argv[0]} --image-url HTTPS_URL --sha256 VERIFIED_SHA256 [--config PATH]")
         print("Verify Fedora's signed CHECKSUM first; see containment/README.md.")
@@ -111,7 +209,7 @@ def main():
         print("An HTTPS image URL and a verified 64-digit SHA256 are required.", file=sys.stderr)
         sys.exit(2)
 
-    # Validate config
+    # Validate config (preflight also provides the kernel-readability check)
     sys.path.insert(0, str(SCRIPT_DIR))
     from preflight import load_vm_config
     config = load_vm_config(args.config)["vm"]
@@ -127,6 +225,14 @@ def main():
     base_image_path = Path(config["base_image_path"])
     storage_dir = Path(config["storage_dir"])
     receipt_path = Path(str(base_image_path) + ".sha256")
+
+    if not (base_image_path.exists() or base_image_path.is_symlink()) and (
+        receipt_path.exists() or receipt_path.is_symlink()
+    ):
+        print("A receipt exists without its image; inspect the incomplete installation.", file=sys.stderr)
+        sys.exit(1)
+
+    install_host_packages(parse_os_release())
 
     # Check for existing image & receipt
     if base_image_path.exists() or base_image_path.is_symlink():
@@ -144,12 +250,6 @@ def main():
         print("Verified existing base image; no image changes made.")
         sys.exit(0)
 
-    if receipt_path.exists() or receipt_path.is_symlink():
-        print("A receipt exists without its image; inspect the incomplete installation.", file=sys.stderr)
-        sys.exit(1)
-
-    pkg_manager = parse_os_release()
-
     work_dir = Path(tempfile.mkdtemp())
     try:
         print("Downloading base image...")
@@ -164,30 +264,6 @@ def main():
         if actual_sha256 != image_sha256:
             print("Downloaded image SHA256 mismatch; no image will be installed.", file=sys.stderr)
             sys.exit(1)
-
-        print("Installing host dependencies and configuring libvirt...")
-        if pkg_manager == "apt":
-            run_cmd(["sudo", "apt", "update"])
-            run_cmd([
-                "sudo", "apt", "install", "-y",
-                "qemu-kvm", "qemu-utils", "libvirt-daemon-system", "libvirt-clients",
-                "python3-libvirt", "guestfs-tools",
-            ])
-            run_cmd(["sudo", "systemctl", "enable", "--now", "libvirtd"])
-        else:
-            run_cmd([
-                "sudo", "dnf", "install", "-y",
-                "qemu-kvm", "qemu-img", "libvirt-daemon-kvm", "libvirt-client",
-                "python3-libvirt", "guestfs-tools",
-            ])
-            for req in ("qemu-system-x86_64", "qemu-img", "virsh", "virt-customize"):
-                if not shutil.which(req):
-                    print(f"Fedora host package installation did not provide {req}.", file=sys.stderr)
-                    sys.exit(1)
-            run_cmd(["sudo", "systemctl", "enable", "--now", "virtqemud.socket", "virtlogd.socket", "virtlockd.socket"])
-
-        user = os.environ.get("USER", "root")
-        run_cmd(["sudo", "usermod", "-aG", "libvirt,kvm", user])
 
         configure_storage(storage_dir, base_image_path)
 
@@ -269,7 +345,8 @@ def main():
         if shutil.which("restorecon"):
             run_cmd(["sudo", "restorecon", str(base_image_path), str(receipt_path)])
 
-        print("Host setup complete. Log out and back in to refresh group membership.")
+        print("Host setup complete. 'make' activates new libvirt/kvm groups via sg; "
+              "for other shells, log out and back in.")
 
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)

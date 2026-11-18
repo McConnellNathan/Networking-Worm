@@ -18,13 +18,21 @@ The goal of this project is to model and analyze network worm propagation dynami
 ```bash
 # Run one whole experiment in the isolated VM with no person involved.
 # Resets the VM to the gold snapshot, verifies isolation, runs, then copies the results out.
+# On a new machine it first runs `make setup` and `make provision` (disable with AUTO_SETUP=0).
 make experiment                     # flat topology
 make experiment TOPOLOGY=segmented
 
 # Host setup (packages, libvirt, storage, verified base image). Uses sudo.
-# `make experiment` runs it automatically if the host is not ready; disable with AUTO_SETUP=0.
+# Supports Fedora and Ubuntu 24.04+ (and their derivatives); run as your normal user, not root.
+# On Ubuntu it also makes /boot/vmlinuz-* readable (libguestfs needs it) and installs a
+# kernel hook that keeps future kernels readable.
+# No log out is needed afterwards: make activates the new libvirt/kvm groups via sg.
 make setup
 make check-host                     # read-only: is the host ready?
+
+# Guest provisioning: bakes Podman, the experiment user, container images and the
+# messaging code into the VM disk, and saves the gold snapshot. Downloads packages.
+make provision
 
 # Replay every past experiment in the observer UI (http://127.0.0.1:7001/)
 make replays                        # or: python3 replay.py
@@ -38,8 +46,8 @@ the VM has no network interface, so experiments are viewed by replay only.
 
 The host needs the libguestfs tools (`virt-copy-out`, `virt-customize`). After changing
 `node.py`, `observer.py`, `protocol/` or `infections/`, re-provision the VM
-(`python3 containment/start_network.py --auto-provision`), because the code is baked into the
-node image and every experiment starts from the gold snapshot.
+(`make provision`), because the code is baked into the node image and every experiment
+starts from the gold snapshot.
 
 ### Describing an experiment
 

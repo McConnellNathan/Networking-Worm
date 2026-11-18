@@ -2,16 +2,24 @@
 TOPOLOGY ?= flat
 PYTHON ?= python3
 
+# Run recipes in bash on every distro (Ubuntu's /bin/sh is dash, Fedora's is bash).
+SHELL := /bin/bash
+
+# Runs a command with the libvirt/kvm groups active, even right after setup
+# added them (no log out needed). A no-op when the groups are already active.
+WITH_GROUPS = bash containment/host/with_host_groups.sh
+
 # Pinned Fedora base image, as documented in containment/README.md. Verify the
 # digest against Fedora's signed CHECKSUM file before overriding either value.
 IMAGE_URL ?= https://dl.fedoraproject.org/pub/fedora/linux/releases/44/Server/x86_64/images/Fedora-Server-Guest-Generic-44-1.7.x86_64.qcow2
 IMAGE_SHA256 ?= 446c01f71e3c6cd3889af66fec927b8d1160b8e0744243d7861c2b8b2ddd3f0e
 
-# 1 = `make experiment` runs `make setup` first when the host is not ready.
+# 1 = `make experiment` runs whatever is missing first: `make setup` when the
+#     host is not ready, then `make provision` when the VM has no gold snapshot.
 # 0 = it stops with instructions instead. Setup uses sudo and changes host config.
 AUTO_SETUP ?= 1
 
-.PHONY: experiment replays test test-local setup check-host ensure-host
+.PHONY: experiment replays test test-local setup check-host ensure-host provision ensure-provisioned
 
 # Host is ready when preflight passes and the verified base image and its
 # checksum receipt exist (paths come from containment/config/vm.toml).
@@ -20,7 +28,7 @@ vm = tomllib.load(open("containment/config/vm.toml", "rb"))["vm"]; \
 image = pathlib.Path(vm["base_image_path"]); \
 receipt = pathlib.Path(str(image) + ".sha256"); \
 sys.exit(0 if image.is_file() and receipt.is_file() else 1)'
-HOST_READY = $(PYTHON) containment/host/preflight.py >/dev/null 2>&1 && $(IMAGE_PRESENT)
+HOST_READY = $(WITH_GROUPS) $(PYTHON) containment/host/preflight.py >/dev/null 2>&1 && $(IMAGE_PRESENT)
 
 # One-time host setup: packages, libvirt, storage permissions, verified base image.
 # Uses sudo and prompts for the guest root password. Safe to rerun.
@@ -31,7 +39,7 @@ setup:
 
 # Report whether the host is set up. Read-only; exits non-zero when it is not.
 check-host:
-	@$(PYTHON) containment/host/preflight.py
+	@$(WITH_GROUPS) $(PYTHON) containment/host/preflight.py
 	@$(IMAGE_PRESENT) || { echo "[HOST NOT READY] Verified base image or checksum receipt is missing."; exit 1; }
 	@echo "[HOST READY]"
 
@@ -43,17 +51,38 @@ ensure-host:
 		echo "Host is not set up; running 'make setup' (uses sudo)."; \
 		$(SETUP_CMD) || exit 1; \
 		$(HOST_READY) || { \
-			echo "Setup finished but the host is still not ready."; \
-			echo "If it just added you to the libvirt/kvm groups, log out and back in, then run 'make check-host'."; \
+			echo "Setup finished but the host is still not ready. Run 'make check-host' to see why."; \
 			exit 1; }; \
 	else \
 		echo "Host is not set up. Run 'make setup' (AUTO_SETUP=0 disables automatic setup)."; \
 		exit 1; \
 	fi
 
+# Provision the VM disk (Podman, experiment user, container images, messaging
+# code) and save the gold snapshot every experiment starts from. Re-run after
+# changing node.py, observer.py, protocol/ or infections/.
+PROVISION_CMD = $(WITH_GROUPS) $(PYTHON) containment/provision_vm.py
+
+provision: ensure-host
+	$(PROVISION_CMD)
+
+# Provision first only if the gold snapshot is missing. Fails closed if still missing.
+ensure-provisioned: ensure-host
+	@if $(PYTHON) containment/provision_vm.py --check >/dev/null; then \
+		:; \
+	elif [ "$(AUTO_SETUP)" = "1" ]; then \
+		echo "VM is not provisioned; running 'make provision'."; \
+		$(PROVISION_CMD) --if-needed || exit 1; \
+		$(PYTHON) containment/provision_vm.py --check; \
+	else \
+		echo "VM is not provisioned. Run 'make provision' (AUTO_SETUP=0 disables automatic provisioning)."; \
+		exit 1; \
+	fi
+
 # Run one whole experiment in the isolated VM, then copy the results to the host.
-experiment: ensure-host
-	$(PYTHON) containment/run_experiment.py --topology $(TOPOLOGY)
+# On a new machine this first sets up the host and provisions the VM.
+experiment: ensure-provisioned
+	$(WITH_GROUPS) $(PYTHON) containment/run_experiment.py --topology $(TOPOLOGY)
 
 # Replay every past experiment in the observer UI.
 replays:

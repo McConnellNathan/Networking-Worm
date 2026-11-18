@@ -233,6 +233,38 @@ class LibvirtTests(unittest.TestCase):
                 self.assertIs(caught.exception.__cause__, error)
 
 
+class GuestfsKernelTests(unittest.TestCase):
+    """libguestfs runs as the user and must read the host kernel in /boot."""
+
+    def setUp(self):
+        self.boot = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def kernel(self, name, mode):
+        path = self.boot / name
+        path.write_bytes(b"kernel")
+        path.chmod(mode)
+        return path
+
+    def test_readable_kernels(self):
+        self.kernel("vmlinuz-6.1", 0o644)
+        self.kernel("vmlinuz-6.2", 0o755)
+        self.assertTrue(pf.guestfs_kernel_readable(self.boot))
+        pf.check_guestfs_kernel_access(self.boot)
+
+    @unittest.skipIf(__import__("os").geteuid() == 0, "root can read any file")
+    def test_root_only_kernel_fails_with_setup_hint(self):
+        self.kernel("vmlinuz-6.1", 0o644)
+        self.kernel("vmlinuz-6.2", 0o000)  # stands in for Ubuntu's root-owned 0600
+        self.assertFalse(pf.guestfs_kernel_readable(self.boot))
+        with self.assertRaisesRegex(pf.PreflightPermissionError, "make setup"):
+            pf.check_guestfs_kernel_access(self.boot)
+
+    def test_no_kernel_found(self):
+        self.assertFalse(pf.guestfs_kernel_readable(self.boot))
+        with self.assertRaisesRegex(pf.DependencyError, "No host kernel"):
+            pf.check_guestfs_kernel_access(self.boot)
+
+
 class ConfigurationTests(unittest.TestCase):
     """Validate real TOML parsing and settings independently of the host."""
 
@@ -496,6 +528,11 @@ class RunTests(unittest.TestCase):
             patch.object(pf, "detect_nested_host", return_value=True)
         )
         self.resources = self.enterContext(patch.object(pf, "check_system_resources"))
+        self.kernel = self.enterContext(patch.object(pf, "check_guestfs_kernel_access"))
+
+    def test_preflight_checks_host_kernel_is_readable_for_libguestfs(self):
+        pf.run_preflight(config=CONFIG)
+        self.kernel.assert_called_once_with()
 
     def test_success_uses_config_and_only_inspection_calls(self):
         for exists in (True, False):
@@ -648,6 +685,7 @@ class PreflightFlowTests(unittest.TestCase):
             patch.object(pf.shutil, "which", return_value="/usr/bin/qemu-system-x86_64")
         )
         self.enterContext(patch.object(pf.os, "open", return_value=42))
+        self.enterContext(patch.object(pf, "check_guestfs_kernel_access"))
         self.close_device = self.enterContext(patch.object(pf.os, "close"))
         self.ioctl = self.enterContext(patch.object(pf.fcntl, "ioctl", return_value=12))
         self.disk = self.enterContext(

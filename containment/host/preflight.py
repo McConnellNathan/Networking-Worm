@@ -164,6 +164,29 @@ def check_kvm_support(dev_path="/dev/kvm"):
     return qemu_path
 
 
+def guestfs_kernel_readable(boot_dir=Path("/boot")):
+    """True when every host kernel image in boot_dir is readable by this user."""
+    kernels = list(Path(boot_dir).glob("vmlinuz-*"))
+    return bool(kernels) and all(os.access(kernel, os.R_OK) for kernel in kernels)
+
+
+def check_guestfs_kernel_access(boot_dir=Path("/boot")):
+    """libguestfs (virt-customize, virt-copy-out) boots the host kernel as this user.
+
+    Ubuntu installs /boot/vmlinuz-* as root-only; host setup makes them readable.
+    """
+    boot_dir = Path(boot_dir)
+    if not list(boot_dir.glob("vmlinuz-*")):
+        raise DependencyError(
+            f"No host kernel (vmlinuz-*) found in '{boot_dir}'; libguestfs needs one."
+        )
+    if not guestfs_kernel_readable(boot_dir):
+        raise PreflightPermissionError(
+            f"Host kernel images in '{boot_dir}' are not readable by this user, so "
+            "libguestfs cannot provision the VM or copy results out. Run 'make setup'."
+        )
+
+
 def detect_nested_host():
     """Check /proc/cpuinfo for hypervisor flag."""
     try:
@@ -361,6 +384,7 @@ def run_preflight(
     _positive_number(min_disk_gb, "min_disk_gb")
     _validate_libvirt_uri(uri)
     qemu_path = check_kvm_support()
+    check_guestfs_kernel_access()
     nested = detect_nested_host()
     conn = check_libvirt_connection(uri=uri)
     failure = None

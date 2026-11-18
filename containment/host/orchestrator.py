@@ -50,6 +50,17 @@ def get_provisioned_marker_path(target_disk, vm_name):
     return target_disk.with_name(f"{vm_name}.provisioned")
 
 
+def is_provisioned(config_path=None):
+    """True when the gold snapshot exists. Reads vm.toml only; no libvirt needed.
+
+    Only the gold snapshot counts: every experiment resets the VM disk from it,
+    and without it the reset recreates an unprovisioned disk from the base image.
+    """
+    cfg = preflight.load_vm_config(config_path or preflight.DEFAULT_CONFIG_PATH)["vm"]
+    target_disk = Path(cfg["storage_dir"]) / f"{cfg['name']}.qcow2"
+    return get_gold_disk_path(target_disk, cfg["name"]).is_file()
+
+
 def inspect_disk_provisioning(target_disk, runner=None):
     virt_ls = shutil.which("virt-ls")
     if not virt_ls or not target_disk.is_file():
@@ -85,10 +96,24 @@ def check_provisioning_complete(
 
 
 def auto_provision_vm(config_path=None, runner=None):
-    """Provision a fresh VM using virt-customize and create the gold snapshot."""
+    """Provision the VM disk using virt-customize and create the gold snapshot.
+
+    Refuses while the VM is running (writing to a live disk corrupts it). When a
+    gold snapshot already exists, the disk is first restored from it, so
+    re-provisioning never bakes the previous experiment's state into the new gold.
+    """
     cfg_path = config_path or preflight.DEFAULT_CONFIG_PATH
     with vm.ProjectVMManager(cfg_path, mode=vm.MODE_EXPERIMENT) as manager:
         target_disk = Path(manager._get_target_disk_path())
+        domain = manager.get_domain()
+        if domain is not None and domain.isActive():
+            raise OrchestrationError(
+                f"VM '{manager.vm_name}' is running; provisioning would corrupt its disk.\n"
+                "Stop it first: python3 containment/stop_network.py"
+            )
+        gold_disk = get_gold_disk_path(target_disk, manager.vm_name)
+        if gold_disk.is_file():
+            shutil.copyfile(gold_disk, target_disk)
         if not target_disk.is_file():
             manager.create_and_define_vm()
 
