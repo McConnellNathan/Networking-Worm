@@ -22,11 +22,13 @@ make experiment                     # flat topology
 make experiment TOPOLOGY=segmented
 
 # Replay every past experiment in the observer UI (http://127.0.0.1:7001/)
-make replays
+make replays                        # or: python3 replay.py
 ```
 
-Each experiment's raw database is kept in `experiments/runs/<timestamp>/` and merged into
-`experiments/library.sqlite`. Nothing is overwritten. There is no live view: in experiment mode
+Experiment data lives in `./experiments/` in the directory you run the commands from. Each
+experiment's raw database is kept in `experiments/runs/<timestamp>/` and merged into
+`experiments/library.sqlite`. Nothing is overwritten. Use `--experiments-dir` (run) and
+`--library` (replay) to point somewhere else. There is no live view: in experiment mode
 the VM has no network interface, so experiments are viewed by replay only.
 
 The host needs the libguestfs tools (`virt-copy-out`, `virt-customize`). After changing
@@ -117,7 +119,7 @@ Networking-Worm/
 ├── node.py, observer.py    # Messaging node and observer (baked into the node image)
 ├── protocol/               # Node-to-node and node-to-observer messaging
 ├── infections/             # Swappable infections (Python classes and C programs)
-├── replays.py              # Replay every past experiment in the observer UI
+├── replay.py               # Replay every past experiment in the observer UI
 ├── Makefile                # Thin wrapper: make experiment | replays | test
 │
 ├── tests/                  # Unit and integration test suite

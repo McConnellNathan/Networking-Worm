@@ -10,7 +10,7 @@ experiment:
 
 # Replay every past experiment in the observer UI.
 replays:
-	$(PYTHON) replays.py
+	$(PYTHON) replay.py
 
 # Unit tests. No VM, no containers, no sockets.
 test:

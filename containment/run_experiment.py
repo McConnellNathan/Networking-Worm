@@ -3,7 +3,10 @@
 
   reset the VM to the gold snapshot -> verify isolation -> start the VM
   -> the guest runs the experiment and powers off -> copy the results out
-  -> merge them into experiments/library.sqlite
+  -> merge them into ./experiments/library.sqlite
+
+The experiments directory defaults to ./experiments in the directory you run
+the command from, which is where replay.py looks by default.
 
 Usage:
   python3 containment/run_experiment.py [--topology flat]
@@ -25,22 +28,25 @@ from containers.topologies import manager  # noqa: E402
 from containment.host import orchestrator, results  # noqa: E402
 from containment.verify_isolation import verify_isolation  # noqa: E402
 
-DEFAULT_EXPERIMENTS_DIR = _REPO_ROOT / "experiments"
 LIBRARY_NAME = "library.sqlite"
 UNSYNCED_MARKER = "unsynced.json"
 DEFAULT_BOOT_MARGIN = 300  # seconds for the VM to boot, clean up and power off
 
 
 def sync_results(experiments_dir, disk):
-    """Copy the database out of the stopped VM and merge it. Returns (folder, new ids)."""
+    """Copy the database out of the stopped VM and merge it.
+
+    Returns (folder, database, new ids, library), the arguments of report().
+    """
     folder = experiments_dir / "runs" / datetime.now().strftime("%Y%m%d-%H%M%S")
+    library = experiments_dir / LIBRARY_NAME
     database = results.copy_out(disk, folder)
-    new_runs = results.merge_into_library(database, experiments_dir / LIBRARY_NAME)
+    new_runs = results.merge_into_library(database, library)
     (experiments_dir / UNSYNCED_MARKER).unlink(missing_ok=True)
-    return folder, database, new_runs
+    return folder, database, new_runs, library
 
 
-def report(folder, database, new_runs):
+def report(folder, database, new_runs, library):
     """Print the summary. Returns 0 when at least one experiment was recorded."""
     print(f"Results:  {folder}")
     if not new_runs:
@@ -55,17 +61,25 @@ def report(folder, database, new_runs):
             f"Experiment {run['id']}: {run['status']}, ended by {run['reason']}, "
             f"{run['infected']} of {run['nodes']} nodes infected"
         )
-    print("View:     make replays")
+    # The exact command, so it reads this library from whatever directory it is run in.
+    print(f"View:     python3 {_REPO_ROOT / 'replay.py'} --library {library}")
     return 0
 
 
-def main(argv=None):
+def default_experiments_dir():
+    """./experiments under the current directory, resolved when the command runs."""
+    return Path.cwd() / "experiments"
+
+
+def parse(argv=None):
+    """Parse the command line. Defaults that depend on the CWD are resolved now."""
     parser = argparse.ArgumentParser(description="Run one unattended, isolated experiment.")
     parser.add_argument("--topology", default=orchestrator.DEFAULT_TOPOLOGY,
                         choices=orchestrator.VALID_TOPOLOGIES)
     parser.add_argument("--config", type=Path, default=orchestrator.DEFAULT_CONFIG_PATH,
                         help="Path to VM TOML configuration")
-    parser.add_argument("--experiments-dir", type=Path, default=DEFAULT_EXPERIMENTS_DIR)
+    parser.add_argument("--experiments-dir", type=Path, default=default_experiments_dir(),
+                        help="Default: ./experiments")
     parser.add_argument("--boot-margin", type=float, default=DEFAULT_BOOT_MARGIN,
                         help="Extra seconds allowed for VM boot and power-off")
     parser.add_argument("--sync-only", action="store_true",
@@ -73,6 +87,12 @@ def main(argv=None):
     parser.add_argument("--discard-unsynced", action="store_true",
                         help="Reset the VM although the previous experiment's results were never copied out")
     args = parser.parse_args(argv)
+    args.experiments_dir = args.experiments_dir.absolute()
+    return args
+
+
+def main(argv=None):
+    args = parse(argv)
     experiments_dir = args.experiments_dir
     marker = experiments_dir / UNSYNCED_MARKER
 
@@ -111,6 +131,7 @@ def main(argv=None):
             check_leakage=False,
             skip_leakage_check=True,
             save_report=True,
+            output_path=experiments_dir / "runs" / f"isolation_report_{datetime.now():%Y%m%d-%H%M%S}.json",
         )
         if not isolation_report.get("overall_passed", False):
             print("\n[SECURITY BLOCKED] Isolation verification failed; the experiment was not started:\n",
