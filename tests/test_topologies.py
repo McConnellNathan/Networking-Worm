@@ -160,6 +160,25 @@ class CommandGenerationTests(unittest.TestCase):
         self.assertEqual(r_connect[:3], ["podman", "network", "connect"])
         self.assertIn("10.0.2.1", r_connect)
 
+    def test_every_podman_run_refuses_to_pull_images(self):
+        # The guest is isolated, so a pull can never succeed; --pull=never turns a
+        # missing image into "image not known" instead of a short-name error.
+        for name in ("flat", "segmented"):
+            with self.subTest(topology=name):
+                runs = [
+                    c for c in generate_start_commands(load_topology(name))
+                    if c[:2] == ["podman", "run"]
+                ]
+                self.assertTrue(any("--name" in c and c[c.index("--name") + 1] == "observer" for c in runs))
+                self.assertGreaterEqual(len(runs), 5)
+                for cmd in runs:
+                    self.assertIn("--pull=never", cmd)
+                    self.assertLess(cmd.index("--pull=never"), cmd.index("--name"))
+        segmented_runs = [
+            c for c in generate_start_commands(load_topology("segmented")) if c[:2] == ["podman", "run"]
+        ]
+        self.assertTrue(any("--cap-add" in c for c in segmented_runs))  # a router is covered
+
     def test_stop_commands(self):
         flat_cmds = generate_stop_commands(load_topology("flat"))
         self.assertEqual(len(flat_cmds), 6)  # 4 rm node + 1 rm observer + 1 rm net

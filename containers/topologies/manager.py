@@ -298,7 +298,7 @@ def _observer_commands(topo):
     """One observer on every network. It reports and controls; it never forwards."""
     first, *others = observer_interfaces(topo)
     command = [
-        "podman", "run", "-d",
+        "podman", "run", "-d", "--pull=never",
         "--name", OBSERVER_NAME,
         "--hostname", OBSERVER_NAME,
         "--network", f"{first['network']}:ip={first['ip']}",
@@ -367,7 +367,7 @@ def generate_start_commands(topo):
         primary = ifaces[0]
         r_name = r.get("name", "boundary-router")
         r_cmd = [
-            "podman", "run", "-d",
+            "podman", "run", "-d", "--pull=never",
             "--name", r_name,
             "--hostname", r.get("hostname", r_name),
             "--cap-add", "NET_ADMIN",
@@ -398,7 +398,7 @@ def generate_start_commands(topo):
     # 4. Nodes
     for node_name, node in topo.get("nodes", {}).items():
         n_cmd = [
-            "podman", "run", "-d",
+            "podman", "run", "-d", "--pull=never",
             "--name", node_name,
             "--hostname", node.get("hostname", node_name),
             "--network", node["network"],
