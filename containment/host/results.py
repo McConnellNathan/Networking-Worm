@@ -179,12 +179,22 @@ def summarize(database, run_ids):
                 "SELECT status,initial FROM runs WHERE id=?", (run_id,)
             ).fetchone()
             health = {name: state.get("health") for name, state in json.loads(initial).items()}
+            # Who infected whom: nodes already infected at the start, then each
+            # later infection in the order the observer saved it.
+            infections = [
+                {"node": name, "by": state.get("infected_by")}
+                for name, state in json.loads(initial).items()
+                if state.get("health") == "infected"
+            ]
             reason = None
             for kind, node_id, data in connection.execute(
                 "SELECT kind,node_id,data FROM events WHERE run_id=? ORDER BY id", (run_id,)
             ):
                 if kind in ("state", "join", "online"):
-                    health[node_id] = json.loads(data).get("health")
+                    state = json.loads(data)
+                    if state.get("health") == "infected" and health.get(node_id) != "infected":
+                        infections.append({"node": node_id, "by": state.get("infected_by")})
+                    health[node_id] = state.get("health")
                 elif kind == "ended":
                     reason = json.loads(data).get("reason")
             summaries.append({
@@ -193,6 +203,7 @@ def summarize(database, run_ids):
                 "reason": reason,
                 "nodes": len(health),
                 "infected": sum(1 for value in health.values() if value == "infected"),
+                "infections": infections,
             })
         return summaries
     except (sqlite3.Error, TypeError, ValueError) as error:

@@ -15,6 +15,8 @@ from .messages import (
     ArtifactChunk,
     ArtifactCommit,
     ArtifactOffer,
+    BackgroundAck,
+    BackgroundMessage,
     ExecuteRequest,
     ExecuteResponse,
     Hello,
@@ -90,6 +92,21 @@ class Server:
                         "request_id": request.request_id,
                         "peer_id": peer_id,
                         **details,
+                    }
+                )
+            except Exception:
+                pass
+
+    def _background_activity(self, message, peer_id):
+        if self.on_activity is not None:
+            try:
+                self.on_activity(
+                    {
+                        "event": "received",
+                        "kind": "background",
+                        "request_id": message.message_id,
+                        "peer_id": peer_id,
+                        "text": message.text,
                     }
                 )
             except Exception:
@@ -191,7 +208,13 @@ class Server:
                 if (
                     not isinstance(
                         request,
-                        (ArtifactOffer, ExecuteRequest, InfectionRequest, PingRequest),
+                        (
+                            ArtifactOffer,
+                            BackgroundMessage,
+                            ExecuteRequest,
+                            InfectionRequest,
+                            PingRequest,
+                        ),
                     )
                     or request.node_id != hello.node_id
                 ):
@@ -251,6 +274,14 @@ class Server:
                 if isinstance(request, PingRequest):
                     stream.reset(self.socket_timeout)
                     write_message(stream, PingAck(request.request_id, self.node_id))
+                    continue
+                if isinstance(request, BackgroundMessage):
+                    # Reported to the observer only: no health change, nothing written to disk.
+                    self._background_activity(request, hello.node_id)
+                    stream.reset(self.socket_timeout)
+                    write_message(
+                        stream, BackgroundAck(request.message_id, self.node_id)
+                    )
                     continue
                 if isinstance(request, InfectionRequest):
                     self._activity("received", request, hello.node_id, kind="infection")

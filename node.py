@@ -8,6 +8,12 @@ from contextlib import contextmanager
 
 import infections
 
+from protocol.background import (
+    DEFAULT_MAX_INTERVAL,
+    DEFAULT_MIN_INTERVAL,
+    BackgroundSender,
+    check_intervals,
+)
 from protocol.client import Client
 from protocol.examples import run_demo
 from protocol.executor import positive_timeout
@@ -35,9 +41,24 @@ class Node:
         trusted_context=None,
         infection=None,
         initially_infected=False,
+        background_interval=(DEFAULT_MIN_INTERVAL, DEFAULT_MAX_INTERVAL),
+        background_rng=None,
         **server_options,
     ):
         self.node_id = identity(node_id)
+        # None disables background messages; otherwise (min, max) seconds.
+        self._background_stop = threading.Event()
+        self._background = (
+            None
+            if background_interval is None
+            else BackgroundSender(
+                self,
+                *background_interval,
+                rng=background_rng,
+                wait=self._background_stop.wait,
+            )
+        )
+        self._background_thread = None
         self.infection = infection
         self.initially_infected = bool(initially_infected)
         local = endpoint(host, port, allow_zero=True)
@@ -55,6 +76,7 @@ class Node:
             for address in self.peers:
                 trusted_context.expected_peer(address)
         self.health = "healthy"
+        self.infected_by = None  # The linked node that infected this one, if any.
         self.stop_requested = threading.Event()
         self._reporter = (
             ObserverReporter(self, observer) if observer is not None else None
@@ -178,6 +200,10 @@ class Node:
         """Explicitly execute this peer connection's verified staged digest once."""
         return self._send_to_peer(peer_id, "execute_artifact", digest)
 
+    def send_background(self, peer_id, text):
+        """Send one benign background message to a connected linked peer."""
+        return self._send_to_peer(peer_id, "send_background", text)
+
     def send_infection(self, peer_id):
         """Explicitly send a benign infection-state notification."""
         return self._send_to_peer(peer_id, "send_infection")
@@ -253,6 +279,8 @@ class Node:
         with self._state_lock:
             if self.health != "healthy":
                 return
+            # infected_by first: the reporter reads health, then infected_by.
+            self.infected_by = peer_id
             self.health = "infected"
         if self._reporter is not None:
             self._reporter.changed()
@@ -261,6 +289,11 @@ class Node:
             threading.Thread(target=self._run_infection, daemon=True).start()
 
     def _run_infection(self):
+        # Act only once the observer has saved this infection, so a replay
+        # never shows a neighbour infected by a node still recorded healthy.
+        if self._reporter is not None and not self._reporter.wait_infection_recorded():
+            logger.info("node %s stopped before its infection was recorded", self.node_id)
+            return
         try:
             self.infection.on_infected(self)
         except Exception:  # noqa: BLE001 - infection code is swappable and untrusted
@@ -268,6 +301,16 @@ class Node:
 
     def on_run_started(self):
         """Called when the observer says the experiment is active."""
+        with self._state_lock:
+            if (
+                self._background is not None
+                and self._background_thread is None
+                and not self._closed
+            ):
+                self._background_thread = threading.Thread(
+                    target=self._background.run, daemon=True
+                )
+                self._background_thread.start()
         if self.initially_infected:
             self._infect(None)
 
@@ -275,6 +318,7 @@ class Node:
         """Ask the owning application to leave its run and close this node."""
         self.stop_requested.set()
         self._peer_monitor_stop.set()
+        self._background_stop.set()
 
     def close(self):
         """Idempotently close connected and pending peers, then listener workers."""
@@ -283,6 +327,7 @@ class Node:
                 return
             self._closed = True
             self._peer_monitor_stop.set()
+            self._background_stop.set()
             clients = tuple(self.clients.values()) + tuple(self._pending_clients)
             self.clients.clear()
             self._peer_addresses.clear()
@@ -299,6 +344,11 @@ class Node:
                 and self._peer_monitor is not threading.current_thread()
             ):
                 self._peer_monitor.join(timeout=2)
+            if (
+                self._background_thread is not None
+                and self._background_thread is not threading.current_thread()
+            ):
+                self._background_thread.join(timeout=2)
 
 
 def _port(value):
@@ -356,7 +406,28 @@ def parse_args(argv=None):
         action="store_true",
         help="become infected when the experiment starts",
     )
+    background = parser.add_mutually_exclusive_group()
+    background.add_argument(
+        "--background-interval",
+        nargs=2,
+        type=float,
+        metavar=("MIN", "MAX"),
+        default=(DEFAULT_MIN_INTERVAL, DEFAULT_MAX_INTERVAL),
+        help="seconds between background messages to linked nodes",
+    )
+    background.add_argument(
+        "--no-background-messages",
+        dest="background_interval",
+        action="store_const",
+        const=None,
+        help="send no background messages",
+    )
     args = parser.parse_args(argv)
+    if args.background_interval is not None:
+        try:
+            args.background_interval = check_intervals(*args.background_interval)
+        except ValueError as error:
+            parser.error(str(error))
     # The addresses named on the command line are the only non-loopback
     # addresses this process may use. They are allowed once, then validated.
     try:
@@ -417,6 +488,7 @@ def main(argv=None, *, trusted_context=None):
         trusted_context=trusted_context,
         infection=infections.load(args.infection),
         initially_infected=args.initially_infected,
+        background_interval=args.background_interval,
     )
     with shutdown_signals() as stop:
         try:

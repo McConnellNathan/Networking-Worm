@@ -55,12 +55,14 @@ def lab(tmp_path):
             self.ports = dict(zip(names, free_ports(len(names))))
             self.links = links
 
-        def start(self, name, *, infection='flood', initially_infected=False):
+        def start(self, name, *, infection='flood', initially_infected=False,
+                  background_interval=None):
             linked = [b if a == name else a for a, b in self.links if name in (a, b)]
             node = Node(name, port=self.ports[name], observer=observer.address,
                         peers=[('127.0.0.1', self.ports[other]) for other in linked],
                         allowed_node_ids=linked, infection=infections.load(infection),
-                        initially_infected=initially_infected)
+                        initially_infected=initially_infected,
+                        background_interval=background_interval)
             node._peer_interval = .05
             nodes[name] = node
             node.start()
@@ -105,7 +107,38 @@ def test_flood_reaches_every_node_and_unlinked_nodes_never_connect(lab):
     infections_sent = [e for e in events(lab.observer, run_id, 'activity')
                        if e['data'].get('kind') == 'infection' and e['data'].get('event') == 'sent']
     assert {e['node_id'] for e in infections_sent} >= {'a', 'b'}
+    # Replay order is causal: every infector is saved as infected before its victim.
+    infected_at, infected_by = {}, {}
+    for event in timeline['events']:
+        if event['kind'] == 'state' and event['data']['health'] == 'infected':
+            infected_at.setdefault(event['node_id'], event['id'])
+            infected_by.setdefault(event['node_id'], event['data'].get('infected_by'))
+    assert infected_by == {'a': None, 'b': 'a', 'c': 'b'}
+    assert infected_at['a'] < infected_at['b'] < infected_at['c']
     eventually(lambda: all(node.stop_requested.is_set() for node in lab.nodes.values()))
+
+
+def test_background_messages_are_saved_and_never_change_health(lab):
+    links = [('a', 'b'), ('b', 'c')]
+    lab.plan('abc', links)
+    for name in 'abc':
+        lab.start(name, infection='none', background_interval=(.05, .1))
+
+    run_id, reason = lab.observer.run_unattended('abc', links=links, join_timeout=5,
+                                                 duration=1.5, settle=.3)
+
+    assert reason == 'duration'
+    background = [e for e in events(lab.observer, run_id, 'activity')
+                  if e['data'].get('kind') == 'background']
+    sent = [e for e in background if e['data']['event'] == 'sent']
+    received = [e for e in background if e['data']['event'] == 'received']
+    assert sent and received
+    linked = {frozenset(link) for link in links}
+    for event in background:
+        assert frozenset((event['node_id'], event['data']['peer_id'])) in linked
+        assert event['data']['text']
+    frame = lab.observer.store.frame(run_id)
+    assert {name: frame[name]['health'] for name in 'abc'} == dict.fromkeys('abc', 'healthy')
 
 
 def test_experiment_starts_only_when_every_expected_node_is_present(lab):

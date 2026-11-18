@@ -35,6 +35,11 @@ class ObserverReporter:
         self._activity = deque(maxlen=1000)
         self._activity_lost = {}
         self._activity_lock = threading.Lock()
+        # Infection handshake: each state snapshot carries a sequence number,
+        # and the observer acknowledges it once saved.
+        self._seq = 0
+        self._unacked = {}
+        self._infection_recorded = threading.Event()
 
     def activity(self, event):
         """Queue a bounded event without slowing peer traffic when the observer is down."""
@@ -103,19 +108,48 @@ class ObserverReporter:
         self._changed.set()
 
     def _snapshot(self, kind):
-        return {
+        self._seq += 1
+        health = self.node.health
+        self._unacked[self._seq] = health
+        snapshot = {
             "type": kind,
             "node_id": self.node.node_id,
             "instance_id": self.instance_id,
-            "health": self.node.health,
+            "health": health,
             "peers": self.node.connected_peer_ids(),
+            "seq": self._seq,
         }
+        infected_by = getattr(self.node, "infected_by", None)
+        if health == "infected" and infected_by is not None:
+            snapshot["infected_by"] = infected_by
+        return snapshot
+
+    def _state_acknowledged(self, seq):
+        if type(seq) is not int or seq < 0:
+            raise ValueError("invalid state acknowledgement")
+        for number in [n for n in self._unacked if n <= seq]:
+            if self._unacked.pop(number) == "infected":
+                self._infection_recorded.set()
+
+    def wait_infection_recorded(self, poll=0.1):
+        """Block until the observer has saved this node's infected state.
+
+        Returns False instead if the node stops or the reporter closes first:
+        an infection the observer never recorded must not spread.
+        """
+        while not self._infection_recorded.wait(poll):
+            if self._stop.is_set() or self.node.stop_requested.is_set():
+                return False
+        return True
 
     @staticmethod
     def _send(sock, value):
         sock.sendall((json.dumps(value, separators=(",", ":")) + "\n").encode("utf-8"))
 
     def _handle_command(self, sock, command):
+        if isinstance(command, dict) and command.get("type") == "state_ack":
+            self._state_acknowledged(command.get("seq"))
+            return False
         if (
             not isinstance(command, dict)
             or not isinstance(command.get("run_id"), str)
@@ -156,6 +190,8 @@ class ObserverReporter:
                 current.settimeout(0.2)
                 with self._lock:
                     self._socket = current
+                # A snapshot sent on an earlier connection may never be acked.
+                self._unacked.clear()
                 self._changed.clear()
                 self._send(current, self._snapshot("register"))
                 delay = self.retry_delay

@@ -4,6 +4,8 @@ import json
 import math
 import re
 
+from .framing import valid_text
+
 _TEXT_LIMITS = {
     "request_id": 128,
     "transfer_id": 128,
@@ -13,7 +15,7 @@ _TEXT_LIMITS = {
 }
 _CHOICES = {
     "event": {"sent", "received", "slow-request", "completion", "response", "lost"},
-    "kind": {"artifact", "infection"},
+    "kind": {"artifact", "infection", "background"},
     "artifact_kind": {"python-pyc", "linux-elf"},
     "stage": {"transfer", "verification", "execution"},
     "status": {"success", "failure"},
@@ -36,6 +38,8 @@ def observer_metadata(event):
             valid = isinstance(value, str) and len(value) <= _TEXT_LIMITS[key]
         elif key in _CHOICES:
             valid = isinstance(value, str) and value in _CHOICES[key]
+        elif key == "text":
+            valid = valid_text(value)
         elif key == "digest_prefix":
             valid = isinstance(value, str) and re.fullmatch("[0-9a-f]{12}", value)
         elif key in ("size", "count"):

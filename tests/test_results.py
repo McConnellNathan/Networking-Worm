@@ -180,7 +180,28 @@ def test_merging_again_adds_no_second_name(tmp_path):
 def test_summary_reports_status_reason_and_infected_count(tmp_path):
     run_db = make_run_db(tmp_path / "run.sqlite", "run-1")
     assert results.summarize(run_db, ["run-1"]) == [
-        {"id": "run-1", "status": "completed", "reason": "all_infected", "nodes": 1, "infected": 1}]
+        {"id": "run-1", "status": "completed", "reason": "all_infected", "nodes": 1, "infected": 1,
+         "infections": [{"node": "a", "by": None}]}]
+
+
+def test_summary_lists_who_infected_whom_in_the_order_it_happened(tmp_path):
+    from observer import ExperimentStore
+    path = tmp_path / "run.sqlite"
+    store = ExperimentStore(path)
+    healthy = {"health": "healthy", "peers": [], "online": True}
+    store.start({name: dict(healthy) for name in "abcd"},
+                [(name, f"inst-{name}") for name in "abcd"], run_id="run-1")
+    store.record("run-1", "state", "a", {**healthy, "health": "infected"})
+    store.record("run-1", "state", "b", {**healthy, "health": "infected", "infected_by": "a"})
+    store.record("run-1", "state", "a", {**healthy, "health": "infected", "peers": ["b"]})
+    store.record("run-1", "state", "c", {**healthy, "health": "infected", "infected_by": "b"})
+    store.record("run-1", "offline", "c", {})
+    store.end("run-1")
+    store.close()
+    [summary] = results.summarize(path, ["run-1"])
+    assert summary["infections"] == [
+        {"node": "a", "by": None}, {"node": "b", "by": "a"}, {"node": "c", "by": "b"}]
+    assert summary["infected"] == 3 and summary["nodes"] == 4
 
 
 # --- copy_out ---------------------------------------------------------------
