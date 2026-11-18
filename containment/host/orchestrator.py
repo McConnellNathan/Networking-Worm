@@ -15,19 +15,12 @@ else:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from containment.host import isolation, preflight, vm
 
-DEFAULT_TOPOLOGY = "flat"
-VALID_TOPOLOGIES = (
-    "flat",
-    "segmented",
-    "dmz",
-    "star",
-    "chain",
-    "diode",
-    "ring",
-    "enterprise",
-    "purdue",
-    "random_mesh",
-)
+from containers.topologies import manager as topology_manager  # noqa: E402
+
+# The chosen topology's TOML is uploaded here before every boot, and
+# /etc/containment/topology names this path. The guest never sees a host path,
+# and a topology added after provisioning still runs.
+GUEST_TOPOLOGY_FILE = "/etc/containment/topology.toml"
 # Copied into the guest next to containers/ and baked into the node image.
 AGENT_SOURCES = (
     "node.py", "observer.py", "experiment_names.py", "experiment_library.py", "observer_ui.html", "protocol", "infections",
@@ -261,33 +254,57 @@ def mark_provisioning_complete(
     return marker
 
 
+def resolve_topology(topology):
+    """Return the TOML path of a valid topology name or path.
+
+    Raises OrchestrationError, chained to the cause, for a topology that is
+    missing, unreadable or fails validation.
+    """
+    if not topology:
+        raise OrchestrationError("No topology was given.")
+    try:
+        path = topology_manager.find_topology_file(topology)
+        topology_manager.load_topology(path)
+        return path
+    except (OSError, ValueError) as error:
+        raise OrchestrationError(f"Invalid topology '{topology}': {error}") from error
+
+
 def stage_topology_configuration(
     target_disk,
     topology,
     runner=None,
 ):
-    if topology not in VALID_TOPOLOGIES:
-        raise OrchestrationError(
-            f"Invalid topology '{topology}'; must be one of {VALID_TOPOLOGIES}."
-        )
+    """Upload the topology's TOML into the offline guest disk. Fails closed.
 
-    # Write local host-side marker
-    topo_marker = target_disk.with_suffix(".topology")
-    topo_marker.write_text(f"{topology}\n", encoding="utf-8")
-
-    # If virt-customize is installed and disk exists, inject into offline guest
+    ``topology`` is a name under containers/topologies/ or a path to a TOML.
+    Without virt-customize, or when it fails, the guest would run whatever
+    topology it was last given, so this raises instead.
+    """
+    source = resolve_topology(topology)
     virt_cust = shutil.which("virt-customize")
-    if virt_cust and target_disk.is_file():
-        cmd = [
-            virt_cust,
-            "-a", str(target_disk),
-            "--write", f"/etc/containment/topology:{topology}",
-        ]
-        exec_func = runner or subprocess.run
-        try:
-            exec_func(cmd, check=True, capture_output=True, text=True)
-        except (OSError, subprocess.SubprocessError):
-            pass
+    if not virt_cust:
+        raise OrchestrationError(
+            "virt-customize is required to stage the topology into the VM disk.\n"
+            "Install it with: make setup (or sudo dnf install guestfs-tools)"
+        )
+    cmd = [
+        virt_cust,
+        "-a", str(target_disk),
+        "--mkdir", str(Path(GUEST_TOPOLOGY_FILE).parent),
+        "--upload", f"{source}:{GUEST_TOPOLOGY_FILE}",
+        "--chmod", f"0644:{GUEST_TOPOLOGY_FILE}",
+        "--write", f"/etc/containment/topology:{GUEST_TOPOLOGY_FILE}",
+    ]
+    exec_func = runner or subprocess.run
+    try:
+        exec_func(cmd, check=True, capture_output=True, text=True)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise OrchestrationError(f"Could not stage topology '{topology}' into {target_disk}.") from error
+
+    # Host-side record of what the guest was given (read by the status check).
+    shown = str(source) if Path(topology).is_file() else topology
+    target_disk.with_suffix(".topology").write_text(f"{shown}\n", encoding="utf-8")
 
 
 def archive_previous_run_logs(
@@ -334,16 +351,17 @@ def archive_previous_run_logs(
 
 def start_experiment_network(
     config_path=None,
-    topology=DEFAULT_TOPOLOGY,
+    topology=None,
     require_provisioned=True,
     mark_provisioned=False,
     runner=None,
 ):
-    """Start the VM and chosen topology in isolated experiment mode."""
-    if topology not in VALID_TOPOLOGIES:
-        raise OrchestrationError(
-            f"Invalid topology '{topology}'; supported options are {VALID_TOPOLOGIES}."
-        )
+    """Start the VM and chosen topology in isolated experiment mode.
+
+    ``topology`` is a name under containers/topologies/ or a path to a TOML.
+    It is validated before the VM is touched.
+    """
+    resolve_topology(topology)
 
     # 1. Preflight checks
     cfg_path = config_path or preflight.DEFAULT_CONFIG_PATH

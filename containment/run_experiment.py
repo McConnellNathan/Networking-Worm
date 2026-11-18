@@ -8,9 +8,13 @@
 The experiments directory defaults to ./experiments in the directory you run
 the command from, which is where replay.py looks by default.
 
+Without --topology, a terminal is shown a numbered list of the topologies
+under containers/topologies/ to choose from; anything else (a pipe, CI) gets
+the list and an error, so nothing runs on a guess.
+
 Usage:
-  python3 containment/run_experiment.py [--topology flat]
-  make experiment TOPOLOGY=flat
+  python3 containment/run_experiment.py [--topology NAME_OR_PATH]
+  make experiment [TOPOLOGY=NAME_OR_PATH]
 """
 
 import argparse
@@ -25,7 +29,7 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 import experiment_names  # noqa: E402
-from containers.topologies import manager  # noqa: E402
+from containers.topologies import manager, picker  # noqa: E402
 from containment.host import orchestrator, results  # noqa: E402
 from containment.verify_isolation import verify_isolation  # noqa: E402
 
@@ -74,6 +78,32 @@ def report(folder, database, new_runs, library):
     return 0
 
 
+def choose_topology():
+    """Ask a terminal which topology to run. Returns its name, or None.
+
+    None means nothing was chosen: input is not a terminal, input ended, or no
+    valid topology exists. The reason and the choices are printed to stderr.
+    """
+    topologies, invalid = manager.discover_topologies()
+    for problem in invalid:
+        print(f"Skipping invalid topology '{problem.name}' ({problem.path}): {problem.error}",
+              file=sys.stderr)
+    if not sys.stdin.isatty():
+        print("No --topology was given and input is not a terminal, so there is no one to ask.\n"
+              "Available topologies:", file=sys.stderr)
+        for line in picker.menu_lines(topologies):
+            print(line, file=sys.stderr)
+        print("Choose one with:\n"
+              "  python3 containment/run_experiment.py --topology NAME_OR_PATH\n"
+              "  make experiment TOPOLOGY=NAME_OR_PATH", file=sys.stderr)
+        return None
+    try:
+        return picker.prompt_for_topology(topologies)
+    except picker.NoTopologyChosen as error:
+        print(f"\n{error}", file=sys.stderr)
+        return None
+
+
 def default_experiments_dir():
     """./experiments under the current directory, resolved when the command runs."""
     return Path.cwd() / "experiments"
@@ -82,8 +112,9 @@ def default_experiments_dir():
 def parse(argv=None):
     """Parse the command line. Defaults that depend on the CWD are resolved now."""
     parser = argparse.ArgumentParser(description="Run one unattended, isolated experiment.")
-    parser.add_argument("--topology", default=orchestrator.DEFAULT_TOPOLOGY,
-                        choices=orchestrator.VALID_TOPOLOGIES)
+    parser.add_argument("--topology", metavar="NAME_OR_PATH",
+                        help="A folder name under containers/topologies/ or a path to a topology "
+                             "TOML. Omit it to choose from a list.")
     parser.add_argument("--config", type=Path, default=orchestrator.DEFAULT_CONFIG_PATH,
                         help="Path to VM TOML configuration")
     parser.add_argument("--experiments-dir", type=Path, default=default_experiments_dir(),
@@ -122,6 +153,11 @@ def main(argv=None):
             )
             return 1
 
+        if args.topology is None:
+            args.topology = choose_topology()
+            if args.topology is None:
+                return 2
+        # Validated before the reset: a bad topology leaves the VM untouched.
         topology = manager.load_topology(args.topology)
         limit = (
             topology["topology"].get("join_timeout", manager.DEFAULT_JOIN_TIMEOUT)

@@ -2,7 +2,8 @@
 """Start the containment experiment network with verified isolation.
 
 Usage:
-  python3 containment/start_network.py [--topology flat|segmented] [--config path]
+  python3 containment/start_network.py --topology NAME_OR_PATH [--config path]
+  python3 containment/start_network.py --status
 """
 
 import argparse
@@ -14,6 +15,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from containers.topologies import manager as topology_manager
 from containment.host import orchestrator
 from containment.host.isolation import IsolationError
 from containment.host.preflight import PreflightError
@@ -26,9 +28,9 @@ def main(argv=None):
     )
     parser.add_argument(
         "--topology",
-        default=orchestrator.DEFAULT_TOPOLOGY,
-        choices=orchestrator.VALID_TOPOLOGIES,
-        help=f"Experiment topology to launch (default: {orchestrator.DEFAULT_TOPOLOGY})",
+        metavar="NAME_OR_PATH",
+        help="Topology to launch: a folder name under containers/topologies/ or a path to a TOML "
+             "(required unless --status)",
     )
     parser.add_argument(
         "--config",
@@ -67,6 +69,13 @@ def main(argv=None):
         help="Bypass multi-layer isolation verification (for development/testing only)",
     )
     args = parser.parse_args(argv)
+
+    if not args.status and args.topology is None:
+        topologies, invalid = topology_manager.discover_topologies()
+        for problem in invalid:
+            print(f"Skipping invalid topology '{problem.name}' ({problem.path}): {problem.error}",
+                  file=sys.stderr)
+        parser.error(f"--topology is required; available: {', '.join(t.name for t in topologies)}")
 
     if args.status:
         try:
