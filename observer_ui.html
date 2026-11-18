@@ -41,6 +41,8 @@
     #timeline { margin-top:10px; max-height:160px; overflow-y:auto; color:var(--muted); font-size:13px; }
     .event { padding:5px 0; border-bottom:1px solid #243a52; }
     .small { color:var(--muted); font-size:12px; }
+    .rename { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:12px; }
+    .rename input { flex:1; min-width:200px; max-width:420px; }
     @media(max-width:880px) { main { grid-template-columns:1fr; } .panel.graph { min-height:0; } }
   </style>
 </head>
@@ -81,6 +83,11 @@
         <h2>Experiments &amp; replay</h2>
         <select id="runs" aria-label="Choose a saved experiment" disabled><option value="">Loading…</option></select>
       </div>
+      <form id="renameForm" class="rename">
+        <label for="renameInput">Name</label>
+        <input id="renameInput" type="text" maxlength="120" autocomplete="off" placeholder="Select an experiment" disabled>
+        <button id="renameSave" type="submit" disabled>Rename</button>
+      </form>
       <div class="controls">
         <button id="play" disabled>Play</button>
         <label for="speed">Speed</label>
@@ -97,6 +104,7 @@
     const $ = id => document.getElementById(id);
     const observerToken = '__OBSERVER_TOKEN__';
     const svg = $('graph'), NS = 'http://www.w3.org/2000/svg';
+    let runNames = {}, renamedFor = '';
     let selected = '', run = null, frame = 0, playing = null;
     let replayNodes = {}, experimentCount = 0, exiting = false;
     const playButtons = ['headerPlay', 'play'];  // header and replay panel: one replay state
@@ -265,13 +273,38 @@
         if (!response.ok) throw Error('Observer is unavailable');
         const runs=await response.json();
         experimentCount=runs.length;
+        runNames=Object.fromEntries(runs.map(item=>[item.id,item.name||'']));
         const options=[new Option(experimentCount?'Choose an experiment…':'No experiments yet',''), ...runs.map(item=>new Option(
-          item.id.slice(0,12)+' · '+item.status+' · '+new Date(item.started*1000).toLocaleString(),item.id))];
+          (item.name||item.id.slice(0,12))+' · '+item.status+' · '+new Date(item.started*1000).toLocaleString(),item.id))];
         $('runs').replaceChildren(...options);
         $('runs').disabled=!experimentCount;
         $('runs').value=selected;
+        syncRenameBox();
         if (!selected) showIdle();
       } catch(error) { $('status').textContent=error.message; }
+    }
+    // The name box follows the chosen experiment; the poll leaves it alone while it is being edited.
+    function syncRenameBox() {
+      const input=$('renameInput');
+      input.disabled=!selected; $('renameSave').disabled=!selected;
+      input.placeholder=selected?'Experiment name':'Select an experiment';
+      if (!selected) { input.value=''; renamedFor=''; }
+      else if (renamedFor!==selected || document.activeElement!==input) { input.value=runNames[selected]||''; renamedFor=selected; }
+    }
+    async function renameExperiment(event) {
+      event.preventDefault();
+      if (!selected) return;
+      const id=selected;
+      try {
+        const response=await fetch('/api/experiments/'+encodeURIComponent(id)+'/name',{method:'POST',
+          headers:{'X-Observer-Token':observerToken,'Content-Type':'application/json'},
+          body:JSON.stringify({name:$('renameInput').value})});
+        const body=await response.json();
+        if (!response.ok) throw Error(body.error||'Rename failed');
+        runNames[id]=body.name; $('renameInput').value=body.name;
+        await refresh();
+        $('status').textContent='Renamed to '+body.name;
+      } catch(error) { $('status').textContent='Not renamed: '+error.message; }
     }
     async function exitObserver() {
       try {
@@ -288,7 +321,11 @@
       } catch(error) { $('status').textContent=error.message; }
     }
     $('exit').addEventListener('click',()=>{if(confirm('Exit observer and ask all connected nodes to stop?')) exitObserver();});
-    $('runs').addEventListener('change',event=>loadRun(event.target.value).catch(error=>{$('status').textContent=error.message;}));
+    $('renameForm').addEventListener('submit',renameExperiment);
+    $('runs').addEventListener('change',event=>{
+      selected=event.target.value; renamedFor=''; syncRenameBox();
+      loadRun(event.target.value).catch(error=>{$('status').textContent=error.message;});
+    });
     $('scrub').addEventListener('input',async event=>{
       stopPlayback(); frame=Number(event.target.value);
       if (!run) return;
