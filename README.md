@@ -35,15 +35,31 @@ make check-host                     # read-only: is the host ready?
 # Downloads packages. Each experiment boot loads the images from the archive.
 make provision
 
-# Replay every past experiment in the observer UI (http://127.0.0.1:7001/)
+# Replay every past experiment in the observer UI (any free port; the address is printed)
 make replays                        # or: python3 replay.py
+
+# Undo the setup. Both list what they remove and ask first (YES=1 skips the prompt).
+# Neither touches ./experiments.
+make clean       # VM domain, VM disks + gold snapshot, base image, host Podman images.
+                 # The next `make experiment` sets up and provisions from scratch.
+make uninstall   # clean, then libvirt units, libvirt/kvm group membership, the Ubuntu
+                 # kernel hook and the virtualization packages (podman and curl are kept)
 ```
+
+`make clean` refuses while the last experiment's results are still on the VM disk; copy them
+out with `python3 containment/run_experiment.py --sync-only`, or discard them with `FORCE=1`.
+`make uninstall` cannot know which kernels were unreadable before setup on Ubuntu, so it leaves
+their `0644` mode in place.
 
 Experiment data lives in `./experiments/` in the directory you run the commands from. Each
 experiment's raw database is kept in `experiments/runs/<timestamp>/` and merged into
 `experiments/library.sqlite`. Nothing is overwritten. Use `--experiments-dir` (run) and
 `--library` (replay) to point somewhere else. There is no live view: in experiment mode
 the VM has no network interface, so experiments are viewed by replay only.
+
+A replay stops when you click **Exit** in the UI, press Ctrl-C, or leave it for 5 minutes with no
+browser window open (`--idle-exit SECONDS`, `0` = never). It serves the UI on any free port,
+prints the address and opens it; `--http-port PORT` pins a fixed port instead.
 
 The host needs the libguestfs tools (`virt-copy-out`, `virt-customize`) and Podman. After changing
 `node.py`, `observer.py`, `protocol/` or `infections/`, re-provision the VM
@@ -134,7 +150,7 @@ Networking-Worm/
 ├── protocol/               # Node-to-node and node-to-observer messaging
 ├── infections/             # Swappable infections (Python classes and C programs)
 ├── replay.py               # Replay every past experiment in the observer UI
-├── Makefile                # Thin wrapper: make experiment | replays | test
+├── Makefile                # Thin wrapper: make experiment | replays | test | clean
 │
 ├── tests/                  # Unit and integration test suite
 │

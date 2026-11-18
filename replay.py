@@ -5,15 +5,23 @@ Reads ./experiments/library.sqlite in the directory you run it from, the
 same place containment/run_experiment.py writes to by default.
 
 Usage:
-  python3 replay.py [--library PATH]
+  python3 replay.py [--library PATH] [--http-port PORT] [--idle-exit SECONDS]
   make replays
+
+Stops on the UI's Exit button, Ctrl-C, or after --idle-exit seconds (default
+300) with no browser window polling the UI.
 """
 
 import argparse
+import errno
 import sys
 from pathlib import Path
 
 import observer
+
+# The UI polls every second while open; a hidden browser tab may poll only once a
+# minute, so the idle limit must stay well above 60 s.
+DEFAULT_IDLE_EXIT = 300
 
 
 def default_library():
@@ -25,7 +33,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--library", type=Path, default=default_library(),
                         help="Default: ./experiments/library.sqlite")
-    parser.add_argument("--http-port", type=int, default=7001)
+    # 0 = any free port; the observer prints the address and opens it. A fixed
+    # default (7001) collided with a live observer, a forgotten replay or an
+    # editor port forward.
+    parser.add_argument("--http-port", type=int, default=0,
+                        help="UI port (default 0 = any free port)")
+    parser.add_argument("--idle-exit", type=int, default=DEFAULT_IDLE_EXIT, metavar="SECONDS",
+                        help="Exit after this long with no UI open (default 300; 0 = never)")
     parser.add_argument("--no-open-ui", action="store_true")
     args = parser.parse_args(argv)
     args.library = args.library.absolute()
@@ -33,10 +47,22 @@ def main(argv=None):
         print(f"No experiments yet ({args.library} does not exist). Run one first: make experiment",
               file=sys.stderr)
         return 1
-    forwarded = ["--db", str(args.library), "--http-port", str(args.http_port)]
+    # A replay receives no node reports, so its report listener takes any free port
+    # (0): a leftover replay or observer on 7000 can never block it.
+    forwarded = ["--db", str(args.library), "--report-port", "0",
+                 "--http-port", str(args.http_port), "--idle-exit", str(args.idle_exit)]
     if args.no_open_ui:
         forwarded.append("--no-open-ui")
-    return observer.main(forwarded)
+    try:
+        return observer.main(forwarded)
+    except OSError as exc:
+        if exc.errno != errno.EADDRINUSE:
+            raise
+        print(f"Port {args.http_port} is already in use (another replay or observer, or an editor "
+              "port forward).\n"
+              "Stop that process, or run without --http-port to let the OS pick a free port.",
+              file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

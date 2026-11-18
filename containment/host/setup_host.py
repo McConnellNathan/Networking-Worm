@@ -29,6 +29,12 @@ HOST_PACKAGES = {
         "python3-libvirt", "guestfs-tools", "curl", "podman",
     ),
 }
+# libvirt units setup enables. Debian/Ubuntu still ship the monolithic libvirtd
+# daemon; Fedora uses libvirt's modular daemons, started on demand by sockets.
+LIBVIRT_UNITS = {
+    "apt-get": ("libvirtd",),
+    "dnf": ("virtqemud.socket", "virtlogd.socket", "virtlockd.socket"),
+}
 # Host executables the setup and experiment need, whatever the distribution.
 REQUIRED_TOOLS = (
     "qemu-system-x86_64", "qemu-img", "virsh", "virt-customize", "virt-copy-out", "curl",
@@ -103,12 +109,9 @@ def install_host_packages(pkg_manager):
     if pkg_manager == "apt-get":
         run_cmd(["sudo", "apt-get", "update"])
         run_cmd(["sudo", "apt-get", "install", "-y", *HOST_PACKAGES["apt-get"]])
-        # Debian/Ubuntu still ship the monolithic libvirtd daemon.
-        units = ["libvirtd"]
     else:
         run_cmd(["sudo", "dnf", "install", "-y", *HOST_PACKAGES["dnf"]])
-        # Fedora uses libvirt's modular daemons, started on demand by sockets.
-        units = ["virtqemud.socket", "virtlogd.socket", "virtlockd.socket"]
+    units = LIBVIRT_UNITS[pkg_manager]
 
     for tool in REQUIRED_TOOLS:
         if not shutil.which(tool):

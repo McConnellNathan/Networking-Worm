@@ -35,6 +35,11 @@ AGENT_SOURCES = ("node.py", "observer.py", "observer_ui.html", "protocol", "infe
 # The guest reads the archive from the same path (guest_control.IMAGE_ARCHIVE).
 GUEST_IMAGE_DIR = "/var/lib/containment"
 GUEST_IMAGE_ARCHIVE = f"{GUEST_IMAGE_DIR}/images.tar"
+# Every tag build_image_archive leaves in the host's rootless Podman; teardown removes them.
+HOST_IMAGE_TAGS = (
+    "experiment-node:0.1.0", "experiment-node:latest",
+    "boundary-router:0.1.0", "boundary-router:latest",
+)
 DEFAULT_SHUTDOWN_TIMEOUT = 5.0
 DEFAULT_POLL_INTERVAL = 0.25
 DEFAULT_CONFIG_PATH = preflight.DEFAULT_CONFIG_PATH

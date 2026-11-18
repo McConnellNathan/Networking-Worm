@@ -19,7 +19,7 @@ IMAGE_SHA256 ?= 446c01f71e3c6cd3889af66fec927b8d1160b8e0744243d7861c2b8b2ddd3f0e
 # 0 = it stops with instructions instead. Setup uses sudo and changes host config.
 AUTO_SETUP ?= 1
 
-.PHONY: experiment replays test test-local setup check-host ensure-host provision ensure-provisioned
+.PHONY: experiment replays test test-local setup check-host ensure-host provision ensure-provisioned clean uninstall
 
 # Host is ready when preflight passes and the verified base image and its
 # checksum receipt exist (paths come from containment/config/vm.toml).
@@ -83,6 +83,22 @@ ensure-provisioned: ensure-host
 # On a new machine this first sets up the host and provisions the VM.
 experiment: ensure-provisioned
 	$(WITH_GROUPS) $(PYTHON) containment/run_experiment.py --topology $(TOPOLOGY)
+	@echo "Next: run 'make replays' to watch it in the observer."
+
+# Undo setup. Both list what they remove and ask first (YES=1 skips the prompt).
+# clean:     VM domain, VM disks and gold snapshot, base image, host Podman images.
+#            The next `make experiment` sets up and provisions from scratch.
+# uninstall: clean, then libvirt units, libvirt/kvm group membership, kernel hook
+#            and virtualization packages (podman and curl are kept).
+# Neither touches ./experiments. Refuses while results are still on the VM disk
+# (FORCE=1 discards them).
+TEARDOWN_FLAGS = $(if $(filter 1,$(YES)),--yes) $(if $(filter 1,$(FORCE)),--force)
+
+clean:
+	$(PYTHON) containment/host/teardown_host.py $(TEARDOWN_FLAGS)
+
+uninstall:
+	$(PYTHON) containment/host/teardown_host.py --uninstall $(TEARDOWN_FLAGS)
 
 # Replay every past experiment in the observer UI.
 replays:
