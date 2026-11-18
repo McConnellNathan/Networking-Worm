@@ -21,7 +21,7 @@ node --test tests/ui/*.test.cjs
 `python -m pytest -q` runs the unit suite and skips opt-in integration bodies before
 fixtures start. `tests/conftest.py` registers `--run-local-integration`; the
 `local_integration` marker alone does not enable sockets or subprocesses. The UI
-checks (labels, replay controls, snapshot export) use Node's built-in test runner without additional packages.
+checks (labels, dashboard, replay controls, snapshot export) use Node's built-in test runner without additional packages.
 
 Focused regression commands:
 
@@ -48,6 +48,7 @@ experiment topology. Mocked checks and loopback TLS do not prove isolation.
 | Payload/path exclusion from queue, reports, persistence and replay; historical event readability | `unit/test_artifacts.py`, `integration/test_artifact_transport.py`, `integration/test_observer.py` |
 | Observer controls, outage/overflow, attribution, saved pagination and lifecycle | `unit/test_observer_store.py`, `unit/test_observer_extended.py`, `integration/test_observer.py` |
 | Artifact labels, legacy source labels, status-only completion | `ui/activity_labels.test.cjs` |
+| Dashboard rows, open/Back, inline rename, comparison selection across refreshes (shared stand-in `ui/mini_dom.cjs`) | `ui/dashboard.test.cjs` |
 
 ## Fixtures and safety boundary
 

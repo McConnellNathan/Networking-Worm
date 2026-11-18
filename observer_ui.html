@@ -48,7 +48,32 @@
     .menu-items button { text-align:left; }
     .rename { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:12px; }
     .rename input { flex:1; min-width:200px; max-width:420px; }
-    @media(max-width:880px) { main { grid-template-columns:1fr; } .panel.graph { min-height:0; } }
+    main[hidden] { display:none; }
+    .wide { grid-column:1/-1; }
+    .exp-columns, .exp-row { display:grid; grid-template-columns:28px minmax(0,2.2fr) minmax(0,1fr) minmax(0,1.5fr) minmax(0,.9fr) auto;
+      gap:12px; align-items:center; padding:8px 12px; }
+    .exp-columns { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.08em; }
+    .exp-list { display:grid; gap:6px; max-height:65vh; overflow-y:auto; }
+    .exp-row { background:var(--panel2); border:1px solid var(--border); border-radius:10px; cursor:pointer; }
+    .exp-row:hover, .exp-row:focus-visible { border-color:var(--cyan); outline:none; }
+    .exp-name { display:flex; flex-wrap:wrap; align-items:center; gap:8px; min-width:0; }
+    .exp-name-text { font-weight:700; overflow-wrap:anywhere; }
+    .exp-name input { flex:1; min-width:140px; padding:6px 9px; border:1px solid var(--cyan); border-radius:7px;
+      background:var(--bg); color:var(--text); font:inherit; }
+    .exp-name button { padding:4px 9px; font-size:12px; }
+    .exp-error { flex-basis:100%; color:var(--red); font-size:12px; }
+    .exp-error:empty { display:none; }
+    .exp-row .detail { overflow-wrap:anywhere; }
+    .exp-row .pick input { width:17px; height:17px; accent-color:var(--cyan); }
+    .empty { color:var(--muted); padding:18px 12px; }
+    @media(max-width:880px) {
+      main { grid-template-columns:1fr; } .panel.graph { min-height:0; }
+      .exp-columns { display:none; }
+      .exp-row { grid-template-columns:28px minmax(0,1fr) auto; }
+      .exp-row .exp-name { grid-column:2/4; }
+      .exp-row .exp-topology, .exp-row .exp-started, .exp-row .exp-duration { grid-column:2/3; }
+      .exp-row .exp-status { grid-column:3/4; grid-row:2; }
+    }
   </style>
 </head>
 <body>
@@ -69,7 +94,21 @@
       <button id="exit" class="danger">Exit observer</button>
     </div>
   </header>
-  <main>
+  <main id="dashboard" class="dashboard">
+    <section class="panel wide">
+      <div class="panel-heading">
+        <h2>Experiments</h2>
+        <span id="compareCount" class="small">None selected for comparison</span>
+      </div>
+      <div class="exp-columns" aria-hidden="true">
+        <span></span><span>Name</span><span>Topology</span><span>Started</span><span>Duration</span><span>Status</span>
+      </div>
+      <div id="experimentList" class="exp-list" aria-label="Saved experiments"></div>
+      <p id="listStatus" class="small" role="status"></p>
+    </section>
+  </main>
+  <main id="replayView" hidden>
+    <div class="back wide"><button id="backToList" type="button">← Back to experiments</button></div>
     <section class="panel graph">
       <div class="panel-heading">
         <h2>Network graph</h2>
@@ -90,10 +129,7 @@
       <div id="nodes" class="list"></div>
     </section>
     <section class="panel wide">
-      <div class="panel-heading">
-        <h2>Experiments &amp; replay</h2>
-        <select id="runs" aria-label="Choose a saved experiment" disabled><option value="">Loading…</option></select>
-      </div>
+      <div class="panel-heading"><h2>Replay</h2></div>
       <form id="renameForm" class="rename">
         <label for="renameInput">Name</label>
         <input id="renameInput" type="text" maxlength="120" autocomplete="off" placeholder="Select an experiment" disabled>
@@ -118,7 +154,9 @@
     const svg = $('graph'), NS = 'http://www.w3.org/2000/svg';
     let runNames = {}, runOrder = [], renamedFor = '';
     let selected = '', run = null, frame = 0, playing = null;
-    let replayNodes = {}, experimentCount = 0, exiting = false;
+    let replayNodes = {}, experimentCount = 0, exiting = false, listProblem = '';
+    const rowsById = new Map();  // experiment ID → {row, cells, box}: the dashboard's rows, kept across polls
+    const compareSelection = new Set();  // experiment IDs ticked for a comparison (the Compare button comes later)
     const playButtons = ['headerPlay', 'play'];  // header and replay panel: one replay state
     function elem(tag, attrs, text) {
       const e = document.createElementNS(NS, tag);
@@ -174,8 +212,145 @@
       });
     }
     function render(nodes) { draw(nodes); nodeList(nodes); }
+    function formatDuration(seconds) {
+      const s=Math.max(0,Math.round(seconds)), pad=n=>String(n).padStart(2,'0');
+      if (s<60) return s+' s';
+      if (s<3600) return Math.floor(s/60)+' min '+pad(s%60)+' s';
+      return Math.floor(s/3600)+' h '+pad(Math.floor(s%3600/60))+' min';
+    }
+    function makeElement(tag, className, text) {
+      const e=document.createElement(tag); e.className=className;
+      if (text!==undefined) e.textContent=text;
+      return e;
+    }
+    // One row per experiment, kept across polls and updated in place, so a rename in progress and
+    // the comparison checkboxes survive the 1 s refresh. Every name goes in through textContent.
+    function experimentRow(id) {
+      const row=makeElement('div','exp-row'); row.setAttribute('data-id',id);
+      const cells={
+        name:makeElement('span','exp-name-text'), topology:makeElement('span','exp-topology detail'),
+        started:makeElement('span','exp-started detail'), duration:makeElement('span','exp-duration detail'), status:makeElement('span','exp-status pill'),
+      };
+      const pick=makeElement('label','pick row-control'), box=document.createElement('input'); box.type='checkbox';
+      box.checked=compareSelection.has(id);
+      box.addEventListener('change',()=>{
+        if (box.checked) compareSelection.add(id); else compareSelection.delete(id);
+        showCompareCount();
+      });
+      pick.append(box);
+      const name=makeElement('div','exp-name'), rename=makeElement('button','exp-rename row-control','Rename');
+      rename.type='button'; rename.addEventListener('click',()=>startRename(id));
+      cells.error=makeElement('span','exp-error'); cells.error.setAttribute('role','alert');
+      name.append(cells.name,rename,cells.error);
+      row.append(pick,name,cells.topology,cells.started,cells.duration,cells.status);
+      row.setAttribute('tabindex','0');
+      // The row opens its replay, except from its own controls (checkbox, rename).
+      row.addEventListener('click',event=>{
+        if (event.target!==row && event.target.closest && event.target.closest('.row-control')) return;
+        openExperiment(id);
+      });
+      row.addEventListener('keydown',event=>{
+        if ((event.key==='Enter' || event.key===' ') && event.target===row) { event.preventDefault(); openExperiment(id); }
+      });
+      return {row, cells, box, rename, editor:null};
+    }
+    // Inline rename: Enter saves, Esc cancels. The editor lives in the row, so polling never disturbs it;
+    // a refused name stays in the box with the server's reason beside it.
+    function startRename(id) {
+      const entry=rowsById.get(id);
+      if (!entry || entry.editor) return;
+      const input=makeElement('input','exp-name-edit row-control');
+      input.type='text'; input.maxLength=120; input.value=runNames[id]||'';
+      input.setAttribute('aria-label','New name for '+(runNames[id]||id.slice(0,12)));
+      input.addEventListener('keydown',event=>{
+        if (event.key==='Enter') { event.preventDefault(); saveRename(id); }
+        else if (event.key==='Escape') { event.preventDefault(); endRename(id); }
+      });
+      entry.editor=input; entry.cells.name.hidden=true; entry.rename.hidden=true;
+      entry.cells.name.parentNode.prepend(input);
+      input.focus();
+    }
+    function endRename(id) {
+      const entry=rowsById.get(id);
+      if (!entry || !entry.editor) return;
+      entry.editor.remove(); entry.editor=null;
+      entry.cells.name.hidden=false; entry.rename.hidden=false; entry.cells.error.textContent='';
+    }
+    // Both rename boxes (dashboard row and replay panel) save through here; resolves to the stored name.
+    async function postName(id, name) {
+      const response=await fetch('/api/experiments/'+encodeURIComponent(id)+'/name',{method:'POST',
+        headers:{'X-Observer-Token':observerToken,'Content-Type':'application/json'},
+        body:JSON.stringify({name})});
+      const body=await response.json();
+      if (!response.ok) throw Error(body.error||'Rename failed');
+      runNames[id]=body.name;
+      return body.name;
+    }
+    async function saveRename(id) {
+      const entry=rowsById.get(id), editor=entry && entry.editor;
+      if (!editor || entry.saving) return;  // one request at a time, however often Enter is pressed
+      entry.saving=true;
+      try {
+        entry.cells.name.textContent=await postName(id, editor.value);
+        endRename(id);
+        await refresh();
+      } catch(error) {
+        if (entry.editor===editor) entry.cells.error.textContent=error.message;  // not beside a cancelled edit
+      } finally { entry.saving=false; }
+    }
+    function showCompareCount() {
+      const count=compareSelection.size;
+      $('compareCount').textContent=count?count+' selected for comparison':'None selected for comparison';
+    }
+    // A hidden (display:none) list reports no scroll, so its position is kept here while a replay is open.
+    let listScroll = 0;
+    function showView(replay) {
+      if (replay && !$('dashboard').hidden) listScroll=$('experimentList').scrollTop;
+      $('dashboard').hidden=replay; $('replayView').hidden=!replay;
+      if (!replay) $('experimentList').scrollTop=listScroll;
+    }
+    function openExperiment(id) {
+      selected=id; renamedFor=''; syncRenameBox(); showView(true);
+      $('listStatus').textContent='';  // an earlier delete message is old news once you move on
+      return loadRun(id).catch(error=>{ $('status').textContent=error.message; });
+    }
+    function showDashboard() {
+      const from=rowsById.get(selected);
+      showView(false); renamedFor='';
+      if (from) from.row.focus();  // keyboard users land back on the row they opened
+      return loadRun('').then(syncRenameBox);
+    }
+    function updateRow(entry, item) {
+      const {cells}=entry;
+      cells.name.textContent=item.name||item.id.slice(0,12);
+      cells.topology.textContent=item.topology||'unknown';
+      cells.started.textContent=new Date(item.started*1000).toLocaleString();
+      cells.duration.textContent=item.ended!=null?formatDuration(item.ended-item.started):item.status==='active'?'running':'—';
+      cells.status.textContent=item.status;
+      cells.status.className='exp-status pill'+(item.status==='completed'?'':item.status==='active'?' warn':' error');
+    }
+    function renderList(runs) {
+      const list=$('experimentList');
+      runs.forEach(item=>{
+        if (!rowsById.has(item.id)) rowsById.set(item.id,experimentRow(item.id));
+        updateRow(rowsById.get(item.id),item);
+      });
+      const listed=new Set(runOrder);
+      [...rowsById.keys()].forEach(id=>{ if (!listed.has(id)) { rowsById.delete(id); compareSelection.delete(id); } });
+      showCompareCount();
+      const wanted=runs.length?runs.map(item=>rowsById.get(item.id).row):[emptyList];
+      // Rebuild only when rows come, go or move. A rebuild detaches the rows, so put back the focus
+      // (a rename in progress) and the scroll position it would otherwise lose.
+      if (wanted.length!==list.children.length || wanted.some((row,i)=>list.children[i]!==row)) {
+        const scroll=$('dashboard').hidden?listScroll:list.scrollTop, focused=document.activeElement;
+        list.replaceChildren(...wanted);
+        list.scrollTop=scroll;
+        if (focused && focused!==document.activeElement && list.contains(focused)) focused.focus();
+      }
+    }
+    const emptyList=makeElement('p','empty',replayPrompt(0));  // one element, so an empty list is not rebuilt each poll
     function replayPrompt(count) {
-      if (!count) return 'No experiments recorded yet. Experiments run unattended; each one appears here after it finishes.';
+      if (!count) return 'No experiments yet. Run one: python3 containment/run_experiment.py';
       return 'Choose an experiment to replay.';
     }
     // The header and replay-panel buttons share one replay state, so their labels never differ.
@@ -292,14 +467,11 @@
         experimentCount=runs.length;
         runNames=Object.fromEntries(runs.map(item=>[item.id,item.name||'']));
         runOrder=runs.map(item=>item.id);
-        const options=[new Option(experimentCount?'Choose an experiment…':'No experiments yet',''), ...runs.map(item=>new Option(
-          (item.name||item.id.slice(0,12))+' · '+item.status+' · '+new Date(item.started*1000).toLocaleString(),item.id))];
-        $('runs').replaceChildren(...options);
-        $('runs').disabled=!experimentCount;
-        $('runs').value=selected;
+        renderList(runs);
         syncRenameBox();
         if (!selected) showIdle();
-      } catch(error) { $('status').textContent=error.message; }
+        if (listProblem) { if ($('listStatus').textContent===listProblem) $('listStatus').textContent=''; listProblem=''; }
+      } catch(error) { listProblem=error.message; $('status').textContent=listProblem; $('listStatus').textContent=listProblem; }
     }
     // The name box follows the chosen experiment; the poll leaves it alone while it is being edited.
     function syncRenameBox() {
@@ -314,14 +486,10 @@
       if (!selected) return;
       const id=selected;
       try {
-        const response=await fetch('/api/experiments/'+encodeURIComponent(id)+'/name',{method:'POST',
-          headers:{'X-Observer-Token':observerToken,'Content-Type':'application/json'},
-          body:JSON.stringify({name:$('renameInput').value})});
-        const body=await response.json();
-        if (!response.ok) throw Error(body.error||'Rename failed');
-        runNames[id]=body.name; $('renameInput').value=body.name;
+        const name=await postName(id, $('renameInput').value);
+        $('renameInput').value=name;
         await refresh();
-        $('status').textContent='Renamed to '+body.name;
+        $('status').textContent='Renamed to '+name;
       } catch(error) { $('status').textContent='Not renamed: '+error.message; }
     }
     // Deleting is permanent: the recorded history and its unneeded raw copy go, the output folder stays.
@@ -338,11 +506,11 @@
         if (!response.ok) throw Error(body.error||'Delete failed');
         stopPlayback(); selected=''; run=null;
         await refresh();
-        const next=neighbours.find(other=>runOrder.includes(other))||'';
-        selected=next; renamedFor=''; $('runs').value=next; syncRenameBox();
-        await loadRun(next);
+        const next=neighbours.find(other=>runOrder.includes(other));
+        await (next?openExperiment(next):showDashboard());
         const removed=body.raw_copies.removed, kept=body.raw_copies.kept;
-        $('status').textContent='Deleted '+name+'; its output folder kept'+
+        // Said in the replay's status line and on the dashboard, whichever is now showing.
+        $('status').textContent=$('listStatus').textContent='Deleted '+name+'; its output folder kept'+
           (removed.length?'; raw copy removed: '+removed.join(', '):'')+
           (kept.length?'; raw copies kept: '+kept.join(', '):'')+'.';
       } catch(error) { $('status').textContent='Not deleted: '+error.message; }
@@ -417,10 +585,7 @@
       const menu=$('exportMenu').parentElement;
       if (menu && !menu.contains(event.target)) showExportMenu(false);
     });
-    $('runs').addEventListener('change',event=>{
-      selected=event.target.value; renamedFor=''; syncRenameBox();
-      loadRun(event.target.value).catch(error=>{$('status').textContent=error.message;});
-    });
+    $('backToList').addEventListener('click',()=>{ showDashboard(); });
     $('scrub').addEventListener('input',async event=>{
       stopPlayback(); frame=Number(event.target.value);
       if (!run) return;
@@ -444,7 +609,7 @@
     });
     document.addEventListener('keyup',event=>{ if (claimsSpace(event)) event.preventDefault(); });
     $('speed').addEventListener('change',()=>{if(playing!==null){stopPlayback();play();}});
-    refresh(); setInterval(refresh,1000);
+    showView(false); refresh(); setInterval(refresh,1000);
   </script>
 </body>
 </html>

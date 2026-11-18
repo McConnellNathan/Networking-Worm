@@ -58,9 +58,9 @@ async function loadPage(experiments) {
 test('an empty experiment list shows the empty state instead of a graph', async () => {
   const {elements, requests} = await loadPage([]);
   assert.deepEqual(requests, ['/api/experiments']);
-  assert.match(elements.status.textContent, /no experiments recorded yet/i);
+  assert.match(elements.status.textContent, /no experiments yet/i);
   const graph = elements.graph.children.slice(1);
   assert.equal(graph.length, 1, 'only the empty-state label is drawn');
   assert.match(graph[0].textContent, /no experiments yet/i);
-  assert.ok(elements.runs.disabled);
+  assert.match(elements.experimentList.children[0].textContent, /run one: python3 containment\/run_experiment\.py/i);
 });

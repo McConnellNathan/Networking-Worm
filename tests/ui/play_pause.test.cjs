@@ -22,7 +22,7 @@ async function openPage({holdEvents = false} = {}) {
     listeners: {},
     append(...c) { this.children.push(...c); }, replaceChildren(...c) { this.children = c; },
     get lastChild() { const self = this; return {remove() { self.children.pop(); }}; },
-    addEventListener(type, fn) { this.listeners[type] = fn; }, setAttribute(name, value) { this[name] = value; }});
+    addEventListener(type, fn) { this.listeners[type] = fn; }, setAttribute(name, value) { this[name] = value; }, focus() {}});
   const byId = id => elements[id] || (elements[id] = element(id));
   const context = {structuredClone, confirm: () => false,
     setInterval(fn) { intervals.set(nextTimer, fn); return nextTimer++; },
@@ -54,7 +54,13 @@ async function openPage({holdEvents = false} = {}) {
     labels: () => [elements.headerPlay.textContent, elements.play.textContent],
     disabled: () => [elements.headerPlay.disabled, elements.play.disabled],
     click: id => elements[id].listeners.click({target: elements[id]}),
-    async choose(id) { elements.runs.value = id; elements.runs.listeners.change({target: elements.runs}); await flush(); },
+    // Open a replay by clicking its dashboard row, or go back to the list for ''.
+    async choose(id) {
+      const target = id ? elements.experimentList.children.find(row => (row.attrs || row)['data-id'] === id)
+        : elements.backToList;
+      target.listeners.click({target});
+      await flush();
+    },
     // Press Space; returns whether the page claimed it (so the focused control's own Space action is suppressed).
     // Advance the replay timer, leaving the experiment-list poll alone.
     tick() { for (const fn of [...intervals.values()]) if (fn !== context.refresh) fn(); },
@@ -128,10 +134,10 @@ test('Space toggles the open replay unless focus is in a text field', async () =
   assert.deepEqual(page.labels(), ['Play', 'Play'], 'the scrubber is not a text field');
 });
 
-test('Space still toggles the replay after choosing it from a dropdown or cancelling Exit', async () => {
+test('Space still toggles the replay after changing speed or cancelling Exit', async () => {
   const page = await openPage();
   await page.choose('run1');
-  assert.equal(page.key({tagName: 'SELECT', id: 'runs'}), true, 'the dropdown does not open');
+  assert.equal(page.key({tagName: 'SELECT', id: 'speed'}), true, 'the dropdown does not open');
   assert.deepEqual(page.labels(), ['Pause', 'Pause']);
   assert.equal(page.key({tagName: 'BUTTON', id: 'exit'}), true, 'Exit is not pressed');
   assert.deepEqual(page.labels(), ['Play', 'Play']);

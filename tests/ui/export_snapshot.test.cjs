@@ -23,7 +23,7 @@ async function openPage({snapshotStatus = 200, pngFails = false} = {}) {
     get lastChild() { const self = this; return {remove() { self.children.pop(); }}; },
     cloneNode() { const copy = element(tag); copy.children = [...this.children]; clones.push(copy); return copy; },
     contains(node) { return node === this || this.children.includes(node); },
-    addEventListener(type, fn) { this.listeners[type] = fn; }, setAttribute(name, value) { this.attrs[name] = value; }});
+    addEventListener(type, fn) { this.listeners[type] = fn; }, setAttribute(name, value) { this.attrs[name] = value; }, focus() {}});
   const byId = id => elements[id] || (elements[id] = Object.assign(element('div'), {id}));
   byId('exportItems').hidden = true;
   const menu = element('div'); menu.children = [byId('exportMenu'), byId('exportItems')];
@@ -60,7 +60,13 @@ async function openPage({snapshotStatus = 200, pngFails = false} = {}) {
   await flush();
   return {
     elements, posts, clones, documentListeners,
-    async choose(id) { elements.runs.value = id; elements.runs.listeners.change({target: elements.runs}); await flush(); },
+    // Open a replay by clicking its dashboard row, or go back to the list for ''.
+    async choose(id) {
+      const target = id ? elements.experimentList.children.find(row => (row.attrs || row)['data-id'] === id)
+        : elements.backToList;
+      target.listeners.click({target});
+      await flush();
+    },
     async scrub(to) { await elements.scrub.listeners.input({target: {value: String(to)}}); await flush(); },
     async exportSnapshot() {
       elements.exportMenu.listeners.click({target: elements.exportMenu});
