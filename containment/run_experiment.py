@@ -40,7 +40,12 @@ def sync_results(experiments_dir, disk):
     """
     folder = experiments_dir / "runs" / datetime.now().strftime("%Y%m%d-%H%M%S")
     library = experiments_dir / LIBRARY_NAME
-    database = results.copy_out(disk, folder)
+    try:
+        database = results.copy_out(disk, folder)
+    except results.ExperimentNeverStarted:
+        # Nothing ran, so there is nothing to sync and nothing a reset could erase.
+        (experiments_dir / UNSYNCED_MARKER).unlink(missing_ok=True)
+        raise
     new_runs = results.merge_into_library(database, library)
     (experiments_dir / UNSYNCED_MARKER).unlink(missing_ok=True)
     return folder, database, new_runs, library

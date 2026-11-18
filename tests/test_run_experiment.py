@@ -221,3 +221,12 @@ def test_makefile_is_a_thin_wrapper():
     assert "containment/run_experiment.py --topology $(TOPOLOGY)" in text
     assert "$(PYTHON) replay.py" in text and "replays.py" not in text and "TOPOLOGY ?= flat" in text
     assert "pytest" in text
+
+
+def test_experiment_that_never_started_clears_the_unsynced_marker(host, monkeypatch, capsys):
+    def never_started(*args, **kwargs):
+        raise results.ExperimentNeverStarted("The experiment never started in the VM")
+    monkeypatch.setattr(results, "copy_out", never_started)
+    assert run(host) == 1
+    assert not (host.experiments / cli.UNSYNCED_MARKER).exists()
+    assert "never started" in capsys.readouterr().err
