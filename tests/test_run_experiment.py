@@ -54,7 +54,10 @@ def test_one_command_resets_verifies_starts_waits_and_syncs(host, capsys):
     assert host.calls == ["require_tools", "reset", "verify_isolation", "start", "wait", "copy_out", "merge"]
     assert not (host.experiments / cli.UNSYNCED_MARKER).exists()
     out = capsys.readouterr().out
-    assert "run-1" in out and "all_infected" in out and "make replays" in out
+    assert "run-1" in out and "all_infected" in out
+    library = host.experiments / cli.LIBRARY_NAME
+    replay_script = Path(__file__).resolve().parents[1] / "replay.py"
+    assert f"View:     python3 {replay_script} --library {library}" in out
 
 
 def test_wait_limit_covers_join_timeout_duration_and_boot_margin(host, monkeypatch):
@@ -148,6 +151,43 @@ def test_start_failure_keeps_nothing_marked_unsynced(host, monkeypatch):
     assert not (host.experiments / cli.UNSYNCED_MARKER).exists()
 
 
+# --- experiments directory ----------------------------------------------------
+
+def test_experiments_dir_defaults_to_the_current_directory(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert cli.parse([]).experiments_dir == tmp_path / "experiments"
+
+
+def test_experiments_dir_option_overrides_the_default(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert cli.parse(["--experiments-dir", "/data/x"]).experiments_dir == Path("/data/x")
+
+
+def test_relative_experiments_dir_is_made_absolute(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert cli.parse(["--experiments-dir", "data"]).experiments_dir == tmp_path / "data"
+
+
+def test_a_run_without_options_writes_results_under_the_current_directory(host, tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    seen = {}
+    monkeypatch.setattr(results, "merge_into_library",
+                        lambda database, library: seen.update(library=library) or ["run-1"])
+    assert cli.main([]) == 0
+    assert seen["library"] == tmp_path / "experiments" / cli.LIBRARY_NAME
+    assert f"Results:  {tmp_path / 'experiments' / 'runs'}" in capsys.readouterr().out
+
+
+def test_isolation_report_is_saved_with_the_results(host, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(cli, "verify_isolation",
+                        lambda **kwargs: seen.update(kwargs) or {"overall_passed": True, "summary": []})
+    assert run(host) == 0
+    assert seen["save_report"] is True
+    report_path = Path(seen["output_path"])
+    assert report_path.parent == host.experiments / "runs"
+    assert report_path.name.startswith("isolation_report_") and report_path.suffix == ".json"
+
 # --- orchestrator: wait for power-off ----------------------------------------
 
 def fake_manager(active_states):
@@ -174,27 +214,19 @@ def test_wait_for_vm_off_returns_false_at_the_limit_without_stopping_anything():
     manager.stop_vm.assert_not_called()
 
 
-# --- replays and Makefile ------------------------------------------------------
-
-def test_replays_opens_the_library_in_the_existing_observer(tmp_path, monkeypatch):
-    import replays
-    library = tmp_path / "library.sqlite"
-    library.write_bytes(b"")
-    seen = {}
-    monkeypatch.setattr(replays.observer, "main", lambda argv: seen.update(argv=argv) or 0)
-    assert replays.main(["--library", str(library), "--no-open-ui"]) == 0
-    assert seen["argv"][:2] == ["--db", str(library)] and "--no-open-ui" in seen["argv"]
-
-
-def test_replays_explains_when_there_is_nothing_to_show(tmp_path, capsys):
-    import replays
-    assert replays.main(["--library", str(tmp_path / "library.sqlite")]) == 1
-    assert "make experiment" in capsys.readouterr().err
-    assert not (tmp_path / "library.sqlite").exists()
-
+# --- Makefile ------------------------------------------------------------------
 
 def test_makefile_is_a_thin_wrapper():
     text = (Path(__file__).resolve().parents[1] / "Makefile").read_text()
     assert "containment/run_experiment.py --topology $(TOPOLOGY)" in text
-    assert "replays.py" in text and "TOPOLOGY ?= flat" in text
+    assert "$(PYTHON) replay.py" in text and "replays.py" not in text and "TOPOLOGY ?= flat" in text
     assert "pytest" in text
+
+
+def test_experiment_that_never_started_clears_the_unsynced_marker(host, monkeypatch, capsys):
+    def never_started(*args, **kwargs):
+        raise results.ExperimentNeverStarted("The experiment never started in the VM")
+    monkeypatch.setattr(results, "copy_out", never_started)
+    assert run(host) == 1
+    assert not (host.experiments / cli.UNSYNCED_MARKER).exists()
+    assert "never started" in capsys.readouterr().err

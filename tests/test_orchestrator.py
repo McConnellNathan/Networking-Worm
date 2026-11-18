@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -262,36 +263,155 @@ min_disk_gb = 1
             self.assertFalse(res["reverted_from_gold"])
             mock_create.assert_called_once()
 
-    def test_auto_provision_vm_stages_files_and_creates_gold_snapshot(self):
-        """auto_provision_vm stages scripts with virt-customize, runs provision.sh, and snapshots."""
-        executed_cmds = []
+    def provision_runner(self, failing=None):
+        """A runner that behaves like subprocess.run. ``podman save -o`` writes a
+        synthetic archive; commands whose text contains ``failing`` exit 125."""
+        calls = []
 
-        def fake_runner(cmd, **kwargs):
-            executed_cmds.append(cmd)
-            return MagicMock(returncode=0)
+        def runner(cmd, check=False, **kwargs):
+            text = " ".join(map(str, cmd))
+            calls.append(text)
+            if failing and failing in text:
+                if check:
+                    raise subprocess.CalledProcessError(125, cmd)
+                return subprocess.CompletedProcess(cmd, 125)
+            if cmd[:2] == ["/usr/bin/podman", "save"]:
+                Path(cmd[cmd.index("-o") + 1]).write_bytes(b"synthetic image archive")
+            return subprocess.CompletedProcess(cmd, 0)
 
+        return runner, calls
+
+    def test_auto_provision_vm_builds_images_on_the_host_then_stages_them_and_snapshots(self):
+        """Images are built and confirmed on the host, saved to one archive, and
+        copied into the guest before the in-guest provision runs (ADR 0004)."""
+        runner, calls = self.provision_runner()
+        repo = orchestrator.Path(orchestrator.__file__).resolve().parents[2]
+        with (
+            patch("sys.stdout"),
+            patch.object(vm.ProjectVMManager, "create_and_define_vm"),
+            patch.object(vm.ProjectVMManager, "get_domain", return_value=None),
+        ):
+            res = orchestrator.auto_provision_vm(config_path=self.config_path, runner=runner)
+
+        self.assertEqual(res["status"], "provisioned")
+        self.assertTrue(Path(res["gold_disk"]).is_file())
+        self.assertTrue(Path(res["target_disk"]).with_suffix(".provisioned").is_file())
+        self.assertEqual(len(calls), 6, calls)
+        self.assertEqual(
+            calls[0],
+            f"/usr/bin/podman build -f {repo}/containers/node/Containerfile "
+            f"-t experiment-node:0.1.0 -t experiment-node:latest {repo}",
+        )
+        self.assertEqual(
+            calls[1],
+            "/usr/bin/podman build -t boundary-router:0.1.0 -t boundary-router:latest "
+            f"{repo}/containers/topologies/segmented/router",
+        )
+        self.assertEqual(calls[2], "/usr/bin/podman image exists experiment-node:latest")
+        self.assertEqual(calls[3], "/usr/bin/podman image exists boundary-router:latest")
+        self.assertRegex(calls[4], r"^/usr/bin/podman save -m -o \S+/images\.tar "
+                                   r"experiment-node:latest boundary-router:latest$")
+        archive = calls[4].split(" -o ")[1].split()[0]
+        self.assertFalse(Path(archive).exists(), "the host archive must be removed afterwards")
+
+        virt = calls[5]
+        self.assertTrue(virt.startswith("/usr/bin/virt-customize"))
+        self.assertIn("guest_control.py", virt)
+        self.assertIn(f"--copy-in {archive}:/var/lib/containment", virt)
+        self.assertIn("--chmod 0644:/var/lib/containment/images.tar", virt)
+        self.assertLess(virt.index(archive), virt.index("python3 /root/guest_control.py provision"))
+        for name in ("node.py", "observer.py", "observer_ui.html", "protocol", "infections"):
+            self.assertIn(f"{repo / name}:/root/", virt)
+
+    def test_auto_provision_vm_requires_podman_on_the_host(self):
+        runner, calls = self.provision_runner()
+        with (
+            patch("sys.stdout"),
+            patch("shutil.which", side_effect=lambda name: None if name == "podman" else "/usr/bin/" + name),
+            patch.object(vm.ProjectVMManager, "get_domain", return_value=None),
+        ):
+            with self.assertRaisesRegex(orchestrator.OrchestrationError, "[Pp]odman"):
+                orchestrator.auto_provision_vm(config_path=self.config_path, runner=runner)
+        self.assertEqual(calls, [])
+        self.assertFalse(orchestrator.get_gold_disk_path(self.target_disk, "fedora-server").exists())
+
+    def test_auto_provision_vm_writes_no_gold_snapshot_when_a_host_image_step_fails(self):
+        for failing in ("-t experiment-node:latest", "-t boundary-router:latest",
+                        "podman image exists boundary-router:latest", "podman save"):
+            with self.subTest(failing=failing):
+                runner, calls = self.provision_runner(failing)
+                with (
+                    patch("sys.stdout"),
+                    patch.object(vm.ProjectVMManager, "get_domain", return_value=None),
+                ):
+                    with self.assertRaises(orchestrator.OrchestrationError):
+                        orchestrator.auto_provision_vm(config_path=self.config_path, runner=runner)
+                self.assertFalse(any("virt-customize" in c for c in calls), calls)
+                self.assertFalse(orchestrator.get_gold_disk_path(self.target_disk, "fedora-server").exists())
+                self.assertFalse(self.target_disk.with_suffix(".provisioned").exists())
+
+    def test_auto_provision_vm_writes_no_gold_snapshot_when_virt_customize_fails(self):
+        """A failed in-guest provision (e.g. archive missing) makes virt-customize exit
+        non-zero; that disk must not become the gold snapshot, and the host archive
+        is still removed."""
+        runner, calls = self.provision_runner("virt-customize")
+        with (
+            patch("sys.stdout"),
+            patch.object(vm.ProjectVMManager, "get_domain", return_value=None),
+        ):
+            with self.assertRaises(subprocess.CalledProcessError):
+                orchestrator.auto_provision_vm(config_path=self.config_path, runner=runner)
+        self.assertFalse(orchestrator.get_gold_disk_path(self.target_disk, "fedora-server").exists())
+        self.assertFalse(self.target_disk.with_suffix(".provisioned").exists())
+        self.assertIn("python3 /root/guest_control.py provision", calls[-1])
+        archive = next(c for c in calls if "podman save" in c).split(" -o ")[1].split()[0]
+        self.assertFalse(Path(archive).exists())
+
+    def test_auto_provision_vm_refuses_while_vm_is_running(self):
+        """virt-customize must never write to the disk of a running VM."""
+        runner = MagicMock()
+        self.mock_domain.isActive.return_value = True
         with (
             patch("sys.stdout"),
             patch("shutil.which", return_value="/usr/bin/virt-customize"),
-            patch.object(vm.ProjectVMManager, "create_and_define_vm"),
+            patch.object(vm.ProjectVMManager, "get_domain", return_value=self.mock_domain),
         ):
-            res = orchestrator.auto_provision_vm(
-                config_path=self.config_path,
-                runner=fake_runner,
-            )
+            with self.assertRaisesRegex(orchestrator.OrchestrationError, "is running"):
+                orchestrator.auto_provision_vm(config_path=self.config_path, runner=runner)
+        runner.assert_not_called()
+        self.assertEqual(self.target_disk.read_bytes(), b"mock overlay bytes")
 
-            self.assertEqual(res["status"], "provisioned")
-            self.assertTrue(Path(res["gold_disk"]).is_file())
-            self.assertTrue(Path(res["target_disk"]).with_suffix(".provisioned").is_file())
-            self.assertEqual(len(executed_cmds), 1)
+    def test_auto_provision_vm_reprovisions_from_gold_snapshot(self):
+        """Re-provisioning starts from the clean gold disk, not the last run's disk."""
+        gold = orchestrator.get_gold_disk_path(self.target_disk, "fedora-server")
+        gold.write_bytes(b"clean gold bytes")
+        self.target_disk.write_bytes(b"dirty disk after an experiment")
+        seen = []
+        host_runner, _ = self.provision_runner()
 
-            cmd_str = " ".join(executed_cmds[0])
-            self.assertIn("/usr/bin/virt-customize", cmd_str)
-            self.assertIn("--copy-in", cmd_str)
-            self.assertIn("guest_control.py", cmd_str)
-            self.assertIn("python3 /root/guest_control.py provision", cmd_str)
-            for name in ("node.py", "observer.py", "observer_ui.html", "protocol", "infections"):
-                self.assertIn(f"{orchestrator.Path(orchestrator.__file__).resolve().parents[2] / name}:/root/", cmd_str)
+        def fake_runner(cmd, **kwargs):
+            if not cmd[0].endswith("virt-customize"):
+                return host_runner(cmd, **kwargs)
+            seen.append(self.target_disk.read_bytes())
+            self.target_disk.write_bytes(b"reprovisioned bytes")
+            return MagicMock(returncode=0)
+
+        self.mock_domain.isActive.return_value = False
+        with (
+            patch("sys.stdout"),
+            patch.object(vm.ProjectVMManager, "get_domain", return_value=self.mock_domain),
+        ):
+            orchestrator.auto_provision_vm(config_path=self.config_path, runner=fake_runner)
+        self.assertEqual(seen, [b"clean gold bytes"])
+        self.assertEqual(gold.read_bytes(), b"reprovisioned bytes")
+
+    def test_is_provisioned_checks_gold_snapshot_without_libvirt(self):
+        self.assertFalse(orchestrator.is_provisioned(self.config_path))
+        # The marker alone is not enough: reset recreates a blank disk without gold.
+        orchestrator.get_provisioned_marker_path(self.target_disk, "fedora-server").write_text("{}")
+        self.assertFalse(orchestrator.is_provisioned(self.config_path))
+        orchestrator.get_gold_disk_path(self.target_disk, "fedora-server").write_bytes(b"gold")
+        self.assertTrue(orchestrator.is_provisioned(self.config_path))
 
     # -------------------------------------------------------------------------
     # CLI entry point tests (start_network, stop_network, reset_network)

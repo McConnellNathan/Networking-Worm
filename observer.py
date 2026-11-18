@@ -419,6 +419,7 @@ class ObserverService:
         self._starting = None
         self._late_pending = {}
         self._last_join = time.monotonic()
+        self._last_ui_request = time.monotonic()
         self._last_start_error = None
         self.control_token = uuid.uuid4().hex
         self.shutdown_requested = threading.Event()
@@ -1158,12 +1159,21 @@ class ObserverService:
             }
             return result
 
+    def ui_idle_seconds(self):
+        """Seconds since the last HTTP request from the UI (or since construction)."""
+        return time.monotonic() - self._last_ui_request
+
     def _http_handler(self):
         service = self
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *_):
                 pass
+
+            def parse_request(self):
+                # Any UI request (the page polls every second) proves a window is open.
+                service._last_ui_request = time.monotonic()
+                return super().parse_request()
 
             def respond(self, status, value):
                 body = _json(value).encode("utf-8")
@@ -1323,6 +1333,13 @@ def _positive_seconds(value):
     return int(seconds) if seconds.is_integer() else seconds
 
 
+def _non_negative_seconds(value):
+    seconds = float(value)
+    if not 0 <= seconds < float("inf"):
+        raise argparse.ArgumentTypeError("must be zero or a positive number of seconds")
+    return int(seconds) if seconds.is_integer() else seconds
+
+
 def _link(value):
     first, _, second = value.partition(":")
     if not first or not second or ":" in second:
@@ -1346,6 +1363,13 @@ def parse_args(argv=None):
     )
     parser.add_argument("--report-port", type=int, default=7000)
     parser.add_argument("--http-port", type=int, default=7001)
+    parser.add_argument(
+        "--idle-exit",
+        type=_non_negative_seconds,
+        default=0,
+        metavar="SECONDS",
+        help="exit when the UI has made no request for this long (replay; 0 = never)",
+    )
     parser.add_argument(
         "--no-open-ui", action="store_true", help="do not open the desktop browser"
     )
@@ -1417,7 +1441,12 @@ def main(argv=None):
                 webbrowser.open(url)
             except Exception:
                 logger.debug("could not open browser", exc_info=True)
-        observer.shutdown_requested.wait()
+        if args.idle_exit:
+            print(f"Exits after {args.idle_exit:g} s with no UI open (--idle-exit).", flush=True)
+        while not observer.shutdown_requested.wait(timeout=1):
+            if args.idle_exit and observer.ui_idle_seconds() >= args.idle_exit:
+                print(f"No UI request for {args.idle_exit:g} s; exiting.", flush=True)
+                break
         return 0
     except KeyboardInterrupt:
         return 0

@@ -33,6 +33,17 @@ class ResultsError(Exception):
     pass
 
 
+class ExperimentNeverStarted(ResultsError):
+    """The disk holds no observer database, so no experiment ran in the VM."""
+
+
+def _never_started_message(disk):
+    return (
+        "The experiment never started in the VM (no observer database on the disk).\n"
+        f"See why: virt-log -a {disk} | grep -E 'guest-control|podman' | tail -40"
+    )
+
+
 def require_tools():
     """Fail before the VM is touched when results could not be brought back."""
     missing = [tool for tool in REQUIRED_TOOLS if shutil.which(tool) is None]
@@ -60,10 +71,14 @@ def copy_out(disk, dest_dir, runner=None):
             check=True, capture_output=True, text=True,
         )
         if not database.is_file():
-            raise ResultsError(f"The VM disk {disk} holds no experiment database.")
+            raise ExperimentNeverStarted(_never_started_message(disk))
     except (OSError, subprocess.SubprocessError) as error:
         _remove_if_empty(dest_dir)
         detail = (getattr(error, "stderr", "") or str(error)).strip()
+        # The observer creates the file when it is constructed, so its absence
+        # means it never ran (libguestfs reports the missing path as ENOENT).
+        if "No such file or directory" in detail:
+            raise ExperimentNeverStarted(_never_started_message(disk)) from error
         raise ResultsError(f"Could not copy results out of {disk}: {detail}") from error
     except ResultsError:
         _remove_if_empty(dest_dir)

@@ -148,3 +148,39 @@ def test_copy_out_failure_is_an_error_and_leaves_no_empty_folder(tmp_path, monke
     with pytest.raises(results.ResultsError):
         results.copy_out(tmp_path / "vm.qcow2", dest, runner=runner)
     assert not dest.exists()
+
+
+def test_missing_database_on_the_disk_says_the_experiment_never_started(tmp_path, monkeypatch):
+    monkeypatch.setattr(results.shutil, "which", lambda name: f"/usr/bin/{name}")
+
+    def runner(command, **kwargs):
+        raise subprocess.CalledProcessError(
+            1, command, stderr="libguestfs: error: copy_out: ... No such file or directory")
+
+    dest = tmp_path / "runs" / "new"
+    disk = tmp_path / "vm.qcow2"
+    with pytest.raises(results.ExperimentNeverStarted) as caught:
+        results.copy_out(disk, dest, runner=runner)
+    message = str(caught.value)
+    assert "never started" in message and "No such file" not in message
+    assert f"virt-log -a {disk}" in message and "guest-control|podman" in message
+    assert isinstance(caught.value, results.ResultsError)
+    assert not dest.exists()
+
+
+def test_copy_that_succeeds_without_a_database_also_means_never_started(tmp_path, monkeypatch):
+    monkeypatch.setattr(results.shutil, "which", lambda name: f"/usr/bin/{name}")
+    runner = lambda command, **kwargs: subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+    with pytest.raises(results.ExperimentNeverStarted):
+        results.copy_out(tmp_path / "vm.qcow2", tmp_path / "runs" / "new", runner=runner)
+
+
+def test_other_copy_failures_keep_the_raw_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(results.shutil, "which", lambda name: f"/usr/bin/{name}")
+
+    def runner(command, **kwargs):
+        raise subprocess.CalledProcessError(1, command, stderr="disk is locked")
+
+    with pytest.raises(results.ResultsError, match="disk is locked") as caught:
+        results.copy_out(tmp_path / "vm.qcow2", tmp_path / "runs" / "new", runner=runner)
+    assert not isinstance(caught.value, results.ExperimentNeverStarted)
