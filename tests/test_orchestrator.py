@@ -320,7 +320,8 @@ min_disk_gb = 1
         self.assertIn(f"--copy-in {archive}:/var/lib/containment", virt)
         self.assertIn("--chmod 0644:/var/lib/containment/images.tar", virt)
         self.assertLess(virt.index(archive), virt.index("python3 /root/guest_control.py provision"))
-        for name in ("node.py", "observer.py", "observer_ui.html", "protocol", "infections"):
+        for name in ("node.py", "observer.py", "experiment_names.py", "observer_ui.html",
+                     "protocol", "infections"):
             self.assertIn(f"{repo / name}:/root/", virt)
 
     def test_auto_provision_vm_requires_podman_on_the_host(self):

@@ -211,6 +211,8 @@ def test_cli_auto_mode_arguments():
     assert args.auto and args.host == '0.0.0.0'
     assert args.expect_node == ['a', 'b'] and args.expect_link == [('a', 'b')]
     assert (args.join_timeout, args.duration) == (30, 5)
+    assert args.topology is None
+    assert parse_args(['--auto', '--expect-node', 'a', '--topology', 'ring']).topology == 'ring'
     for bad in (['--auto'],                                        # nothing to wait for
                 ['--auto', '--expect-node', 'a', '--expect-link', 'a:zzz'],
                 ['--auto', '--expect-node', 'a', '--duration', '0'],

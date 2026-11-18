@@ -282,6 +282,8 @@ def test_generated_observer_arguments_are_accepted_by_the_observer_cli():
             if "/app/agent/observer.py" in cmd:
                 args = observer.parse_args(cmd[cmd.index("/app/agent/observer.py") + 1:])
                 assert args.auto and args.host == "0.0.0.0"
+                # Every run records which topology produced it.
+                assert args.topology == name
 
 
 def test_stop_also_removes_the_observer_but_keeps_its_database_volume():

@@ -312,6 +312,8 @@ def _observer_commands(topo):
         "--join-timeout", str(_setting(topo, "join_timeout", DEFAULT_JOIN_TIMEOUT)),
         "--duration", str(_setting(topo, "duration", DEFAULT_DURATION)),
     ]
+    if _setting(topo, "name"):
+        command.extend(["--topology", str(_setting(topo, "name"))])
     for name in topo.get("nodes", {}):
         command.extend(["--expect-node", name])
     for first_node, second_node in get_links(topo):

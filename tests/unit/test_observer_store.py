@@ -96,3 +96,27 @@ def test_replay_handles_late_join_and_equal_timestamp_order(tmp_path):
         assert store.frame(run, before_event=3)['late']['online'] is False
     finally:
         store.close()
+
+
+def test_old_database_gains_an_empty_topology_and_new_runs_record_theirs(tmp_path):
+    import sqlite3
+    from observer import ExperimentStore
+
+    path = tmp_path / 'old.sqlite'
+    with sqlite3.connect(path) as old:
+        old.execute('CREATE TABLE runs (id TEXT PRIMARY KEY, started REAL NOT NULL, '
+                    'ended REAL, initial TEXT NOT NULL, status TEXT NOT NULL DEFAULT "active")')
+        old.execute("INSERT INTO runs VALUES ('old-run', 1.0, 2.0, '{}', 'completed')")
+    old.close()
+
+    store = ExperimentStore(path)
+    try:
+        run = store.start({}, [], topology='flat')
+        store.end(run)
+        listed = {entry['id']: entry for entry in store.runs()}
+        assert listed['old-run']['topology'] is None
+        assert listed[run]['topology'] == 'flat'
+        # Names are given on the host after the merge; a run database has none.
+        assert listed[run]['name'] is None
+    finally:
+        store.close()

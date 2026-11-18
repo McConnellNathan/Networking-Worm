@@ -60,7 +60,7 @@ ensure-host:
 
 # Provision the VM disk (Podman, experiment user, container images, messaging
 # code) and save the gold snapshot every experiment starts from. Re-run after
-# changing node.py, observer.py, protocol/ or infections/.
+# changing node.py, observer.py, experiment_names.py, protocol/ or infections/.
 PROVISION_CMD = $(WITH_GROUPS) $(PYTHON) containment/provision_vm.py
 
 provision: ensure-host
