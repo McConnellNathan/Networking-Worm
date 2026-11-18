@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -292,6 +293,29 @@ min_disk_gb = 1
             self.assertIn("python3 /root/guest_control.py provision", cmd_str)
             for name in ("node.py", "observer.py", "observer_ui.html", "protocol", "infections"):
                 self.assertIn(f"{orchestrator.Path(orchestrator.__file__).resolve().parents[2] / name}:/root/", cmd_str)
+
+    def test_auto_provision_vm_writes_no_gold_snapshot_when_virt_customize_fails(self):
+        """A failed in-guest provision (e.g. images missing) makes virt-customize exit
+        non-zero; that disk must not become the gold snapshot."""
+        calls = []
+
+        def failing_runner(cmd, check=False, **kwargs):
+            calls.append(cmd)
+            if cmd[0].endswith("virt-customize") and check:
+                raise subprocess.CalledProcessError(1, cmd)
+            return MagicMock(returncode=0)
+
+        with (
+            patch("sys.stdout"),
+            patch("shutil.which", return_value="/usr/bin/virt-customize"),
+            patch.object(vm.ProjectVMManager, "get_domain", return_value=None),
+        ):
+            with self.assertRaises(subprocess.CalledProcessError):
+                orchestrator.auto_provision_vm(config_path=self.config_path, runner=failing_runner)
+        self.assertFalse(orchestrator.get_gold_disk_path(self.target_disk, "fedora-server").exists())
+        self.assertFalse(self.target_disk.with_suffix(".provisioned").exists())
+        self.assertEqual(len(calls), 1)
+        self.assertIn("python3 /root/guest_control.py provision", " ".join(calls[0]))
 
     # -------------------------------------------------------------------------
     # CLI entry point tests (start_network, stop_network, reset_network)

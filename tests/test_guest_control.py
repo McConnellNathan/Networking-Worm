@@ -1,6 +1,7 @@
 """Unit tests for guest-side containment mode and isolation controls."""
 
 import os
+import subprocess
 import tempfile
 import unittest
 import unittest.mock
@@ -232,6 +233,51 @@ class GuestControlTests(unittest.TestCase):
         systemctl = [cmd for cmd in executed if cmd[0] == "systemctl"]
         self.assertEqual(systemctl[-1], ["systemctl", "enable", "containment-experiment.service"])
 
+    def provision_with_failures(self, failing):
+        """Provision with a runner that behaves like subprocess.run: commands whose
+        text contains any string in ``failing`` exit 1 (raising when check=True)."""
+        executed = []
+
+        def runner(cmd, check=False, **kwargs):
+            executed.append(cmd)
+            code = 1 if any(f in " ".join(map(str, cmd)) for f in failing) else 0
+            if check and code:
+                raise subprocess.CalledProcessError(code, cmd)
+            return subprocess.CompletedProcess(cmd, code)
+
+        with (
+            patch("sys.stdout"),
+            patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}" if b in ("podman", "chown", "systemctl") else None),
+            patch.object(cgc, "GUEST_PROJECT_DIR", self.root / "project"),
+        ):
+            cgc.provision_guest(runner=runner)
+        return executed
+
+    def test_provision_fails_when_an_image_build_fails(self):
+        for image in ("experiment-node:latest", "boundary-router:latest"):
+            with self.subTest(image=image):
+                with self.assertRaises(cgc.ContainmentError) as ctx:
+                    self.provision_with_failures([f"-t {image}"])
+                self.assertIn(image.split(":")[0], str(ctx.exception))
+
+    def test_provision_fails_when_a_built_image_is_missing(self):
+        for image in ("experiment-node:latest", "boundary-router:latest"):
+            with self.subTest(image=image):
+                with self.assertRaises(cgc.ContainmentError) as ctx:
+                    self.provision_with_failures([f"podman image exists {image}"])
+                self.assertIn(image, str(ctx.exception))
+
+    def test_provision_verifies_both_images_and_succeeds_when_present(self):
+        executed = self.provision_with_failures([])
+        checks = [cmd[-1] for cmd in executed if "podman image exists" in str(cmd[-1])]
+        self.assertEqual(checks, ["podman image exists experiment-node:latest",
+                                  "podman image exists boundary-router:latest"])
+        self.assertEqual(self.mode_file.read_text(encoding="utf-8").strip(), "experiment")
+
+    def test_provision_fails_when_podman_is_unavailable(self):
+        with self.assertRaises(cgc.ContainmentError):
+            self.provision_into(self.root / "project", which=("chown", "systemctl"))
+
     def test_provision_fails_when_messaging_code_is_missing(self):
         incomplete = self.root / "src"
         (incomplete / "containers" / "node").mkdir(parents=True)
@@ -309,6 +355,12 @@ class GuestControlTests(unittest.TestCase):
         exit_code = cgc.main(["provision", "--cache-image", "alpine:latest"])
         self.assertEqual(exit_code, 0)
         mock_prov.assert_called_once_with(images_to_cache=["alpine:latest"], archives_to_load=[])
+
+    @patch("containment.guest.guest_control.provision_guest",
+           side_effect=cgc.ContainmentError("Image experiment-node:latest is missing"))
+    def test_main_provision_exits_nonzero_so_virt_customize_aborts(self, _prov):
+        with patch("sys.stderr"):
+            self.assertEqual(cgc.main(["provision"]), 1)
 
 
 if __name__ == "__main__":

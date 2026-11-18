@@ -307,6 +307,14 @@ def run_experiment(runner=None, power_off=None):
     return code
 
 
+def _run_as_experiment(exec_func, command, failure):
+    """Run a shell command as the 'experiment' user; raise ContainmentError if it fails."""
+    try:
+        exec_func(["su", "-", "experiment", "-c", command], check=True)
+    except (subprocess.CalledProcessError, OSError) as exc:
+        raise ContainmentError(f"{failure}: {exc}") from exc
+
+
 def provision_guest(
     images_to_cache=None,
     archives_to_load=None,
@@ -431,47 +439,61 @@ def provision_guest(
         except OSError:
             continue
 
-    if containers_src:
-        source_root = containers_src.parent
-        missing = [name for name in AGENT_SOURCES if not (source_root / name).exists()]
-        if missing:
-            raise ContainmentError(
-                f"Messaging code is missing next to {containers_src}: {', '.join(missing)}. "
-                "The node image cannot be built without it."
-            )
-        project = GUEST_PROJECT_DIR
-        skip_caches = shutil.ignore_patterns("__pycache__", "*.pyc")
-        try:
-            project.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(containers_src, project / "containers", dirs_exist_ok=True, ignore=skip_caches)
-            for name in AGENT_SOURCES:
-                item = source_root / name
-                if item.is_dir():
-                    shutil.copytree(item, project / name, dirs_exist_ok=True, ignore=skip_caches)
-                else:
-                    shutil.copy2(item, project / name)
-        except OSError as exc:
-            raise ContainmentError(f"Could not copy the project to {project}: {exc}") from exc
+    if containers_src is None:
+        raise ContainmentError(
+            "No container sources found (looked in: "
+            + ", ".join(str(c) for c in CONTAINER_SOURCE_CANDIDATES)
+            + "); the experiment images cannot be built."
+        )
+    source_root = containers_src.parent
+    missing = [name for name in AGENT_SOURCES if not (source_root / name).exists()]
+    if missing:
+        raise ContainmentError(
+            f"Messaging code is missing next to {containers_src}: {', '.join(missing)}. "
+            "The node image cannot be built without it."
+        )
+    project = GUEST_PROJECT_DIR
+    skip_caches = shutil.ignore_patterns("__pycache__", "*.pyc")
+    try:
+        project.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(containers_src, project / "containers", dirs_exist_ok=True, ignore=skip_caches)
+        for name in AGENT_SOURCES:
+            item = source_root / name
+            if item.is_dir():
+                shutil.copytree(item, project / name, dirs_exist_ok=True, ignore=skip_caches)
+            else:
+                shutil.copy2(item, project / name)
+    except OSError as exc:
+        raise ContainmentError(f"Could not copy the project to {project}: {exc}") from exc
 
-        if shutil.which("chown"):
-            exec_func(["chown", "-R", "experiment:experiment", str(project)], check=False)
+    if shutil.which("chown"):
+        exec_func(["chown", "-R", "experiment:experiment", str(project)], check=False)
 
-        if shutil.which("podman"):
-            print("Building experiment-node container image...", flush=True)
-            # The build context is the project root: the image bakes in the messaging code.
-            exec_func([
-                "su", "-", "experiment", "-c",
-                f"podman build -f {project}/containers/node/Containerfile "
-                f"-t experiment-node:0.1.0 -t experiment-node:latest {project}",
-            ], check=False)
+    if not shutil.which("podman"):
+        raise ContainmentError("podman is not installed in the guest; the experiment images cannot be built.")
 
-            router_dir = project / "containers" / "topologies" / "segmented" / "router"
-            if (router_dir / "Containerfile").is_file():
-                print("Building boundary-router container image...", flush=True)
-                exec_func([
-                    "su", "-", "experiment", "-c",
-                    f"podman build -t boundary-router:0.1.0 -t boundary-router:latest {router_dir}",
-                ], check=False)
+    # The build context is the project root: the image bakes in the messaging code.
+    images = {
+        "experiment-node:latest": (
+            f"podman build -f {project}/containers/node/Containerfile "
+            f"-t experiment-node:0.1.0 -t experiment-node:latest {project}"
+        ),
+    }
+    router_dir = project / "containers" / "topologies" / "segmented" / "router"
+    if (router_dir / "Containerfile").is_file():
+        images["boundary-router:latest"] = (
+            f"podman build -t boundary-router:0.1.0 -t boundary-router:latest {router_dir}"
+        )
+
+    for image, build_cmd in images.items():
+        print(f"Building {image.split(':')[0]} container image...", flush=True)
+        _run_as_experiment(exec_func, build_cmd, f"Building {image} failed")
+
+    # Never leave a provisioned disk without its images: a gold snapshot taken
+    # from it would fail every experiment at container start.
+    for image in images:
+        _run_as_experiment(exec_func, f"podman image exists {image}",
+                           f"Image {image} is missing after the build")
 
     # 8. Cache / load any requested container images
     for img in images_to_cache:
