@@ -14,11 +14,13 @@ Tests ensure topologies meet all Issue #12 safety and functional requirements:
 
 import stat
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from containers.topologies.manager import (
+    discover_topologies,
     find_topology_file,
     generate_start_commands,
     generate_stop_commands,
@@ -115,6 +117,40 @@ class TopologyLoadingTests(unittest.TestCase):
                     if not (vol.endswith((":Z", ":z"))):
                         raise ValueError(f"Node '{node_name}' volume '{vol}' must specify ':Z'")
         self.assertIn("must specify ':Z'", str(ctx.exception))
+
+
+CURRENT_TOPOLOGIES = (
+    "chain", "diode", "dmz", "enterprise", "flat",
+    "purdue", "random_mesh", "ring", "segmented", "star",
+)
+
+
+class TopologyDiscoveryTests(unittest.TestCase):
+    def test_discovers_every_shipped_topology_with_its_description(self):
+        found, invalid = discover_topologies()
+        self.assertEqual(invalid, [])
+        self.assertEqual(tuple(t.name for t in found), CURRENT_TOPOLOGIES)
+        flat = found[CURRENT_TOPOLOGIES.index("flat")]
+        self.assertEqual(flat.description, "Baseline four-node unsegmented flat internal network")
+        self.assertEqual(flat.path, TOPOLOGIES_DIR / "flat" / "topology.toml")
+
+    def test_reports_an_invalid_topology_instead_of_hiding_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "good").mkdir()
+            (root / "good" / "topology.toml").write_bytes((TOPOLOGIES_DIR / "flat" / "topology.toml").read_bytes())
+            (root / "leaky").mkdir()
+            (root / "leaky" / "topology.toml").write_text(
+                '[networks.n]\nsubnet = "10.0.0.0/24"\ninternal = false\n', encoding="utf-8")
+            (root / "broken").mkdir()
+            (root / "broken" / "topology.toml").write_text("not = [toml", encoding="utf-8")
+            (root / "empty-folder").mkdir()
+
+            found, invalid = discover_topologies(root)
+
+        self.assertEqual([t.name for t in found], ["good"])
+        self.assertEqual([problem.name for problem in invalid], ["broken", "leaky"])
+        self.assertIn("internal=true", invalid[1].error)
 
 
 class CommandGenerationTests(unittest.TestCase):

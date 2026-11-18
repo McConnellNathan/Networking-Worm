@@ -333,11 +333,11 @@ def verify_isolation(
 
 
 def main(argv=None):
-    from containment.host import orchestrator
-
     parser = argparse.ArgumentParser(description="CS 585 Containment Isolation Verifier")
     parser.add_argument("--config", type=Path, default=preflight.DEFAULT_CONFIG_PATH, help="Path to VM TOML configuration")
-    parser.add_argument("--topology", default="flat", choices=orchestrator.VALID_TOPOLOGIES, help="Topology to verify (default: flat)")
+    parser.add_argument("--topology", required=True, metavar="NAME_OR_PATH",
+                        help="Topology to verify: a folder name under containers/topologies/ "
+                             "or a path to a TOML")
     parser.add_argument("--json", action="store_true", help="Output full report as JSON")
     parser.add_argument("--output", type=Path, help="Custom path to save report JSON")
     parser.add_argument("--skip-leakage-check", action="store_true", help="Skip host interface tcpdump packet observation")

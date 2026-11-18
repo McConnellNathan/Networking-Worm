@@ -1,4 +1,5 @@
 """Host command sequencing. Every VM, libvirt and libguestfs call is a double."""
+import io
 import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -7,6 +8,8 @@ import pytest
 
 from containment import run_experiment as cli
 from containment.host import orchestrator, results
+
+TOPOLOGIES_DIR = Path(__file__).resolve().parents[1] / "containers" / "topologies"
 
 
 @pytest.fixture
@@ -85,10 +88,80 @@ def test_failed_isolation_verification_never_starts_the_vm(host, capsys):
     assert not (host.experiments / cli.UNSYNCED_MARKER).exists()
 
 
-def test_unknown_topology_is_rejected_before_the_vm_is_touched(host):
-    with pytest.raises(SystemExit):
-        run(host, "--topology", "nope")
-    assert host.calls == []
+def test_unknown_topology_is_rejected_before_the_vm_is_touched(host, capsys):
+    assert run(host, "--topology", "nope") != 0
+    assert "reset" not in host.calls and "start" not in host.calls
+    assert "nope" in capsys.readouterr().err
+
+
+# --- choosing a topology -------------------------------------------------------
+
+class FakeStdin(io.StringIO):
+    """Scripted standard input that claims, or denies, being a terminal."""
+
+    def __init__(self, text, tty):
+        super().__init__(text)
+        self.tty = tty
+
+    def isatty(self):
+        return self.tty
+
+
+def run_without_topology(host, monkeypatch, text="", tty=True):
+    monkeypatch.setattr("sys.stdin", FakeStdin(text, tty))
+    return cli.main(["--experiments-dir", str(host.experiments)])
+
+
+def started_topology(host, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(orchestrator, "start_experiment_network",
+                        lambda **kwargs: host.calls.append("start") or seen.update(kwargs) or {"vm_name": "vm"})
+    return seen
+
+
+def test_without_topology_a_terminal_is_prompted_and_the_chosen_number_runs(host, monkeypatch, capsys):
+    seen = started_topology(host, monkeypatch)
+    number = 1 + sorted(p.parent.name for p in TOPOLOGIES_DIR.glob("*/topology.toml")).index("segmented")
+    assert run_without_topology(host, monkeypatch, f"{number}\n") == 0
+    assert seen["topology"] == "segmented"
+    out = capsys.readouterr().out
+    assert f"{number}) segmented" in out and "flat — Baseline" in out
+
+
+def test_invalid_answers_re_prompt_before_anything_is_reset(host, monkeypatch, capsys):
+    seen = started_topology(host, monkeypatch)
+    flat = 1 + sorted(p.parent.name for p in TOPOLOGIES_DIR.glob("*/topology.toml")).index("flat")
+    assert run_without_topology(host, monkeypatch, f"banana\n99\n{flat}\n") == 0
+    assert seen["topology"] == "flat"
+    assert capsys.readouterr().out.count("Enter a number from 1 to") == 2
+
+
+def test_ending_input_at_the_prompt_touches_nothing(host, monkeypatch):
+    assert run_without_topology(host, monkeypatch, "") != 0
+    assert host.calls == ["require_tools"]
+
+
+def test_without_topology_and_no_terminal_it_fails_listing_the_choices(host, monkeypatch, capsys):
+    assert run_without_topology(host, monkeypatch, "1\n", tty=False) != 0
+    assert host.calls == ["require_tools"]
+    err = capsys.readouterr().err
+    assert "segmented — " in err and "flat — Baseline" in err
+    assert "--topology" in err and "TOPOLOGY=" in err
+
+
+def test_sync_only_never_asks_for_a_topology(host, monkeypatch):
+    host.experiments.mkdir()
+    (host.experiments / cli.UNSYNCED_MARKER).write_text(json.dumps({"disk": "/vm.qcow2"}))
+    monkeypatch.setattr("sys.stdin", FakeStdin("", tty=False))
+    assert cli.main(["--sync-only", "--experiments-dir", str(host.experiments)]) == 0
+
+
+def test_topology_may_be_a_path_to_a_toml_file(host, monkeypatch, tmp_path):
+    seen = started_topology(host, monkeypatch)
+    custom = tmp_path / "mine.toml"
+    custom.write_bytes((TOPOLOGIES_DIR / "flat" / "topology.toml").read_bytes())
+    assert run(host, "--topology", str(custom)) == 0
+    assert seen["topology"] == str(custom)
 
 
 def test_refuses_to_reset_while_the_previous_experiment_is_unsynced(host, capsys):
@@ -168,13 +241,13 @@ def test_relative_experiments_dir_is_made_absolute(tmp_path, monkeypatch):
     assert cli.parse(["--experiments-dir", "data"]).experiments_dir == tmp_path / "data"
 
 
-def test_a_run_without_options_writes_results_under_the_current_directory(host, tmp_path, monkeypatch, capsys):
+def test_a_run_without_experiments_dir_writes_results_under_the_current_directory(host, tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     seen = {}
     monkeypatch.setattr(results, "merge_into_library",
                         lambda database, library, output_root: seen.update(
                             library=library, output_root=output_root) or ["run-1"])
-    assert cli.main([]) == 0
+    assert cli.main(["--topology", "flat"]) == 0
     assert seen["library"] == tmp_path / "experiments" / cli.LIBRARY_NAME
     assert seen["output_root"] == tmp_path / "output"
     assert f"Results:  {tmp_path / 'experiments' / 'runs'}" in capsys.readouterr().out
@@ -220,8 +293,9 @@ def test_wait_for_vm_off_returns_false_at_the_limit_without_stopping_anything():
 
 def test_makefile_is_a_thin_wrapper():
     text = (Path(__file__).resolve().parents[1] / "Makefile").read_text()
-    assert "containment/run_experiment.py --topology $(TOPOLOGY)" in text
-    assert "$(PYTHON) replay.py" in text and "replays.py" not in text and "TOPOLOGY ?= flat" in text
+    assert "containment/run_experiment.py $(if $(TOPOLOGY),--topology '$(TOPOLOGY)')" in text
+    assert "$(PYTHON) replay.py" in text and "replays.py" not in text
+    assert "TOPOLOGY ?=" not in text  # unset means: prompt for one
     assert "pytest" in text
 
 

@@ -13,6 +13,7 @@ import subprocess
 import sys
 from collections import deque
 from pathlib import Path
+from typing import NamedTuple
 
 # Allow running this file as a script: the infection registry lives at the
 # project root, two levels above this directory.
@@ -292,6 +293,42 @@ def load_topology(name_or_path):
     with path.open("rb") as f:
         data = tomllib.load(f)
     return validate_topology(data)
+
+
+class TopologyEntry(NamedTuple):
+    """A discovered topology folder that passed validation. ``name`` is what ``--topology`` takes."""
+
+    name: str
+    description: str
+    path: Path
+
+
+class InvalidTopology(NamedTuple):
+    """A topology folder whose TOML could not be read or failed validation."""
+
+    name: str
+    path: Path
+    error: str
+
+
+def discover_topologies(root=None):
+    """Find every ``<root>/<name>/topology.toml``, sorted by name.
+
+    Returns ``(topologies, invalid)``. A file that cannot be read or fails
+    ``validate_topology`` goes in ``invalid`` with its error, never silently
+    dropped, so a broken topology is reported rather than missing from a list.
+    """
+    base = Path(root) if root is not None else Path(__file__).resolve().parent
+    topologies, invalid = [], []
+    for path in sorted(base.glob("*/topology.toml")):
+        name = path.parent.name
+        try:
+            data = load_topology(path)
+        except (OSError, ValueError) as error:
+            invalid.append(InvalidTopology(name, path.resolve(), str(error)))
+            continue
+        topologies.append(TopologyEntry(name, str(_setting(data, "description", "")), path.resolve()))
+    return topologies, invalid
 
 
 def _observer_commands(topo):

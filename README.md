@@ -19,8 +19,8 @@ The goal of this project is to model and analyze network worm propagation dynami
 # Run one whole experiment in the isolated VM with no person involved.
 # Resets the VM to the gold snapshot, verifies isolation, runs, then copies the results out.
 # On a new machine it first runs `make setup` and `make provision` (disable with AUTO_SETUP=0).
-make experiment                     # flat topology
-make experiment TOPOLOGY=segmented
+make experiment                     # asks which topology under containers/topologies/ to run
+make experiment TOPOLOGY=segmented  # or name one (a folder name or a path to a topology TOML)
 
 # Host setup (packages, libvirt, storage, verified base image). Uses sudo.
 # Supports Fedora and Ubuntu 24.04+ (and their derivatives); run as your normal user, not root.

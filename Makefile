@@ -1,5 +1,6 @@
 # Thin wrapper. All logic lives in the Python scripts.
-TOPOLOGY ?= flat
+# TOPOLOGY: a folder name under containers/topologies/ or a path to a topology
+# TOML. Leave it unset and `make experiment` asks you to pick one.
 PYTHON ?= python3
 
 # Run recipes in bash on every distro (Ubuntu's /bin/sh is dash, Fedora's is bash).
@@ -82,7 +83,7 @@ ensure-provisioned: ensure-host
 # Run one whole experiment in the isolated VM, then copy the results to the host.
 # On a new machine this first sets up the host and provisions the VM.
 experiment: ensure-provisioned
-	$(WITH_GROUPS) $(PYTHON) containment/run_experiment.py --topology $(TOPOLOGY)
+	$(WITH_GROUPS) $(PYTHON) containment/run_experiment.py $(if $(TOPOLOGY),--topology '$(TOPOLOGY)')
 	@echo "Next: run 'make replays' to watch it in the observer."
 
 # Undo setup. Both list what they remove and ask first (YES=1 skips the prompt).

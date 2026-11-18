@@ -65,7 +65,7 @@ def get_topology_file_path():
 
 
 def get_configured_topology():
-    """Read the configured topology name from disk, defaulting to 'flat'."""
+    """Read the configured topology (a name or a TOML path) from disk, defaulting to 'flat'."""
     topo_file = get_topology_file_path()
     try:
         if topo_file.is_file():

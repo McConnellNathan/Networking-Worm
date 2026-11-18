@@ -43,6 +43,8 @@ Physical Host (Linux / Ubuntu / Fedora)
 # Reset to gold snapshot -> verify isolation -> start VM -> guest runs the experiment and
 # powers off -> copy the database out read-only -> merge into experiments/library.sqlite
 python3 containment/run_experiment.py --topology flat      # or: make experiment TOPOLOGY=flat
+# Without --topology a terminal gets a numbered list to pick from; a pipe or CI gets the
+# list and a non-zero exit. --topology also takes a path to a topology TOML.
 
 # The previous experiment's results were never copied out (for example the copy failed):
 python3 containment/run_experiment.py --sync-only          # copy them out now
@@ -86,7 +88,7 @@ python3 containment/start_network.py --status
 python3 containment/start_network.py --status --json
 
 # Run standalone multi-layer isolation verification audit
-python3 containment/verify_isolation.py
+python3 containment/verify_isolation.py --topology flat
 
 # Verify internal container topology isolation and peer connectivity
 python3 containers/topologies/manager.py verify flat

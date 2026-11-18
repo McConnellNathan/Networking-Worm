@@ -13,6 +13,8 @@ from unittest.mock import MagicMock, patch
 from containment import reset_network, start_network, stop_network
 from containment.host import isolation, orchestrator, vm
 
+TOPOLOGIES_DIR = Path(__file__).resolve().parents[1] / "containers" / "topologies"
+
 
 class OrchestratorTests(unittest.TestCase):
     """Test start, stop, and reset orchestration workflows."""
@@ -145,6 +147,7 @@ min_disk_gb = 1
         """Starts domain and stages topology when isolated and provisioned."""
         orchestrator.mark_provisioning_complete(self.target_disk, "fedora-server")
 
+        runner = MagicMock()
         with (
             patch.object(vm.ProjectVMManager, "get_domain", return_value=self.mock_domain),
             patch.object(vm.ProjectVMManager, "_validate_domain"),
@@ -153,7 +156,9 @@ min_disk_gb = 1
             result = orchestrator.start_experiment_network(
                 config_path=self.config_path,
                 topology="segmented",
+                runner=runner,
             )
+            runner.assert_called_once()
             self.assertEqual(result["status"], "started")
             self.assertEqual(result["topology"], "segmented")
             self.assertTrue(result["active"])
@@ -163,6 +168,54 @@ min_disk_gb = 1
             marker = self.target_disk.with_suffix(".topology")
             self.assertTrue(marker.is_file())
             self.assertEqual(marker.read_text(encoding="utf-8").strip(), "segmented")
+
+    # -------------------------------------------------------------------------
+    # stage_topology_configuration tests
+    # -------------------------------------------------------------------------
+
+    def staged_command(self, topology):
+        runner = MagicMock()
+        orchestrator.stage_topology_configuration(self.target_disk, topology, runner=runner)
+        runner.assert_called_once()
+        return runner.call_args.args[0]
+
+    def test_a_named_topology_is_uploaded_to_the_fixed_guest_path(self):
+        command = self.staged_command("segmented")
+        source = TOPOLOGIES_DIR / "segmented" / "topology.toml"
+        self.assertEqual(command[:3], ["/usr/bin/virt-customize", "-a", str(self.target_disk)])
+        self.assertIn(f"{source}:{orchestrator.GUEST_TOPOLOGY_FILE}", command)
+        self.assertIn(f"/etc/containment/topology:{orchestrator.GUEST_TOPOLOGY_FILE}", command)
+        self.assertEqual(self.target_disk.with_suffix(".topology").read_text().strip(), "segmented")
+
+    def test_a_topology_path_outside_the_repository_is_uploaded_too(self):
+        custom = self.root / "my topology.toml"
+        custom.write_bytes((TOPOLOGIES_DIR / "flat" / "topology.toml").read_bytes())
+        command = self.staged_command(str(custom))
+        self.assertIn(f"{custom}:{orchestrator.GUEST_TOPOLOGY_FILE}", command)
+        # The guest only ever sees the fixed path, never a host path.
+        self.assertIn(f"/etc/containment/topology:{orchestrator.GUEST_TOPOLOGY_FILE}", command)
+
+    def test_staging_fails_closed_without_virt_customize(self):
+        with patch("shutil.which", return_value=None):
+            with self.assertRaises(orchestrator.OrchestrationError) as ctx:
+                orchestrator.stage_topology_configuration(self.target_disk, "flat", runner=MagicMock())
+        self.assertIn("virt-customize", str(ctx.exception))
+
+    def test_staging_fails_closed_when_virt_customize_fails(self):
+        runner = MagicMock(side_effect=subprocess.CalledProcessError(1, "virt-customize"))
+        with self.assertRaises(orchestrator.OrchestrationError) as ctx:
+            orchestrator.stage_topology_configuration(self.target_disk, "flat", runner=runner)
+        self.assertIsInstance(ctx.exception.__cause__, subprocess.CalledProcessError)
+
+    def test_staging_rejects_an_invalid_topology_before_touching_the_disk(self):
+        leaky = self.root / "leaky.toml"
+        leaky.write_text('[networks.n]\nsubnet = "10.0.0.0/24"\ninternal = false\n', encoding="utf-8")
+        runner = MagicMock()
+        for bad in ("unsupported_mesh", str(leaky)):
+            with self.subTest(bad=bad), self.assertRaises(orchestrator.OrchestrationError):
+                orchestrator.stage_topology_configuration(self.target_disk, bad, runner=runner)
+        runner.assert_not_called()
+        self.assertFalse(self.target_disk.with_suffix(".topology").exists())
 
     # -------------------------------------------------------------------------
     # stop_experiment_network tests
@@ -417,6 +470,13 @@ min_disk_gb = 1
     # -------------------------------------------------------------------------
     # CLI entry point tests (start_network, stop_network, reset_network)
     # -------------------------------------------------------------------------
+
+    def test_cli_start_network_requires_a_topology_and_lists_them(self):
+        with patch("sys.stderr", new_callable=io.StringIO) as err, self.assertRaises(SystemExit) as ctx:
+            start_network.main(["--config", str(self.config_path)])
+        self.assertNotEqual(ctx.exception.code, 0)
+        self.assertIn("--topology is required", err.getvalue())
+        self.assertIn("segmented", err.getvalue())
 
     @patch("containment.start_network.verify_isolation")
     @patch("containment.host.orchestrator.start_experiment_network")
