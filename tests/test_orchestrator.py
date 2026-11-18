@@ -15,6 +15,9 @@ class OrchestratorTests(unittest.TestCase):
     """Test start, stop, and reset orchestration workflows."""
 
     def setUp(self):
+        # Domain validation compares <emulator> with shutil.which(); pin it so
+        # results don't depend on QEMU being installed on the test host.
+        self.enterContext(patch("shutil.which", side_effect=lambda name: "/usr/bin/" + name))
         self.temp_dir = tempfile.TemporaryDirectory()
         self.root = Path(self.temp_dir.name)
 
