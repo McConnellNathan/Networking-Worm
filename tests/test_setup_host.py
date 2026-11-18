@@ -127,6 +127,7 @@ class SetupHostTests(unittest.TestCase):
             "qemu-img",
             "virsh",
             "virt-copy-out",
+            "podman",
         ):
             executable = self.bin / name
             executable.write_text(FAKE_COMMAND)
@@ -264,6 +265,7 @@ class SetupHostTests(unittest.TestCase):
                     "python3-libvirt",
                     "guestfs-tools",
                     "curl",
+                    "podman",
                 ],
             },
             events,
@@ -292,6 +294,7 @@ class SetupHostTests(unittest.TestCase):
                     "python3-libvirt",
                     "guestfs-tools",
                     "curl",
+                    "podman",
                 ],
             },
             events,

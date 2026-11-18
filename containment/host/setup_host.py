@@ -18,19 +18,21 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 DEFAULT_CONFIG_PATH = SCRIPT_DIR.parent / "config" / "vm.toml"
 
 # Packages per package manager. Ubuntu needs 24.04+ (guestfs-tools, Python 3.11).
+# Podman builds the experiment container images on the host (ADR 0004).
 HOST_PACKAGES = {
     "apt-get": (
         "qemu-system-x86", "qemu-utils", "libvirt-daemon-system", "libvirt-clients",
-        "python3-libvirt", "guestfs-tools", "curl",
+        "python3-libvirt", "guestfs-tools", "curl", "podman",
     ),
     "dnf": (
         "qemu-kvm", "qemu-img", "libvirt-daemon-kvm", "libvirt-client",
-        "python3-libvirt", "guestfs-tools", "curl",
+        "python3-libvirt", "guestfs-tools", "curl", "podman",
     ),
 }
 # Host executables the setup and experiment need, whatever the distribution.
 REQUIRED_TOOLS = (
     "qemu-system-x86_64", "qemu-img", "virsh", "virt-customize", "virt-copy-out", "curl",
+    "podman",
 )
 
 

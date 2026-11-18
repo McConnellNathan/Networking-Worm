@@ -18,9 +18,15 @@ DEFAULT_MODE_FILE = Path("/etc/containment/mode")
 DEFAULT_TOPOLOGY_FILE = Path("/etc/containment/topology")
 
 # The guest keeps a copy of the project laid out like the repository, so the
-# node image can be built from it and the topology manager can run from it.
+# topology manager can run from it.
 GUEST_PROJECT_DIR = Path("/home/experiment/project")
 AGENT_SOURCES = ("node.py", "observer.py", "observer_ui.html", "protocol", "infections")
+
+# The host builds the images and copies them in as one archive (ADR 0004).
+# Rootless Podman cannot build inside virt-customize's chroot, so every
+# experiment boot loads this archive into the experiment user's storage.
+IMAGE_ARCHIVE = Path("/var/lib/containment/images.tar")
+EXPERIMENT_IMAGES = ("experiment-node:latest", "boundary-router:latest")
 
 
 def _ancestor(levels):
@@ -283,12 +289,28 @@ def _power_off():
     subprocess.run(["systemctl", "poweroff", "--no-block"], check=False)
 
 
+def load_experiment_images(runner=None):
+    """Load the image archive into the experiment user's storage and confirm each image.
+
+    Storage starts empty at every boot because each experiment restores the gold
+    snapshot first. Raises ContainmentError when the load or a check fails.
+    """
+    exec_func = runner or subprocess.run
+    print(f"Loading container images from {IMAGE_ARCHIVE}...", flush=True)
+    _run_as_experiment(exec_func, f"podman load -i {IMAGE_ARCHIVE}",
+                       f"Loading container images from {IMAGE_ARCHIVE} failed")
+    for image in EXPERIMENT_IMAGES:
+        _run_as_experiment(exec_func, f"podman image exists {image}",
+                           f"Image {image} is missing after loading {IMAGE_ARCHIVE}")
+
+
 def run_experiment(runner=None, power_off=None):
     """Run one whole experiment, then power the VM off.
 
     Isolation is verified first; when it fails, no container is launched. The
-    VM is powered off on every path, because power-off is how the host learns
-    that the guest is finished. Returns 0 only when the experiment ran.
+    images are loaded next, and a failed load also launches nothing. The VM is
+    powered off on every path, because power-off is how the host learns that
+    the guest is finished. Returns 0 only when the experiment ran.
     """
     exec_func = runner or subprocess.run
     code = 1
@@ -297,6 +319,7 @@ def run_experiment(runner=None, power_off=None):
         manager_script = _find_manager()
         if manager_script is None:
             raise ContainmentError("Topology manager not found; cannot run the experiment.")
+        load_experiment_images(exec_func)
         topology = get_configured_topology()
         res = exec_func(_manager_command(manager_script, "run", topology), check=False)
         code = res.returncode
@@ -429,7 +452,7 @@ def provision_guest(
     if shutil.which("loginctl"):
         exec_func(["loginctl", "enable-linger", "experiment"], check=False)
 
-    # 7. Copy the project into the guest and build images as 'experiment' user
+    # 7. Copy the project into the guest (the topology manager runs from it)
     containers_src = None
     for cand in CONTAINER_SOURCE_CANDIDATES:
         try:
@@ -443,14 +466,14 @@ def provision_guest(
         raise ContainmentError(
             "No container sources found (looked in: "
             + ", ".join(str(c) for c in CONTAINER_SOURCE_CANDIDATES)
-            + "); the experiment images cannot be built."
+            + "); the project cannot be copied into the guest."
         )
     source_root = containers_src.parent
     missing = [name for name in AGENT_SOURCES if not (source_root / name).exists()]
     if missing:
         raise ContainmentError(
             f"Messaging code is missing next to {containers_src}: {', '.join(missing)}. "
-            "The node image cannot be built without it."
+            "The guest copy of the project would be incomplete."
         )
     project = GUEST_PROJECT_DIR
     skip_caches = shutil.ignore_patterns("__pycache__", "*.pyc")
@@ -470,30 +493,15 @@ def provision_guest(
         exec_func(["chown", "-R", "experiment:experiment", str(project)], check=False)
 
     if not shutil.which("podman"):
-        raise ContainmentError("podman is not installed in the guest; the experiment images cannot be built.")
+        raise ContainmentError("podman is not installed in the guest; the experiment images cannot be loaded.")
 
-    # The build context is the project root: the image bakes in the messaging code.
-    images = {
-        "experiment-node:latest": (
-            f"podman build -f {project}/containers/node/Containerfile "
-            f"-t experiment-node:0.1.0 -t experiment-node:latest {project}"
-        ),
-    }
-    router_dir = project / "containers" / "topologies" / "segmented" / "router"
-    if (router_dir / "Containerfile").is_file():
-        images["boundary-router:latest"] = (
-            f"podman build -t boundary-router:0.1.0 -t boundary-router:latest {router_dir}"
+    # Images are built on the host and loaded at each experiment boot (ADR 0004):
+    # rootless Podman cannot build in this chroot. Never let a disk without the
+    # archive become the gold snapshot, or every experiment would fail.
+    if not IMAGE_ARCHIVE.is_file():
+        raise ContainmentError(
+            f"Container image archive {IMAGE_ARCHIVE} is missing; the host must build and copy it in."
         )
-
-    for image, build_cmd in images.items():
-        print(f"Building {image.split(':')[0]} container image...", flush=True)
-        _run_as_experiment(exec_func, build_cmd, f"Building {image} failed")
-
-    # Never leave a provisioned disk without its images: a gold snapshot taken
-    # from it would fail every experiment at container start.
-    for image in images:
-        _run_as_experiment(exec_func, f"podman image exists {image}",
-                           f"Image {image} is missing after the build")
 
     # 8. Cache / load any requested container images
     for img in images_to_cache:

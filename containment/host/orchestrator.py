@@ -4,6 +4,7 @@ import json
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
@@ -29,6 +30,11 @@ VALID_TOPOLOGIES = (
 )
 # Copied into the guest next to containers/ and baked into the node image.
 AGENT_SOURCES = ("node.py", "observer.py", "observer_ui.html", "protocol", "infections")
+# Rootless Podman cannot build inside virt-customize's chroot, so the images are
+# built on the host and loaded in the guest at every experiment boot (ADR 0004).
+# The guest reads the archive from the same path (guest_control.IMAGE_ARCHIVE).
+GUEST_IMAGE_DIR = "/var/lib/containment"
+GUEST_IMAGE_ARCHIVE = f"{GUEST_IMAGE_DIR}/images.tar"
 DEFAULT_SHUTDOWN_TIMEOUT = 5.0
 DEFAULT_POLL_INTERVAL = 0.25
 DEFAULT_CONFIG_PATH = preflight.DEFAULT_CONFIG_PATH
@@ -95,6 +101,38 @@ def check_provisioning_complete(
     return False
 
 
+def build_image_archive(repo_root, archive, podman, runner=None):
+    """Build the experiment images on the host, confirm them, and save them to one archive.
+
+    Raises OrchestrationError naming the step that failed; nothing is saved then.
+    """
+    exec_func = runner or subprocess.run
+    containers = repo_root / "containers"
+    # The node image bakes in the messaging code, so its context is the repo root.
+    builds = {
+        "experiment-node:latest": [
+            podman, "build", "-f", str(containers / "node" / "Containerfile"),
+            "-t", "experiment-node:0.1.0", "-t", "experiment-node:latest", str(repo_root),
+        ],
+        "boundary-router:latest": [
+            podman, "build", "-t", "boundary-router:0.1.0", "-t", "boundary-router:latest",
+            str(containers / "topologies" / "segmented" / "router"),
+        ],
+    }
+    def run(cmd, failure):
+        try:
+            exec_func(cmd, check=True)
+        except (subprocess.CalledProcessError, OSError) as exc:
+            raise OrchestrationError(f"{failure}: {exc}") from exc
+
+    for image, cmd in builds.items():
+        print(f"Building {image} on the host...", flush=True)
+        run(cmd, f"Building {image} on the host failed")
+    for image in builds:
+        run([podman, "image", "exists", image], f"Image {image} is missing on the host after the build")
+    run([podman, "save", "-m", "-o", str(archive), *builds], f"Saving the images to {archive} failed")
+
+
 def auto_provision_vm(config_path=None, runner=None):
     """Provision the VM disk using virt-customize and create the gold snapshot.
 
@@ -122,6 +160,13 @@ def auto_provision_vm(config_path=None, runner=None):
             raise OrchestrationError(
                 "virt-customize is required for automated guest provisioning.\n"
                 "Install it with: sudo apt install guestfs-tools (or dnf install guestfs-tools)"
+            )
+
+        podman = shutil.which("podman")
+        if not podman:
+            raise OrchestrationError(
+                "Podman is required on the host to build the experiment container images.\n"
+                "Install it with: make setup (or sudo dnf install podman / sudo apt install podman)"
             )
 
         repo_root = Path(__file__).resolve().parent.parent.parent
@@ -161,12 +206,20 @@ def auto_provision_vm(config_path=None, runner=None):
                 raise OrchestrationError(f"Messaging code '{name}' is missing from {repo_root}.")
             cmd.extend(["--copy-in", f"{repo_root / name}:/root/"])
 
-        cmd.extend([
-            "--network",
-            "--run-command", "python3 /root/guest_control.py provision",
-        ])
         exec_func = runner or subprocess.run
-        exec_func(cmd, check=True)
+        # The temporary directory, and the archive in it, is removed on every path.
+        with tempfile.TemporaryDirectory(prefix="containment-images-") as tmp:
+            archive = Path(tmp) / "images.tar"
+            build_image_archive(repo_root, archive, podman, runner=exec_func)
+            # Copied in before the provision step, which fails closed without it.
+            cmd.extend([
+                "--mkdir", GUEST_IMAGE_DIR,
+                "--copy-in", f"{archive}:{GUEST_IMAGE_DIR}",
+                "--chmod", f"0644:{GUEST_IMAGE_ARCHIVE}",
+                "--network",
+                "--run-command", "python3 /root/guest_control.py provision",
+            ])
+            exec_func(cmd, check=True)
 
         gold_disk = mark_provisioning_complete(target_disk, manager.vm_name, create_gold_snapshot=True)
 

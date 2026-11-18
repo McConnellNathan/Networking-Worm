@@ -30,8 +30,9 @@ make experiment TOPOLOGY=segmented
 make setup
 make check-host                     # read-only: is the host ready?
 
-# Guest provisioning: bakes Podman, the experiment user, container images and the
-# messaging code into the VM disk, and saves the gold snapshot. Downloads packages.
+# Guest provisioning: builds the container images on the host, then bakes Podman, the
+# experiment user and the image archive into the VM disk, and saves the gold snapshot.
+# Downloads packages. Each experiment boot loads the images from the archive.
 make provision
 
 # Replay every past experiment in the observer UI (http://127.0.0.1:7001/)
@@ -44,7 +45,7 @@ experiment's raw database is kept in `experiments/runs/<timestamp>/` and merged 
 `--library` (replay) to point somewhere else. There is no live view: in experiment mode
 the VM has no network interface, so experiments are viewed by replay only.
 
-The host needs the libguestfs tools (`virt-copy-out`, `virt-customize`). After changing
+The host needs the libguestfs tools (`virt-copy-out`, `virt-customize`) and Podman. After changing
 `node.py`, `observer.py`, `protocol/` or `infections/`, re-provision the VM
 (`make provision`), because the code is baked into the node image and every experiment
 starts from the gold snapshot.

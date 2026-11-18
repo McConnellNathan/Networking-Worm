@@ -184,10 +184,13 @@ class GuestControlTests(unittest.TestCase):
         def fake_runner(cmd, **kwargs):
             executed_cmds.append(cmd)
 
+        image_archive = self.root / "images.tar"
+        image_archive.write_bytes(b"synthetic image archive")
         with (
             patch("sys.stdout"),
             patch("shutil.which") as mock_which,
             patch.object(cgc, "GUEST_PROJECT_DIR", self.root / "project"),
+            patch.object(cgc, "IMAGE_ARCHIVE", image_archive),
         ):
             mock_which.side_effect = lambda binary: f"/usr/bin/{binary}" if binary in ("dnf", "podman", "useradd", "chown", "loginctl") else None
             cgc.provision_guest(
@@ -203,76 +206,49 @@ class GuestControlTests(unittest.TestCase):
         self.assertTrue(any("alpine:latest" in str(arg) for cmd in executed_cmds for arg in cmd))
         self.assertTrue(any("/tmp/test.tar" in str(arg) for cmd in executed_cmds for arg in cmd))
 
-    def provision_into(self, project_dir, which=("podman", "chown", "systemctl")):
+    def provision_into(self, project_dir, which=("podman", "chown", "systemctl"), archive=True):
         executed = []
+        image_archive = self.root / "var" / "lib" / "containment" / "images.tar"
+        if archive:
+            image_archive.parent.mkdir(parents=True, exist_ok=True)
+            image_archive.write_bytes(b"synthetic image archive")
         with (
             patch("sys.stdout"),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}" if b in which else None),
             patch.object(cgc, "GUEST_PROJECT_DIR", project_dir),
+            patch.object(cgc, "IMAGE_ARCHIVE", image_archive),
         ):
             cgc.provision_guest(runner=lambda cmd, **kwargs: executed.append(cmd))
         return executed
 
-    def test_provision_copies_messaging_code_and_builds_from_the_project_root(self):
-        """The node image needs node.py, protocol/ and infections/ in its build context."""
+    def test_provision_copies_the_project_into_the_guest(self):
+        """The topology manager runs from the guest's copy of the project."""
         project = self.root / "home" / "experiment" / "project"
-        executed = self.provision_into(project)
+        self.provision_into(project)
         for item in ("node.py", "observer.py", "observer_ui.html", "protocol/validation.py",
                      "infections/flood.c", "containers/node/Containerfile",
                      "containers/topologies/manager.py"):
             self.assertTrue((project / item).is_file(), f"{item} was not copied")
-        builds = [cmd[-1] for cmd in executed if "podman build" in str(cmd[-1])]
-        node_build = next(b for b in builds if "experiment-node:latest" in b)
-        self.assertIn(f"-f {project}/containers/node/Containerfile", node_build)
-        self.assertTrue(node_build.rstrip().endswith(str(project)), node_build)
         self.assertFalse(any(part.startswith("__pycache__") for path in project.rglob("*") for part in path.parts))
+
+    def test_provision_never_builds_images_in_the_appliance(self):
+        """Rootless Podman cannot build in virt-customize's chroot (ADR 0004)."""
+        executed = self.provision_into(self.root / "project")
+        podman = [" ".join(map(str, cmd)) for cmd in executed if "podman" in " ".join(map(str, cmd))]
+        self.assertEqual(podman, [])
+        self.assertEqual(self.mode_file.read_text(encoding="utf-8").strip(), "experiment")
+
+    def test_provision_fails_when_the_image_archive_is_missing(self):
+        with self.assertRaises(cgc.ContainmentError) as ctx:
+            self.provision_into(self.root / "project", archive=False)
+        self.assertIn("images.tar", str(ctx.exception))
+        self.assertFalse(self.mode_file.exists(), "a disk without images must not be marked experiment")
 
     def test_provision_enables_the_experiment_service_last(self):
         """A provisioned VM must run its experiment at boot with no person logging in."""
         executed = self.provision_into(self.root / "project")
         systemctl = [cmd for cmd in executed if cmd[0] == "systemctl"]
         self.assertEqual(systemctl[-1], ["systemctl", "enable", "containment-experiment.service"])
-
-    def provision_with_failures(self, failing):
-        """Provision with a runner that behaves like subprocess.run: commands whose
-        text contains any string in ``failing`` exit 1 (raising when check=True)."""
-        executed = []
-
-        def runner(cmd, check=False, **kwargs):
-            executed.append(cmd)
-            code = 1 if any(f in " ".join(map(str, cmd)) for f in failing) else 0
-            if check and code:
-                raise subprocess.CalledProcessError(code, cmd)
-            return subprocess.CompletedProcess(cmd, code)
-
-        with (
-            patch("sys.stdout"),
-            patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}" if b in ("podman", "chown", "systemctl") else None),
-            patch.object(cgc, "GUEST_PROJECT_DIR", self.root / "project"),
-        ):
-            cgc.provision_guest(runner=runner)
-        return executed
-
-    def test_provision_fails_when_an_image_build_fails(self):
-        for image in ("experiment-node:latest", "boundary-router:latest"):
-            with self.subTest(image=image):
-                with self.assertRaises(cgc.ContainmentError) as ctx:
-                    self.provision_with_failures([f"-t {image}"])
-                self.assertIn(image.split(":")[0], str(ctx.exception))
-
-    def test_provision_fails_when_a_built_image_is_missing(self):
-        for image in ("experiment-node:latest", "boundary-router:latest"):
-            with self.subTest(image=image):
-                with self.assertRaises(cgc.ContainmentError) as ctx:
-                    self.provision_with_failures([f"podman image exists {image}"])
-                self.assertIn(image, str(ctx.exception))
-
-    def test_provision_verifies_both_images_and_succeeds_when_present(self):
-        executed = self.provision_with_failures([])
-        checks = [cmd[-1] for cmd in executed if "podman image exists" in str(cmd[-1])]
-        self.assertEqual(checks, ["podman image exists experiment-node:latest",
-                                  "podman image exists boundary-router:latest"])
-        self.assertEqual(self.mode_file.read_text(encoding="utf-8").strip(), "experiment")
 
     def test_provision_fails_when_podman_is_unavailable(self):
         with self.assertRaises(cgc.ContainmentError):
@@ -296,18 +272,46 @@ class GuestControlTests(unittest.TestCase):
                   return_value=[{"name": "lo", "is_external": False, "operstate": "up"}]),
         )
 
-    def test_run_experiment_runs_the_topology_then_powers_off(self):
+    def test_run_experiment_loads_images_then_runs_the_topology_then_powers_off(self):
         calls = []
         routes, interfaces = self.isolated()
         with routes, interfaces:
             code = cgc.run_experiment(
-                runner=lambda cmd, **kwargs: calls.append(("run", cmd)) or unittest.mock.Mock(returncode=0),
-                power_off=lambda: calls.append(("power_off", None)),
+                runner=lambda cmd, **kwargs: calls.append(" ".join(map(str, cmd))) or unittest.mock.Mock(returncode=0),
+                power_off=lambda: calls.append("power_off"),
             )
         self.assertEqual(code, 0)
-        self.assertEqual([kind for kind, _ in calls], ["run", "power_off"])
-        command = " ".join(map(str, calls[0][1]))
-        self.assertIn("manager.py run segmented", command)
+        self.assertEqual(len(calls), 5, calls)
+        self.assertEqual(calls[0], "su - experiment -c podman load -i /var/lib/containment/images.tar")
+        self.assertEqual(calls[1], "su - experiment -c podman image exists experiment-node:latest")
+        self.assertEqual(calls[2], "su - experiment -c podman image exists boundary-router:latest")
+        self.assertIn("manager.py run segmented", calls[3])
+        self.assertEqual(calls[4], "power_off")
+
+    def test_run_experiment_never_launches_containers_when_images_fail_to_load(self):
+        for failing in ("podman load", "podman image exists experiment-node:latest",
+                        "podman image exists boundary-router:latest"):
+            with self.subTest(failing=failing):
+                launched, powered = [], []
+
+                def runner(cmd, check=False, **kwargs):
+                    text = " ".join(map(str, cmd))
+                    if failing in text:
+                        if check:
+                            raise subprocess.CalledProcessError(125, cmd)
+                        return subprocess.CompletedProcess(cmd, 125)
+                    if "manager.py" in text:
+                        launched.append(cmd)
+                    return subprocess.CompletedProcess(cmd, 0)
+
+                routes, interfaces = self.isolated()
+                with routes, interfaces, patch("sys.stderr") as stderr:
+                    code = cgc.run_experiment(runner=runner, power_off=lambda: powered.append(True))
+                self.assertNotEqual(code, 0)
+                self.assertEqual(launched, [])
+                self.assertEqual(powered, [True])
+                written = "".join(c.args[0] for c in stderr.write.call_args_list)
+                self.assertIn("Experiment did not run", written)
 
     def test_run_experiment_powers_off_when_the_run_fails(self):
         for failure in (unittest.mock.Mock(returncode=3), OSError("podman is gone")):

@@ -75,13 +75,16 @@ The node image is defined in `containers/node/Containerfile`:
 
 ### Building the Image
 
-Inside the Fedora Server guest (as the `experiment` user):
+`make provision` builds the images **on the host**, from the repository root, and saves them
+to one archive that is copied into the guest at `/var/lib/containment/images.tar`. At every
+experiment boot, after the isolation check, the guest loads that archive as the `experiment`
+user before any container starts. Rootless Podman cannot build inside the virt-customize
+chroot (see `docs/adr/0004-images-built-on-host-loaded-at-each-experiment-boot.md`).
 
 The build context is the **project root**, because the image bakes in the messaging code
-(`node.py`, `observer.py`, `protocol/`, `infections/`). Guest provisioning does this for you.
+(`node.py`, `observer.py`, `protocol/`, `infections/`). To build by hand on the host:
 
 ```bash
-cd /home/experiment/project
 podman build -f containers/node/Containerfile -t experiment-node:0.1.0 -t experiment-node:latest .
 ```
 
