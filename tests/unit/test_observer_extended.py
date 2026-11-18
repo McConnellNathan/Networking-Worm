@@ -1,4 +1,4 @@
-"""Observer control and activity regressions."""
+"""Observer HTTP API, activity, and reporter regressions."""
 import json
 import threading
 import time
@@ -26,23 +26,19 @@ def test_control_token_and_shutdown_response(tmp_path):
         service.close()
 
 
-def test_activity_cursor_gap_and_saved_pages(tmp_path):
+def test_activity_is_saved_only_for_the_active_experiment(tmp_path):
     from observer import ObserverService
 
     service = ObserverService(db_path=tmp_path / 'runs.sqlite', port=0, http_port=0)
     try:
-        service._activity_limit = 2
-        for number in range(4):
-            service._add_activity('a', 'instance-a', None, {'event': 'sent', 'request_id': str(number)})
-        page = service.activity_after(0, limit=1)
-        assert page['gap'] == 2
-        assert [entry['data']['request_id'] for entry in page['events']] == ['2']
-        assert service.activity_after(page['cursor'])['events'][0]['data']['request_id'] == '3'
-
         run = service.store.start({}, [('a', 'instance-a')])
+        service._add_activity('a', 'instance-a', run, {'event': 'sent', 'request_id': 'early'})
         service._active_run = run
+        service._add_activity('a', 'instance-a', None, {'event': 'sent', 'request_id': 'no-run'})
+        service._add_activity('b', 'instance-b', run, {'event': 'sent', 'request_id': 'outsider'})
         service._add_activity('a', 'instance-a', run, {'event': 'sent', 'request_id': 'saved'})
-        assert service.store.events_page(run, after=0, limit=1)['events'][0]['data']['request_id'] == 'saved'
+        saved = service.store.events_page(run)['events']
+        assert [event['data']['request_id'] for event in saved] == ['saved']
     finally:
         service.close()
 
@@ -164,7 +160,7 @@ def test_reporter_does_not_count_an_inflight_success_as_lost():
     assert not reporter._activity_lost
 
 
-def test_offline_live_state_does_not_record_before_connection_closes(tmp_path):
+def test_offline_node_does_not_record_before_connection_closes(tmp_path):
     from observer import ObserverService
 
     service = ObserverService(db_path=tmp_path / 'runs.sqlite', port=0, http_port=0)
@@ -196,10 +192,13 @@ def test_offline_live_node_is_removed_after_grace_period(tmp_path):
             service._nodes['a'] = {'instance_id': 'old-instance', 'online': False,
                                    'health': 'healthy', 'peers': [], 'last_seen': 0,
                                    'offline_since': time.monotonic() - 3}
+        def present():
+            with service._condition:
+                return 'a' in service._nodes
         deadline = time.monotonic() + 1
-        while 'a' in service.live_state()['nodes'] and time.monotonic() < deadline:
+        while present() and time.monotonic() < deadline:
             time.sleep(.02)
-        assert 'a' not in service.live_state()['nodes']
+        assert not present()
     finally:
         service.close()
 
@@ -231,3 +230,45 @@ def test_http_control_api_stays_on_loopback_when_reports_listen_on_all_networks(
         assert observer.http_address[0] == '127.0.0.1'
     finally:
         observer.store.close()
+
+
+def test_live_control_and_live_view_routes_are_gone(tmp_path):
+    """Experiments only run unattended; the HTTP API is replay plus Exit."""
+    from observer import ObserverService
+
+    service = ObserverService(db_path=tmp_path / 'runs.sqlite', port=0, http_port=0)
+    service.start()
+    base = f'http://127.0.0.1:{service.http_address[1]}'
+    token = {'X-Observer-Token': service.control_token}
+    try:
+        for method, path in (('GET', '/api/state'), ('GET', '/api/activity'),
+                             ('POST', '/api/experiments'), ('POST', '/api/experiments/abc/end')):
+            with pytest.raises(HTTPError) as missing:
+                urlopen(Request(base + path, method=method, headers=token), timeout=2)
+            assert missing.value.code == 404, (method, path)
+        assert service.store.runs() == []
+    finally:
+        service.close()
+
+
+def test_saved_experiment_list_and_replay_routes_still_serve(tmp_path):
+    from observer import ObserverService
+
+    service = ObserverService(db_path=tmp_path / 'runs.sqlite', port=0, http_port=0)
+    run = service.store.start({'a': {'online': True, 'health': 'healthy', 'peers': []}},
+                              [('a', 'instance-a')])
+    service.store.record(run, 'state', 'a', {'online': True, 'health': 'infected', 'peers': []})
+    service.store.end(run)
+    service.start()
+    base = f'http://127.0.0.1:{service.http_address[1]}/api/experiments'
+    def get(path):
+        with urlopen(base + path, timeout=2) as response:
+            return json.load(response)
+    try:
+        assert [item['id'] for item in get('')] == [run]
+        assert get(f'/{run}')['status'] == 'completed'
+        assert get(f'/{run}/meta')['event_count'] == 1
+        assert get(f'/{run}/events?after=0&limit=10')['events'][0]['kind'] == 'state'
+        assert get(f'/{run}/frame?before=1')['a']['health'] == 'infected'
+    finally:
+        service.close()

@@ -47,13 +47,11 @@
 <body>
   <header>
     <div>
-      <div class="eyebrow">Local experiment control</div>
+      <div class="eyebrow">Saved experiment replay</div>
       <h1>Network Observer</h1>
-      <p class="subtitle">Live directed connections, infection states, and persistent experiment replay.</p>
+      <p class="subtitle">Replay recorded experiments: directed connections and infection states, event by event.</p>
     </div>
     <div class="actions">
-      <button id="start" class="primary">Start experiment</button>
-      <button id="end" class="danger" disabled>End experiment</button>
       <button id="exit" class="danger">Exit observer</button>
     </div>
   </header>
@@ -61,7 +59,7 @@
     <section class="panel graph">
       <div class="panel-heading">
         <h2>Network graph</h2>
-        <span id="mode" class="pill">Live</span>
+        <span id="mode" class="pill">Replay</span>
       </div>
       <svg id="graph" viewBox="0 0 1000 500" role="img" aria-label="Directed network graph">
         <defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto"><path d="M0 0 L0 6 L7 3 Z" fill="#7394ab"/></marker></defs>
@@ -80,16 +78,16 @@
     <section class="panel wide">
       <div class="panel-heading">
         <h2>Experiments &amp; replay</h2>
-        <select id="runs" aria-label="Choose live view or saved experiment"><option value="">Live network</option></select>
+        <select id="runs" aria-label="Choose a saved experiment" disabled><option value="">Loading…</option></select>
       </div>
       <div class="controls">
         <button id="play" disabled>Play</button>
         <label for="speed">Speed</label>
         <select id="speed"><option value="3">3×</option><option value="2">2×</option><option value="1" selected>1×</option><option value="0.5">½×</option><option value="0.25">¼×</option><option value="0.125">⅛×</option><option value="0.0625">¹⁄₁₆×</option><option value="0.03125">¹⁄₃₂×</option></select>
         <input id="scrub" aria-label="Replay progress" type="range" min="0" max="0" value="0" disabled>
-        <span id="progress" class="small">Live</span>
+        <span id="progress" class="small">No experiment selected</span>
       </div>
-      <p id="status" class="status" role="status">Waiting for node reports…</p>
+      <p id="status" class="status" role="status">Loading saved experiments…</p>
       <div id="timeline"></div>
     </section>
   </main>
@@ -98,20 +96,19 @@
     const $ = id => document.getElementById(id);
     const observerToken = '__OBSERVER_TOKEN__';
     const svg = $('graph'), NS = 'http://www.w3.org/2000/svg';
-    let live = {nodes:{}, active_run:null};
-    let selected = '', run = null, frame = 0, playing = null, loading = false;
-    let replayNodes = {}, activityCursor = 0, liveActivity = [], exiting = false;
+    let selected = '', run = null, frame = 0, playing = null;
+    let replayNodes = {}, experimentCount = 0, exiting = false;
     function elem(tag, attrs, text) {
       const e = document.createElementNS(NS, tag);
       Object.entries(attrs || {}).forEach(([name, value]) => e.setAttribute(name, String(value)));
       if (text !== undefined) e.textContent = text;
       return e;
     }
-    function draw(nodes) {
+    function draw(nodes, emptyText) {
       while (svg.children.length > 1) svg.lastChild.remove();
       const entries = Object.entries(nodes).sort(([a],[b]) => a.localeCompare(b));
       if (!entries.length) {
-        svg.append(elem('text',{x:500,y:250,'text-anchor':'middle',fill:'#94aac1','font-size':22},'No nodes reported'));
+        svg.append(elem('text',{x:500,y:250,'text-anchor':'middle',fill:'#94aac1','font-size':22},emptyText||'No nodes recorded'));
         return;
       }
       const positions = new Map(), radius = Math.min(178, 66 + entries.length * 18);
@@ -155,6 +152,18 @@
       });
     }
     function render(nodes) { draw(nodes); nodeList(nodes); }
+    function replayPrompt(count) {
+      if (!count) return 'No experiments recorded yet. Experiments run unattended; each one appears here after it finishes.';
+      return 'Choose an experiment to replay.';
+    }
+    function showIdle() {
+      const prompt=replayPrompt(experimentCount);
+      $('mode').textContent='Replay';
+      $('progress').textContent='No experiment selected';
+      draw({}, experimentCount?'No experiment selected':'No experiments yet'); nodeList({});
+      $('timeline').replaceChildren();
+      $('status').textContent=prompt;
+    }
     function applyEvent(nodes,event) {
       if (['state','online','join'].includes(event.kind)) nodes[event.node_id]=structuredClone(event.data);
       else if (event.kind==='offline' && nodes[event.node_id]) { nodes[event.node_id].online=false; nodes[event.node_id].peers=[]; }
@@ -219,7 +228,7 @@
       stopPlayback(); selected=id; run=null; frame=0;
       $('play').disabled=!id; $('scrub').disabled=!id;
       $('timeline').replaceChildren();
-      if (!id) { $('mode').textContent='Live'; render(live.nodes); showStatus(); return; }
+      if (!id) { showIdle(); return; }
       const base='/api/experiments/'+encodeURIComponent(id);
       const response=await fetch(base+'/meta');
       if (!response.ok) throw Error('Could not load experiment');
@@ -235,75 +244,37 @@
       $('scrub').max=String(run.event_count);
       renderReplay();
     }
-    function showStatus() {
-      if (selected) return;
-      if (live.phase==='shutting_down') $('status').textContent='Observer is shutting down…';
-      else if (live.phase==='ending') $('status').textContent='Ending run; waiting for node shutdown…';
-      else if (live.start_phase==='preflight') $('status').textContent='Preflight: waiting '+Math.ceil(live.preflight_remaining)+'s for stable node membership.';
-      else if (live.start_phase==='ack') $('status').textContent='Start sent; waiting for acknowledgements from all connected nodes…';
-      else if (live.start_error) $('status').textContent='Start failed: '+live.start_error;
-      else if (live.active_run) $('status').textContent='Active run: '+live.active_run+'. End stops every currently connected node.';
-      else $('status').textContent='Ready. Start requires at least one node and five seconds without a new join.';
-      if (live.activity_dropped_late) $('status').textContent+=' Dropped late activity: '+live.activity_dropped_late+'.';
-      $('mode').textContent=live.active_run?'Active run':'Live';
-    }
+    // Poll the saved list so experiments that finish later appear without a reload.
     async function refresh() {
       if (exiting) return;
       try {
-        const response=await fetch('/api/state', {cache:'no-store'});
+        const response=await fetch('/api/experiments',{cache:'no-store'});
         if (!response.ok) throw Error('Observer is unavailable');
-        live=await response.json();
-        $('start').disabled=Boolean(live.phase!=='idle' || loading);
-        $('end').disabled=!live.active_run || loading;
-        if (!selected) { render(live.nodes); showStatus(); await refreshActivity(); }
-        const runsResponse=await fetch('/api/experiments',{cache:'no-store'});
-        if (!runsResponse.ok) return;
-        const runs=await runsResponse.json();
-        const old=$('runs').value;
-        const options=[new Option('Live network',''), ...runs.map(item=>new Option(
+        const runs=await response.json();
+        experimentCount=runs.length;
+        const options=[new Option(experimentCount?'Choose an experiment…':'No experiments yet',''), ...runs.map(item=>new Option(
           item.id.slice(0,12)+' · '+item.status+' · '+new Date(item.started*1000).toLocaleString(),item.id))];
         $('runs').replaceChildren(...options);
-        $('runs').value=old;
-        if ($('runs').value!==old) $('runs').value='';
+        $('runs').disabled=!experimentCount;
+        $('runs').value=selected;
+        if (!selected) showIdle();
       } catch(error) { $('status').textContent=error.message; }
     }
-    async function refreshActivity() {
-      let more=true;
-      while(more) {
-        const response=await fetch('/api/activity?after='+activityCursor+'&limit=500',{cache:'no-store'});
-        if (!response.ok) break;
-        const page=await response.json();
-        if (page.gap) liveActivity.push({at:Date.now()/1000,kind:'activity',node_id:'observer',data:{event:'gap',count:page.gap}});
-        liveActivity.push(...page.events.map(entry=>({at:entry.at,kind:'activity',node_id:entry.node_id,data:entry.data})));
-        liveActivity=liveActivity.slice(-200);
-        activityCursor=page.cursor; more=page.has_more;
-      }
-      showEvents(liveActivity);
-    }
-    async function post(path) {
-      loading=true;
-      $('start').disabled=true; $('end').disabled=true;
+    async function exitObserver() {
       try {
-        const response=await fetch(path,{method:'POST',headers:{'X-Observer-Token':observerToken}});
+        const response=await fetch('/api/shutdown',{method:'POST',headers:{'X-Observer-Token':observerToken}});
         const body=await response.json();
-        if (!response.ok) throw Error(body.error||'Experiment request failed');
-        if (path==='/api/shutdown') {
-          exiting=true;
-          $('exit').disabled=true;
-          $('status').textContent='Observer exiting. Reachable: '+body.reachable.join(', ')+
-            '; acknowledged: '+body.acknowledged.join(', ')+
-            '; timed out: '+body.timed_out.join(', ')+
-            '; unreachable: '+body.unreachable.join(', ')+
-            '. Disconnected nodes cannot be confirmed exited.';
-          return;
-        }
-        await refresh();
+        if (!response.ok) throw Error(body.error||'Exit request failed');
+        exiting=true; stopPlayback();
+        $('exit').disabled=true;
+        $('status').textContent='Observer exiting. Reachable: '+body.reachable.join(', ')+
+          '; acknowledged: '+body.acknowledged.join(', ')+
+          '; timed out: '+body.timed_out.join(', ')+
+          '; unreachable: '+body.unreachable.join(', ')+
+          '. Disconnected nodes cannot be confirmed exited.';
       } catch(error) { $('status').textContent=error.message; }
-      finally { loading=false; if (path!=='/api/shutdown') await refresh(); }
     }
-    $('start').addEventListener('click',()=>post('/api/experiments'));
-    $('end').addEventListener('click',()=>{if(live.active_run) post('/api/experiments/'+encodeURIComponent(live.active_run)+'/end');});
-    $('exit').addEventListener('click',()=>{if(confirm('Exit observer and ask all connected nodes to stop?')) post('/api/shutdown');});
+    $('exit').addEventListener('click',()=>{if(confirm('Exit observer and ask all connected nodes to stop?')) exitObserver();});
     $('runs').addEventListener('change',event=>loadRun(event.target.value).catch(error=>{$('status').textContent=error.message;}));
     $('scrub').addEventListener('input',async event=>{
       stopPlayback(); frame=Number(event.target.value);

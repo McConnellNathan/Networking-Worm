@@ -106,7 +106,7 @@ def test_control_character_output_fits_observer_frame():
 
 @pytest.mark.parametrize('field,value', [('payload', 'SENTINEL'), ('data', 'U0VOVElORUw='),
     ('path', '/private/file.pyc'), ('source_preview', 'legacy source'), ('error', '/private/file.pyc')])
-def test_observer_rejects_transfer_fields_before_live_buffer_or_sqlite(tmp_path, field, value):
+def test_observer_rejects_transfer_fields_before_sqlite(tmp_path, field, value):
     from observer import ObserverService
 
     service = ObserverService(db_path=tmp_path / 'runs.sqlite', port=0, http_port=0)
@@ -116,7 +116,6 @@ def test_observer_rejects_transfer_fields_before_live_buffer_or_sqlite(tmp_path,
         with pytest.raises(ValueError):
             service._add_activity('a', 'instance-a', run,
                                   {'event': 'received', 'kind': 'artifact', field: value})
-        assert not service.activity_after()['events']
         assert not service.store.events_page(run)['events']
     finally:
         service.close()
