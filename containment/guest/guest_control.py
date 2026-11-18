@@ -20,7 +20,9 @@ DEFAULT_TOPOLOGY_FILE = Path("/etc/containment/topology")
 # The guest keeps a copy of the project laid out like the repository, so the
 # topology manager can run from it.
 GUEST_PROJECT_DIR = Path("/home/experiment/project")
-AGENT_SOURCES = ("node.py", "observer.py", "observer_ui.html", "protocol", "infections")
+AGENT_SOURCES = (
+    "node.py", "observer.py", "experiment_names.py", "experiment_library.py", "observer_ui.html", "protocol", "infections",
+)
 
 # The host builds the images and copies them in as one archive (ADR 0004).
 # Rootless Podman cannot build inside virt-customize's chroot, so every

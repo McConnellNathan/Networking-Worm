@@ -41,6 +41,13 @@
     #timeline { margin-top:10px; max-height:160px; overflow-y:auto; color:var(--muted); font-size:13px; }
     .event { padding:5px 0; border-bottom:1px solid #243a52; }
     .small { color:var(--muted); font-size:12px; }
+    .menu { position:relative; }
+    .menu-items { position:absolute; right:0; top:calc(100% + 6px); z-index:10; display:grid; gap:4px; min-width:210px;
+      padding:6px; background:var(--panel); border:1px solid var(--border); border-radius:10px; box-shadow:0 10px 30px #0008; }
+    .menu-items[hidden] { display:none; }
+    .menu-items button { text-align:left; }
+    .rename { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:12px; }
+    .rename input { flex:1; min-width:200px; max-width:420px; }
     @media(max-width:880px) { main { grid-template-columns:1fr; } .panel.graph { min-height:0; } }
   </style>
 </head>
@@ -53,6 +60,12 @@
     </div>
     <div class="actions">
       <button id="headerPlay" class="primary" disabled>Play</button>
+      <div class="menu">
+        <button id="exportMenu" aria-haspopup="menu" aria-expanded="false" aria-controls="exportItems" disabled>Export ▾</button>
+        <div id="exportItems" class="menu-items" role="menu" hidden>
+          <button id="exportSnapshot" role="menuitem">Snapshot (SVG + PNG)</button>
+        </div>
+      </div>
       <button id="exit" class="danger">Exit observer</button>
     </div>
   </header>
@@ -81,6 +94,12 @@
         <h2>Experiments &amp; replay</h2>
         <select id="runs" aria-label="Choose a saved experiment" disabled><option value="">Loading…</option></select>
       </div>
+      <form id="renameForm" class="rename">
+        <label for="renameInput">Name</label>
+        <input id="renameInput" type="text" maxlength="120" autocomplete="off" placeholder="Select an experiment" disabled>
+        <button id="renameSave" type="submit" disabled>Rename</button>
+        <button id="deleteExperiment" type="button" disabled>Delete</button>
+      </form>
       <div class="controls">
         <button id="play" disabled>Play</button>
         <label for="speed">Speed</label>
@@ -97,6 +116,7 @@
     const $ = id => document.getElementById(id);
     const observerToken = '__OBSERVER_TOKEN__';
     const svg = $('graph'), NS = 'http://www.w3.org/2000/svg';
+    let runNames = {}, runOrder = [], renamedFor = '';
     let selected = '', run = null, frame = 0, playing = null;
     let replayNodes = {}, experimentCount = 0, exiting = false;
     const playButtons = ['headerPlay', 'play'];  // header and replay panel: one replay state
@@ -164,9 +184,14 @@
       playButtons.forEach(id=>{ $(id).textContent=label; });
     }
     function enablePlayButtons(enabled) { playButtons.forEach(id=>{ $(id).disabled=!enabled; }); }
+    function showExportMenu(open) {
+      $('exportItems').hidden=!open; $('exportMenu').setAttribute('aria-expanded',String(open));
+    }
+    // Export works on the open replay only, so it follows the same load state as Play.
+    function enableExport(enabled) { $('exportMenu').disabled=!enabled; if (!enabled) showExportMenu(false); }
     function showIdle() {
       const prompt=replayPrompt(experimentCount);
-      enablePlayButtons(false);
+      enablePlayButtons(false); enableExport(false);
       $('mode').textContent='Replay';
       $('progress').textContent='No experiment selected';
       draw({}, experimentCount?'No experiment selected':'No experiments yet'); nodeList({});
@@ -235,7 +260,7 @@
     }
     async function loadRun(id) {
       stopPlayback(); selected=id; run=null; frame=0;
-      enablePlayButtons(false); $('scrub').disabled=true;
+      enablePlayButtons(false); enableExport(false); $('scrub').disabled=true;
       $('timeline').replaceChildren();
       if (!id) { showIdle(); return; }
       const base='/api/experiments/'+encodeURIComponent(id);
@@ -254,7 +279,7 @@
       if (selected!==id) return;  // another replay was chosen while this one loaded
       run=loaded; replayNodes=structuredClone(run.initial);
       $('scrub').max=String(run.event_count);
-      enablePlayButtons(true); $('scrub').disabled=false;
+      enablePlayButtons(true); enableExport(true); $('scrub').disabled=false;
       renderReplay();
     }
     // Poll the saved list so experiments that finish later appear without a reload.
@@ -265,13 +290,109 @@
         if (!response.ok) throw Error('Observer is unavailable');
         const runs=await response.json();
         experimentCount=runs.length;
+        runNames=Object.fromEntries(runs.map(item=>[item.id,item.name||'']));
+        runOrder=runs.map(item=>item.id);
         const options=[new Option(experimentCount?'Choose an experiment…':'No experiments yet',''), ...runs.map(item=>new Option(
-          item.id.slice(0,12)+' · '+item.status+' · '+new Date(item.started*1000).toLocaleString(),item.id))];
+          (item.name||item.id.slice(0,12))+' · '+item.status+' · '+new Date(item.started*1000).toLocaleString(),item.id))];
         $('runs').replaceChildren(...options);
         $('runs').disabled=!experimentCount;
         $('runs').value=selected;
+        syncRenameBox();
         if (!selected) showIdle();
       } catch(error) { $('status').textContent=error.message; }
+    }
+    // The name box follows the chosen experiment; the poll leaves it alone while it is being edited.
+    function syncRenameBox() {
+      const input=$('renameInput');
+      input.disabled=!selected; $('renameSave').disabled=!selected; $('deleteExperiment').disabled=!selected;
+      input.placeholder=selected?'Experiment name':'Select an experiment';
+      if (!selected) { input.value=''; renamedFor=''; }
+      else if (renamedFor!==selected || document.activeElement!==input) { input.value=runNames[selected]||''; renamedFor=selected; }
+    }
+    async function renameExperiment(event) {
+      event.preventDefault();
+      if (!selected) return;
+      const id=selected;
+      try {
+        const response=await fetch('/api/experiments/'+encodeURIComponent(id)+'/name',{method:'POST',
+          headers:{'X-Observer-Token':observerToken,'Content-Type':'application/json'},
+          body:JSON.stringify({name:$('renameInput').value})});
+        const body=await response.json();
+        if (!response.ok) throw Error(body.error||'Rename failed');
+        runNames[id]=body.name; $('renameInput').value=body.name;
+        await refresh();
+        $('status').textContent='Renamed to '+body.name;
+      } catch(error) { $('status').textContent='Not renamed: '+error.message; }
+    }
+    // Deleting is permanent: the recorded history and its unneeded raw copy go, the output folder stays.
+    async function deleteExperiment() {
+      if (!selected) return;
+      const id=selected, name=runNames[id]||id.slice(0,12);
+      if (!confirm('Delete "'+name+'"? Its recorded history is removed for good; its output folder is kept.')) return;
+      // The neighbour in the list as it stood: the next one, or the one before the last.
+      const position=runOrder.indexOf(id), neighbours=[...runOrder.slice(position+1), ...runOrder.slice(0,position).reverse()];
+      try {
+        const response=await fetch('/api/experiments/'+encodeURIComponent(id)+'/delete',{method:'POST',
+          headers:{'X-Observer-Token':observerToken}});
+        const body=await response.json();
+        if (!response.ok) throw Error(body.error||'Delete failed');
+        stopPlayback(); selected=''; run=null;
+        await refresh();
+        const next=neighbours.find(other=>runOrder.includes(other))||'';
+        selected=next; renamedFor=''; $('runs').value=next; syncRenameBox();
+        await loadRun(next);
+        const removed=body.raw_copies.removed, kept=body.raw_copies.kept;
+        $('status').textContent='Deleted '+name+'; its output folder kept'+
+          (removed.length?'; raw copy removed: '+removed.join(', '):'')+
+          (kept.length?'; raw copies kept: '+kept.join(', '):'')+'.';
+      } catch(error) { $('status').textContent='Not deleted: '+error.message; }
+    }
+    // A snapshot is the graph exactly as drawn, made standalone: its own background and a caption naming the moment.
+    function snapshotSvg(name, at) {
+      const copy=svg.cloneNode(true);
+      copy.setAttribute('width','1000');  // XMLSerializer writes the SVG xmlns itself copy.setAttribute('height','500');
+      copy.setAttribute('font-family','system-ui, -apple-system, sans-serif');
+      copy.prepend(elem('rect',{x:0,y:0,width:1000,height:500,fill:'#0d1729'}));  // painted under everything
+      const moment=at?new Date(run.events[at-1].at*1000).toLocaleString():'start';
+      copy.append(elem('text',{x:20,y:482,fill:'#94aac1','font-size':14},
+        name+' · event '+at+' of '+run.event_count+' · '+moment));
+      return new XMLSerializer().serializeToString(copy);
+    }
+    function snapshotPng(svgText) {
+      return new Promise((resolve,reject)=>{
+        const url=URL.createObjectURL(new Blob([svgText],{type:'image/svg+xml'}));
+        const image=new Image();
+        image.onload=()=>{
+          const canvas=document.createElement('canvas'); canvas.width=2000; canvas.height=1000;
+          canvas.getContext('2d').drawImage(image,0,0,2000,1000); URL.revokeObjectURL(url);
+          canvas.toBlob(blob=>blob?resolve(blob):reject(Error('PNG encoding failed')),'image/png');
+        };
+        image.onerror=()=>{ URL.revokeObjectURL(url); reject(Error('the graph could not be drawn as a PNG')); };
+        image.src=url;
+      });
+    }
+    async function postSnapshot(id, at, format, body) {
+      const response=await fetch('/api/experiments/'+encodeURIComponent(id)+'/snapshot?event='+at+'&format='+format,{
+        method:'POST', headers:{'X-Observer-Token':observerToken,'Content-Type':format==='svg'?'image/svg+xml':'image/png'}, body});
+      const result=await response.json();
+      if (!response.ok) throw Error(result.error||'export failed');
+      return result;
+    }
+    // The observer chooses the folder from the experiment ID, so a snapshot can only land in this experiment's own folder.
+    async function exportSnapshot() {
+      showExportMenu(false);
+      if (!run) return;
+      const id=run.id, at=frame;  // the moment on screen now, even if playback moves on
+      const svgText=snapshotSvg(runNames[id]||id.slice(0,12), at);
+      $('status').textContent='Exporting snapshot…';
+      let saved;
+      try { saved=await postSnapshot(id, at, 'svg', svgText); }
+      catch(error) { $('status').textContent='Not exported: '+error.message; return; }
+      try {
+        await postSnapshot(id, at, 'png', await snapshotPng(svgText));
+        $('status').textContent='Saved output/'+saved.path.replace(/\.svg$/,'.{svg,png}');
+      } catch(error) { $('status').textContent='Saved output/'+saved.path+', but not the PNG: '+error.message; }
+      await refresh();
     }
     async function exitObserver() {
       try {
@@ -288,7 +409,18 @@
       } catch(error) { $('status').textContent=error.message; }
     }
     $('exit').addEventListener('click',()=>{if(confirm('Exit observer and ask all connected nodes to stop?')) exitObserver();});
-    $('runs').addEventListener('change',event=>loadRun(event.target.value).catch(error=>{$('status').textContent=error.message;}));
+    $('renameForm').addEventListener('submit',renameExperiment);
+    $('deleteExperiment').addEventListener('click',()=>{ deleteExperiment(); });
+    $('exportMenu').addEventListener('click',()=>showExportMenu($('exportItems').hidden));
+    $('exportSnapshot').addEventListener('click',()=>{ exportSnapshot(); });
+    document.addEventListener('click',event=>{
+      const menu=$('exportMenu').parentElement;
+      if (menu && !menu.contains(event.target)) showExportMenu(false);
+    });
+    $('runs').addEventListener('change',event=>{
+      selected=event.target.value; renamedFor=''; syncRenameBox();
+      loadRun(event.target.value).catch(error=>{$('status').textContent=error.message;});
+    });
     $('scrub').addEventListener('input',async event=>{
       stopPlayback(); frame=Number(event.target.value);
       if (!run) return;
@@ -306,7 +438,10 @@
       if (event.key!==' ' || event.ctrlKey || event.metaKey || event.altKey || !run) return false;
       return !isTextField(event.target) && !playButtons.includes(event.target && event.target.id);
     }
-    document.addEventListener('keydown',event=>{ if (claimsSpace(event)) { event.preventDefault(); if (!event.repeat) play(); } });
+    document.addEventListener('keydown',event=>{
+      if (event.key==='Escape') showExportMenu(false);
+      if (claimsSpace(event)) { event.preventDefault(); if (!event.repeat) play(); }
+    });
     document.addEventListener('keyup',event=>{ if (claimsSpace(event)) event.preventDefault(); });
     $('speed').addEventListener('change',()=>{if(playing!==null){stopPlayback();play();}});
     refresh(); setInterval(refresh,1000);

@@ -8,12 +8,12 @@ import pytest
 from containment.host import results
 
 
-def make_run_db(path, run_id, *, events=3, status="completed"):
+def make_run_db(path, run_id, *, events=3, status="completed", topology="flat"):
     """Write a database exactly as the observer does, holding one experiment."""
     from observer import ExperimentStore
     store = ExperimentStore(path)
     store.start({"a": {"health": "healthy", "peers": [], "online": True}},
-                [("a", f"inst-{run_id}")], run_id=run_id)
+                [("a", f"inst-{run_id}")], run_id=run_id, topology=topology)
     for index in range(events):
         store.record(run_id, "state", "a", {"health": "infected", "n": index})
     store.record(run_id, "ended", None, {"reason": "all_infected"})
@@ -84,6 +84,97 @@ def test_merged_library_replays_through_the_observer_store(tmp_path):
         assert store.timeline("run-1")["events"][-1]["data"] == {"reason": "all_infected"}
     finally:
         store.close()
+
+
+def make_old_run_db(path, run_id, started=1_700_000_000.0):
+    """A run database written before runs recorded their topology."""
+    with sqlite3.connect(path) as old:
+        old.execute("CREATE TABLE runs (id TEXT PRIMARY KEY, started REAL NOT NULL, "
+                    'ended REAL, initial TEXT NOT NULL, status TEXT NOT NULL DEFAULT "active")')
+        old.execute("CREATE TABLE participants (run_id TEXT NOT NULL, node_id TEXT NOT NULL, "
+                    'instance_id TEXT NOT NULL, termination TEXT NOT NULL DEFAULT "pending", '
+                    "command_sent INTEGER NOT NULL DEFAULT 0, acknowledged INTEGER NOT NULL DEFAULT 0, "
+                    "connection_closed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(run_id,instance_id))")
+        old.execute("CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, "
+                    "at REAL NOT NULL, kind TEXT NOT NULL, node_id TEXT, data TEXT NOT NULL)")
+        old.execute("INSERT INTO runs VALUES (?,?,?,'{}','completed')", (run_id, started, started + 5))
+        old.execute("INSERT INTO events(run_id,at,kind,node_id,data) VALUES (?,?,'ended',NULL,'{}')",
+                    (run_id, started + 5))
+    old.close()
+    return path
+
+
+def test_merge_carries_the_topology_of_each_run(tmp_path):
+    library = tmp_path / "library.sqlite"
+    results.merge_into_library(make_run_db(tmp_path / "one.sqlite", "run-1", topology="ring"), library)
+    assert rows(library, "SELECT id,topology FROM runs") == [("run-1", "ring")]
+
+
+@pytest.mark.parametrize("old_first", [True, False])
+def test_old_run_database_without_topology_still_merges(tmp_path, old_first):
+    library = tmp_path / "library.sqlite"
+    merges = [(make_old_run_db(tmp_path / "old.sqlite", "old-run"), ["old-run"]),
+              (make_run_db(tmp_path / "new.sqlite", "new-run", topology="star"), ["new-run"])]
+    for run_db, added in (merges if old_first else merges[::-1]):
+        assert results.merge_into_library(run_db, library) == added
+    assert sorted(rows(library, "SELECT id,topology FROM runs")) == [
+        ("new-run", "star"), ("old-run", None)]
+
+
+@pytest.fixture
+def utc(monkeypatch):
+    """Default names use local time; pin it so expected names are literals."""
+    import time
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def started_at(run_db, started):
+    with sqlite3.connect(run_db) as connection:
+        connection.execute("UPDATE runs SET started=?", (started,))
+    connection.close()
+    return run_db
+
+
+def listed_names(library):
+    from observer import ExperimentStore
+    store = ExperimentStore(library)
+    try:
+        return {run["id"]: run["name"] for run in store.runs()}
+    finally:
+        store.close()
+
+
+def test_merge_names_each_new_run_after_its_topology_and_local_start_time(tmp_path, utc):
+    library = tmp_path / "library.sqlite"
+    run_db = started_at(make_run_db(tmp_path / "one.sqlite", "run-1", topology="ring"), 1_700_000_000.0)
+    results.merge_into_library(run_db, library)
+    results.merge_into_library(make_old_run_db(tmp_path / "old.sqlite", "old-run", 1_700_000_060.0), library)
+    assert listed_names(library) == {"run-1": "ring 2023-11-14 22:13:20",
+                                     "old-run": "unknown 2023-11-14 22:14:20"}
+
+
+def test_same_default_name_gets_a_numbered_suffix(tmp_path, utc):
+    library = tmp_path / "library.sqlite"
+    for run_id in ("run-1", "run-2", "run-3"):
+        run_db = started_at(make_run_db(tmp_path / f"{run_id}.sqlite", run_id), 1_700_000_000.0)
+        results.merge_into_library(run_db, library)
+    assert listed_names(library) == {"run-1": "flat 2023-11-14 22:13:20",
+                                     "run-2": "flat 2023-11-14 22:13:20 (2)",
+                                     "run-3": "flat 2023-11-14 22:13:20 (3)"}
+
+
+def test_merging_again_adds_no_second_name(tmp_path):
+    library = tmp_path / "library.sqlite"
+    run_db = make_run_db(tmp_path / "one.sqlite", "run-1")
+    results.merge_into_library(run_db, library)
+    first = listed_names(library)
+    results.merge_into_library(run_db, library)
+    assert listed_names(library) == first
+    assert rows(library, "SELECT count(*) FROM experiment_names") == [(1,)]
 
 
 def test_summary_reports_status_reason_and_infected_count(tmp_path):

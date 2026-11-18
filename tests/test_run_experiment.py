@@ -172,9 +172,11 @@ def test_a_run_without_options_writes_results_under_the_current_directory(host, 
     monkeypatch.chdir(tmp_path)
     seen = {}
     monkeypatch.setattr(results, "merge_into_library",
-                        lambda database, library: seen.update(library=library) or ["run-1"])
+                        lambda database, library, output_root: seen.update(
+                            library=library, output_root=output_root) or ["run-1"])
     assert cli.main([]) == 0
     assert seen["library"] == tmp_path / "experiments" / cli.LIBRARY_NAME
+    assert seen["output_root"] == tmp_path / "output"
     assert f"Results:  {tmp_path / 'experiments' / 'runs'}" in capsys.readouterr().out
 
 

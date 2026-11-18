@@ -14,15 +14,45 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+from xml.etree import ElementTree
 
+import experiment_library
+import experiment_names
 from protocol.validation import allow_addresses, endpoint, identity
 
 logger = logging.getLogger(__name__)
 MAX_REPORT_BYTES = 64 * 1024
+MAX_RENAME_BYTES = 4096
+MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+SNAPSHOT_FORMATS = ("svg", "png")
 
 
 def _json(value):
     return json.dumps(value, separators=(",", ":"), sort_keys=True)
+
+
+def snapshot_is_valid(fmt, data):
+    """Whether ``data`` looks like a snapshot image of format ``fmt`` (``svg`` or ``png``).
+
+    An SVG must be UTF-8 XML with an ``<svg>`` root and no DOCTYPE or entity
+    declarations, so parsing it can never expand entities.
+    """
+    if fmt == "png":
+        return data.startswith(PNG_SIGNATURE)
+    if fmt != "svg":
+        return False
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    if "<!DOCTYPE" in text.upper() or "<!ENTITY" in text.upper():
+        return False
+    try:
+        root = ElementTree.fromstring(text)
+    except ElementTree.ParseError:
+        return False
+    return root.tag in ("svg", "{http://www.w3.org/2000/svg}svg")
 
 
 class ExperimentStore:
@@ -37,7 +67,8 @@ class ExperimentStore:
             self._db.execute("PRAGMA foreign_keys=ON")
             self._db.execute(
                 "CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, started REAL NOT NULL, "
-                'ended REAL, initial TEXT NOT NULL, status TEXT NOT NULL DEFAULT "active")'
+                'ended REAL, initial TEXT NOT NULL, status TEXT NOT NULL DEFAULT "active", '
+                "topology TEXT)"
             )
             self._db.execute(
                 "CREATE TABLE IF NOT EXISTS participants (run_id TEXT NOT NULL, node_id TEXT NOT NULL, "
@@ -62,6 +93,10 @@ class ExperimentStore:
                 self._db.execute(
                     'UPDATE runs SET status="completed" WHERE ended IS NOT NULL'
                 )
+            # Upgrade databases created before runs recorded their topology.
+            if "topology" not in run_columns:
+                self._db.execute("ALTER TABLE runs ADD COLUMN topology TEXT")
+            experiment_names.ensure_table(self._db)
             participant_columns = {
                 row[1] for row in self._db.execute("PRAGMA table_info(participants)")
             }
@@ -85,14 +120,15 @@ class ExperimentStore:
             row = self._db.execute("SELECT id FROM runs WHERE ended IS NULL").fetchone()
             return row[0] if row else None
 
-    def start(self, initial, participants, *, run_id=None):
+    def start(self, initial, participants, *, run_id=None, topology=None):
         with self._lock, self._db:
             if self.active() is not None:
                 raise RuntimeError("an experiment is already active")
             run_id = run_id or uuid.uuid4().hex
             self._db.execute(
-                'INSERT INTO runs(id,started,ended,initial,status) VALUES (?,?,NULL,?,"active")',
-                (run_id, time.time(), _json(initial)),
+                "INSERT INTO runs(id,started,ended,initial,status,topology) "
+                'VALUES (?,?,NULL,?,"active",?)',
+                (run_id, time.time(), _json(initial), topology),
             )
             for node_id, instance_id in participants:
                 self.add_participant(run_id, node_id, instance_id)
@@ -245,13 +281,48 @@ class ExperimentStore:
             if cursor.rowcount != 1:
                 raise ValueError("run is missing or already ended")
 
+    def rename(self, run_id, name, output_root):
+        """Rename an experiment; see ``experiment_names.rename`` for the errors it raises."""
+        with self._lock:
+            return experiment_names.rename(self._db, run_id, name, output_root)
+
+    def delete(self, run_id, experiments_dir):
+        """Delete an experiment and prune its raw copy; see ``experiment_library.delete_experiment``."""
+        with self._lock:
+            return experiment_library.delete_experiment(self._db, run_id, experiments_dir)
+
+    def save_snapshot(self, run_id, event, fmt, data, output_root):
+        """Write one snapshot into the experiment's output folder; return ``(name, path)``.
+
+        ``path`` is relative to ``output_root``. The same event and format
+        overwrite the earlier file. Holding the store lock keeps a rename from
+        moving the folder mid-write. Raises ``experiment_names.UnknownExperiment``,
+        ``experiment_names.NameRejected`` or ``OSError``.
+        """
+        if fmt not in SNAPSHOT_FORMATS or isinstance(event, bool) or not isinstance(event, int):
+            raise ValueError("invalid snapshot format or event")
+        with self._lock:
+            name, folder = experiment_names.output_folder(self._db, run_id, output_root)
+            folder.mkdir(parents=True, exist_ok=True)
+            target = folder / f"snapshot-event-{event:05d}.{fmt}"
+            partial = folder / f".{target.name}.{uuid.uuid4().hex}.partial"
+            try:
+                partial.write_bytes(data)
+                os.replace(partial, target)
+            finally:
+                partial.unlink(missing_ok=True)
+        return name, f"{folder.name}/{target.name}"
+
     def runs(self):
         with self._lock:
             rows = self._db.execute(
-                "SELECT id,started,ended,status FROM runs ORDER BY started DESC"
+                "SELECT id,started,ended,status,topology,name FROM runs "
+                "LEFT JOIN experiment_names ON experiment_names.run_id=runs.id "
+                "ORDER BY started DESC"
             ).fetchall()
             return [
-                dict(zip(("id", "started", "ended", "status"), row)) for row in rows
+                dict(zip(("id", "started", "ended", "status", "topology", "name"), row))
+                for row in rows
             ]
 
     def timeline(self, run_id):
@@ -371,7 +442,14 @@ class ExperimentAborted(RuntimeError):
 class ObserverService:
     """Report listener, unattended experiment runner, and loopback HTTP replay API.
 
-    The HTTP API only reads saved experiments, plus Exit (``POST /api/shutdown``).
+    The HTTP API reads saved experiments and offers four controls, each needing
+    the control token: Exit (``POST /api/shutdown``), rename
+    (``POST /api/experiments/<id>/name``), snapshot export
+    (``POST /api/experiments/<id>/snapshot?event=<n>&format=svg|png``), which
+    writes into that experiment's own output folder, and delete
+    (``POST /api/experiments/<id>/delete``), which removes the experiment's
+    recorded history and its no-longer-needed raw copy under ``experiments_dir``
+    but keeps its output folder.
     Experiments start and end only through ``run_unattended`` (``--auto``).
     """
 
@@ -386,6 +464,8 @@ class ObserverService:
         max_nodes=256,
         preflight_quiet_seconds=5,
         start_timeout=3,
+        output_root=None,
+        experiments_dir=None,
     ):
         self.address = endpoint(host, port, allow_zero=True)
         # Nodes report from other networks, but the replay UI and its Exit
@@ -404,6 +484,14 @@ class ObserverService:
         self.preflight_quiet_seconds = preflight_quiet_seconds
         self.start_timeout = start_timeout
         self.store = ExperimentStore(db_path)
+        # Analysis outputs, one folder per experiment name; a rename moves its folder.
+        self.output_root = (
+            experiment_names.default_output_root() if output_root is None else Path(output_root)
+        )
+        # Where the library's raw copies live (runs/); a delete prunes them.
+        self.experiments_dir = (
+            Path(db_path).parent if experiments_dir is None else Path(experiments_dir)
+        )
         self._lock = threading.RLock()
         self._condition = threading.Condition(self._lock)
         self._nodes = {}
@@ -817,7 +905,7 @@ class ObserverService:
                 raise RuntimeError("no connected nodes for experiment")
             return snapshot
 
-    def start_run(self):
+    def start_run(self, *, topology=None):
         with self._condition:
             if (
                 self._phase != "idle"
@@ -869,7 +957,7 @@ class ObserverService:
                     for node_id, _ in participants
                 }
                 self._active_run = self.store.start(
-                    initial, participants, run_id=starting["id"]
+                    initial, participants, run_id=starting["id"], topology=topology
                 )
                 self._starting = None
                 self._phase = "active"
@@ -916,14 +1004,22 @@ class ObserverService:
         return missing
 
     def run_unattended(
-        self, expected, *, links=(), join_timeout=60, duration=60, settle=1.0
+        self,
+        expected,
+        *,
+        links=(),
+        join_timeout=60,
+        duration=60,
+        settle=1.0,
+        topology=None,
     ):
         """Run one whole experiment with no person involved.
 
         Start only when every expected node is online and every expected link
         is connected in both directions; a partial set never runs. End when
         every expected node is infected or after ``duration`` seconds,
-        whichever is first. Returns ``(run_id, reason)``.
+        whichever is first. The experiment records ``topology``, the name of
+        the topology that produced it. Returns ``(run_id, reason)``.
         """
         expected = list(expected)
         deadline = time.monotonic() + join_timeout
@@ -936,7 +1032,7 @@ class ObserverService:
                     )
                 self._condition.wait(timeout=min(remaining, 0.5))
         try:
-            run_id = self.start_run()
+            run_id = self.start_run(topology=topology)
         except RuntimeError as error:
             raise ExperimentAborted(f"experiment did not start: {error}") from error
         absent = set(expected) - {
@@ -1178,6 +1274,13 @@ class ObserverService:
                 path = urlparse(self.path).path
                 if self.headers.get("X-Observer-Token") != service.control_token:
                     return self.respond(403, {"error": "invalid observer token"})
+                parts = path.strip("/").split("/")
+                if len(parts) == 4 and parts[:2] == ["api", "experiments"] and parts[3] == "name":
+                    return self.rename(parts[2])
+                if len(parts) == 4 and parts[:2] == ["api", "experiments"] and parts[3] == "snapshot":
+                    return self.snapshot(parts[2], parse_qs(urlparse(self.path).query))
+                if len(parts) == 4 and parts[:2] == ["api", "experiments"] and parts[3] == "delete":
+                    return self.delete(parts[2])
                 if path != "/api/shutdown":
                     return self.respond(404, {"error": "not found"})
                 result = service.shutdown()
@@ -1185,6 +1288,75 @@ class ObserverService:
                 self.wfile.flush()
                 service.shutdown_requested.set()
                 threading.Thread(target=service.close, daemon=True).start()
+
+            def rename(self, run_id):
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < length <= MAX_RENAME_BYTES:
+                        raise ValueError("body size")
+                    body = json.loads(self.rfile.read(length))
+                    name = body["name"] if isinstance(body, dict) else None
+                    if not isinstance(name, str):
+                        raise ValueError("name")
+                except (ValueError, KeyError):
+                    return self.respond(400, {"error": 'expected a JSON body {"name": "..."}'})
+                try:
+                    name = service.store.rename(run_id, name, service.output_root)
+                except experiment_names.UnknownExperiment:
+                    return self.respond(404, {"error": "experiment not found"})
+                except experiment_names.NameRejected as error:
+                    return self.respond(409, {"error": str(error)})
+                except experiment_names.OutputFolderError as error:
+                    return self.respond(500, {"error": str(error)})
+                self.respond(200, {"id": run_id, "name": name})
+
+            def delete(self, run_id):
+                # Under the service lock, so the run cannot start ending meanwhile.
+                with service._lock:
+                    if run_id in (service._active_run, service._ending_run):
+                        return self.respond(409, {
+                            "error": "the experiment is still running or ending; "
+                                     "delete it once it has finished"})
+                    try:
+                        raw_copies = service.store.delete(run_id, service.experiments_dir)
+                    except experiment_names.UnknownExperiment:
+                        return self.respond(404, {"error": "experiment not found"})
+                    except (sqlite3.Error, OSError) as error:
+                        return self.respond(500, {"error": f"not deleted: {error}"})
+                self.respond(200, {"id": run_id, "raw_copies": raw_copies})
+
+            def snapshot(self, run_id, query):
+                try:
+                    fmt = query.get("format", [""])[0]
+                    event = int(query.get("event", [""])[0])
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < length <= MAX_SNAPSHOT_BYTES:
+                        raise ValueError("body size")
+                    if fmt not in SNAPSHOT_FORMATS:
+                        raise ValueError("format")
+                except ValueError:
+                    return self.respond(400, {
+                        "error": "expected ?event=<n>&format=svg|png and a body of at most "
+                                 f"{MAX_SNAPSHOT_BYTES} bytes"})
+                data = self.rfile.read(length)
+                try:
+                    count = service.store.run_metadata(run_id)["event_count"]
+                except KeyError:
+                    return self.respond(404, {"error": "experiment not found"})
+                if not 0 <= event <= count:
+                    return self.respond(400, {"error": f"event must be 0 to {count}"})
+                if not snapshot_is_valid(fmt, data):
+                    return self.respond(400, {"error": f"the body is not a {fmt.upper()} image"})
+                try:
+                    name, path = service.store.save_snapshot(
+                        run_id, event, fmt, data, service.output_root)
+                except experiment_names.UnknownExperiment:
+                    return self.respond(404, {"error": "experiment not found"})
+                except experiment_names.NameRejected as error:
+                    return self.respond(409, {"error": str(error)})
+                except OSError as error:
+                    return self.respond(500, {"error": f"snapshot not saved: {error}"})
+                self.respond(200, {"id": run_id, "name": name, "path": path})
 
         return Handler
 
@@ -1304,6 +1476,9 @@ def parse_args(argv=None):
     )
     parser.add_argument("--join-timeout", type=_positive_seconds, default=60)
     parser.add_argument("--duration", type=_positive_seconds, default=60)
+    parser.add_argument(
+        "--topology", metavar="NAME", help="name of the topology, recorded with the experiment (--auto)"
+    )
     args = parser.parse_args(argv)
     try:
         allow_addresses([args.host])
@@ -1338,6 +1513,7 @@ def main(argv=None):
                     links=args.expect_link,
                     join_timeout=args.join_timeout,
                     duration=args.duration,
+                    topology=args.topology,
                 )
                 print(f"Experiment {run_id} ended: {reason}", flush=True)
                 return 0

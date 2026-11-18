@@ -19,7 +19,7 @@ IMAGE_SHA256 ?= 446c01f71e3c6cd3889af66fec927b8d1160b8e0744243d7861c2b8b2ddd3f0e
 # 0 = it stops with instructions instead. Setup uses sudo and changes host config.
 AUTO_SETUP ?= 1
 
-.PHONY: experiment replays test test-local setup check-host ensure-host provision ensure-provisioned clean uninstall
+.PHONY: experiment replays clear-experiments test test-local setup check-host ensure-host provision ensure-provisioned clean uninstall
 
 # Host is ready when preflight passes and the verified base image and its
 # checksum receipt exist (paths come from containment/config/vm.toml).
@@ -60,7 +60,7 @@ ensure-host:
 
 # Provision the VM disk (Podman, experiment user, container images, messaging
 # code) and save the gold snapshot every experiment starts from. Re-run after
-# changing node.py, observer.py, protocol/ or infections/.
+# changing node.py, observer.py, experiment_names.py, experiment_library.py, protocol/ or infections/.
 PROVISION_CMD = $(WITH_GROUPS) $(PYTHON) containment/provision_vm.py
 
 provision: ensure-host
@@ -100,9 +100,16 @@ clean:
 uninstall:
 	$(PYTHON) containment/host/teardown_host.py --uninstall $(TEARDOWN_FLAGS)
 
-# Replay every past experiment in the observer UI.
+# Replay every past experiment in the observer UI. Delete one there with Delete.
 replays:
 	$(PYTHON) replay.py
+
+# Clear the library: delete every experiment's recorded history and raw copies
+# (./experiments/library.sqlite and ./experiments/runs/). Lists them and asks
+# first (YES=1 skips the prompt). Keeps ./output/, the VM and any experiment still
+# waiting on the VM disk. Refuses while a replay is open (close it with Exit).
+clear-experiments:
+	$(PYTHON) containment/host/clear_experiments.py $(if $(filter 1,$(YES)),--yes)
 
 # Unit tests. No VM, no containers, no sockets.
 test:

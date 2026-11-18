@@ -11,6 +11,8 @@ import sqlite3
 import subprocess
 from pathlib import Path
 
+import experiment_names
+
 # Where rootless Podman keeps the observer's named volume inside the guest.
 GUEST_DB_PATH = (
     "/home/experiment/.local/share/containers/storage/volumes/"
@@ -23,7 +25,7 @@ INSTALL_HINT = (
     "or 'sudo apt install libguestfs-tools'."
 )
 _TABLES = {
-    "runs": "id,started,ended,initial,status",
+    "runs": "id,started,ended,initial,status,topology",
     "participants": "run_id,node_id,instance_id,termination,command_sent,acknowledged,connection_closed",
     "events": "run_id,at,kind,node_id,data",
 }
@@ -100,12 +102,33 @@ def _read_only_uri(path):
     return f"{path.resolve().as_uri()}?mode=ro"
 
 
-def merge_into_library(run_db, library_db):
+def _table_columns(library, schema, table):
+    return {row[1] for row in library.execute(f"PRAGMA {schema}.table_info({table})")}
+
+
+def _reconcile_columns(library, table, columns):
+    """Let databases from before a column was added merge either way round.
+
+    A library created from an older run database gains the missing (nullable)
+    column; an older run database supplies NULL for it. Returns the SELECT list.
+    """
+    wanted = columns.split(",")
+    present = _table_columns(library, "main", table)
+    for column in wanted:
+        if column not in present:
+            library.execute(f"ALTER TABLE main.{table} ADD COLUMN {column}")
+    source = _table_columns(library, "run", table)
+    return ",".join(column if column in source else f"NULL AS {column}" for column in wanted)
+
+
+def merge_into_library(run_db, library_db, output_root=None):
     """Add the experiments in ``run_db`` that the library does not hold yet.
 
     Returns the ids that were added. Running it again adds nothing. Rows
     already in the library are never updated or deleted, and ``run_db`` is
-    opened read-only.
+    opened read-only. Every run in the library without a name gets its
+    default one (see ``experiment_names``), skipping a name whose folder already
+    exists under ``output_root``; existing names are kept.
     """
     source = _read_only_uri(run_db)
     library_db = Path(library_db)
@@ -120,6 +143,8 @@ def merge_into_library(run_db, library_db):
                 tuple(_TABLES),
             ).fetchall():
                 library.execute(schema.replace("CREATE TABLE", "CREATE TABLE IF NOT EXISTS", 1))
+            selects = {table: _reconcile_columns(library, table, columns)
+                       for table, columns in _TABLES.items()}
             new = [row[0] for row in library.execute(
                 "SELECT id FROM run.runs WHERE id NOT IN (SELECT id FROM main.runs) ORDER BY started"
             )]
@@ -129,9 +154,11 @@ def merge_into_library(run_db, library_db):
                     order = " ORDER BY id" if table == "events" else ""
                     library.execute(
                         f"INSERT INTO main.{table}({columns}) "
-                        f"SELECT {columns} FROM run.{table} WHERE {key}=?{order}",
+                        f"SELECT {selects[table]} FROM run.{table} WHERE {key}=?{order}",
                         (run_id,),
                     )
+            # Names live apart from the merged tables and are only ever added here.
+            experiment_names.name_unnamed_experiments(library, output_root)
         return new
     except sqlite3.Error as error:
         raise ResultsError(f"Could not merge {run_db} into {library_db}: {error}") from error

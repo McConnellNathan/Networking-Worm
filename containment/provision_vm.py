@@ -6,7 +6,8 @@ messaging code into the VM disk with virt-customize, then saves it as the gold
 snapshot that every experiment starts from. The VM itself never gets a network
 interface; only the temporary libguestfs appliance has outbound access.
 
-Re-run it after changing node.py, observer.py, protocol/ or infections/.
+Re-run it after changing node.py, observer.py, experiment_names.py,
+experiment_library.py, protocol/ or infections/.
 
 Usage:
   python3 containment/provision_vm.py              # (re-)provision

@@ -86,9 +86,10 @@ def test_flood_reaches_every_node_and_unlinked_nodes_never_connect(lab):
     lab.start('c')
 
     run_id, reason = lab.observer.run_unattended('abc', links=links, join_timeout=5,
-                                                 duration=10, settle=.3)
+                                                 duration=10, settle=.3, topology='chain')
 
     assert reason == 'all_infected'
+    assert [run['topology'] for run in lab.observer.store.runs()] == ['chain']
     frame = lab.observer.store.frame(run_id)
     assert {name: frame[name]['health'] for name in 'abc'} == dict.fromkeys('abc', 'infected')
     assert [e['data'] for e in events(lab.observer, run_id, 'ended')] == [{'reason': 'all_infected'}]
