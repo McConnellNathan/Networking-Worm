@@ -1,4 +1,4 @@
-"""Opt-in loopback tests for observer reports, run controls, and replay."""
+"""Opt-in loopback tests for observer reports, experiment start/end, and replay."""
 import json
 import socket
 import subprocess
@@ -8,7 +8,6 @@ import threading
 import time
 from urllib.request import urlopen
 from urllib.request import Request
-from urllib.error import HTTPError
 
 import pytest
 
@@ -25,6 +24,12 @@ def eventually(predicate, timeout=4):
     raise AssertionError('condition did not become true')
 
 
+def nodes(observer):
+    """Snapshot the observer's view of connected nodes, for waiting on reports."""
+    with observer._condition:
+        return {name: dict(state) for name, state in observer._nodes.items()}
+
+
 def test_observer_tracks_infection_and_stops_late_joiners(tmp_path):
     from node import Node
     from observer import ObserverService
@@ -39,13 +44,13 @@ def test_observer_tracks_infection_and_stops_late_joiners(tmp_path):
         target.start()
         source = Node('source', port=0, peers=[target.server.address], observer=observer.address)
         source.start()
-        eventually(lambda: len(observer.live_state()['nodes']) == 2)
+        eventually(lambda: len(nodes(observer)) == 2)
         run = observer.start_run()
         assert {p['node_id'] for p in observer.store.participants(run)} == {'source', 'target'}
         outsider.start()
         eventually(lambda: any(p['node_id'] == 'outsider' for p in observer.store.participants(run)))
         source.send_infection('target')
-        eventually(lambda: observer.live_state()['nodes']['target']['health'] == 'infected')
+        eventually(lambda: nodes(observer)['target']['health'] == 'infected')
         result = observer.end_run(run, timeout=2)
         assert result['participants'] == {'source': 'acknowledged', 'target': 'acknowledged',
                                           'outsider': 'acknowledged'}
@@ -70,7 +75,7 @@ def test_http_lists_saved_runs_and_replay_after_restart(tmp_path):
     node = Node('node-1', port=0, observer=observer.address)
     try:
         node.start()
-        eventually(lambda: observer.live_state()['nodes'].get('node-1', {}).get('online'))
+        eventually(lambda: nodes(observer).get('node-1', {}).get('online'))
         run = observer.start_run()
         observer.end_run(run)
     finally:
@@ -109,7 +114,7 @@ def test_quiet_preflight_resets_when_another_node_joins(tmp_path):
     finished = []
     try:
         a.start()
-        eventually(lambda: observer.live_state()['nodes'].get('a', {}).get('online'))
+        eventually(lambda: nodes(observer).get('a', {}).get('online'))
         start = time.monotonic()
         thread = threading.Thread(target=lambda: _record_start(observer, finished, error))
         thread.start()
@@ -145,11 +150,10 @@ def test_missing_start_ack_aborts_without_creating_run(tmp_path):
     try:
         sock.sendall(json.dumps({'type': 'register', 'node_id': 'silent',
                                  'instance_id': 'silent-1', 'health': 'healthy', 'peers': []}).encode() + b'\n')
-        eventually(lambda: observer.live_state()['nodes'].get('silent', {}).get('online'))
+        eventually(lambda: nodes(observer).get('silent', {}).get('online'))
         with pytest.raises(RuntimeError, match='timed out'):
             observer.start_run()
         assert observer.store.runs() == []
-        assert observer.live_state()['start_error']
     finally:
         sock.close()
         observer.close()
@@ -168,9 +172,9 @@ def test_idle_peer_failure_removes_observer_edge(tmp_path):
         source = Node('source', port=0, peers=[target.server.address], observer=observer.address)
         source._peer_interval = .05
         source.start()
-        eventually(lambda: observer.live_state()['nodes'].get('source', {}).get('peers') == ['target'])
+        eventually(lambda: nodes(observer).get('source', {}).get('peers') == ['target'])
         target.close()
-        eventually(lambda: observer.live_state()['nodes']['source']['peers'] == [])
+        eventually(lambda: nodes(observer)['source']['peers'] == [])
     finally:
         if source is not None:
             source.close()
@@ -187,7 +191,7 @@ def test_exit_acknowledges_nonparticipant_node(tmp_path):
     node = Node('outside', port=0, observer=observer.address)
     try:
         node.start()
-        eventually(lambda: observer.live_state()['nodes'].get('outside', {}).get('online'))
+        eventually(lambda: nodes(observer).get('outside', {}).get('online'))
         result = observer.shutdown(timeout=2)
         assert result['reachable'] == ['outside']
         assert result['acknowledged'] == ['outside']
@@ -224,7 +228,7 @@ def test_artifact_activity_is_correlated_saved_and_excludes_file_bytes(tmp_path,
         source = Node('a', port=0, peers=[target.server.address], observer=observer.address,
                       trusted_context=tls_policy('a', [('b', target.server.address)], {digest}))
         source.start()
-        eventually(lambda: len(observer.live_state()['nodes']) == 2)
+        eventually(lambda: len(nodes(observer)) == 2)
         run = observer.start_run()
         assert run != source.trusted_context.run_id
         ack = source.send_artifact('b', path, 'python-pyc')
@@ -243,7 +247,7 @@ def test_artifact_activity_is_correlated_saved_and_excludes_file_bytes(tmp_path,
         assert completion['data']['stdout'] == 'observed\n'
         assert len({event['data']['request_id'] for event in execution}) == 1
         assert {event['data']['transfer_id'] for event in activity} == {ack.request_id}
-        payload = json.dumps([observer.activity_after(), observer.store.timeline(run),
+        payload = json.dumps([observer.store.timeline(run),
                               observer.store.events_page(run), observer.store.frame(run)])
         assert 'COMPILED_FILE_TRANSFER_SENTINEL' not in payload
         assert base64.b64encode(data).decode() not in payload
@@ -256,34 +260,9 @@ def test_artifact_activity_is_correlated_saved_and_excludes_file_bytes(tmp_path,
         observer.close()
 
 
-def test_http_start_end_require_token_and_exit_during_preflight(tmp_path):
+def test_exit_during_preflight_aborts_start_without_saving(tmp_path):
     from node import Node
     from observer import ObserverService
-
-    observer = ObserverService(db_path=tmp_path / 'runs.sqlite', port=0, http_port=0,
-                               preflight_quiet_seconds=.3)
-    observer.start()
-    node = Node('node', port=0, observer=observer.address)
-    base = f'http://127.0.0.1:{observer.http_address[1]}'
-    def post(path, token=None):
-        headers = {'X-Observer-Token': token} if token else {}
-        return urlopen(Request(base + path, method='POST', headers=headers), timeout=4)
-    try:
-        node.start()
-        eventually(lambda: observer.live_state()['nodes'].get('node', {}).get('online'))
-        with pytest.raises(HTTPError) as denied:
-            post('/api/experiments')
-        assert denied.value.code == 403
-        with post('/api/experiments', observer.control_token) as response:
-            run = json.load(response)['id']
-        with pytest.raises(HTTPError) as denied:
-            post(f'/api/experiments/{run}/end')
-        assert denied.value.code == 403
-        with post(f'/api/experiments/{run}/end', observer.control_token) as response:
-            assert json.load(response)['id'] == run
-    finally:
-        node.close()
-        observer.close()
 
     another = ObserverService(db_path=tmp_path / 'other.sqlite', port=0, http_port=0,
                               preflight_quiet_seconds=2)
@@ -292,10 +271,10 @@ def test_http_start_end_require_token_and_exit_during_preflight(tmp_path):
     errors = []
     try:
         waiting.start()
-        eventually(lambda: another.live_state()['nodes'].get('waiting', {}).get('online'))
+        eventually(lambda: nodes(another).get('waiting', {}).get('online'))
         thread = threading.Thread(target=lambda: _record_start(another, [], errors))
         thread.start()
-        eventually(lambda: another.live_state()['phase'] == 'starting')
+        eventually(lambda: another._phase == 'starting')
         result = another.shutdown()
         thread.join(timeout=3)
         assert result['acknowledged'] == ['waiting']
@@ -347,12 +326,12 @@ def test_start_is_blocked_while_end_waits_for_termination(tmp_path):
     responder = threading.Thread(target=answer_start)
     responder.start()
     try:
-        eventually(lambda: observer.live_state()['nodes'].get('silent', {}).get('online'))
+        eventually(lambda: nodes(observer).get('silent', {}).get('online'))
         run = observer.start_run()
         responder.join(timeout=1)
         ending = threading.Thread(target=lambda: observer.end_run(run, timeout=.4))
         ending.start()
-        eventually(lambda: observer.live_state()['phase'] == 'ending')
+        eventually(lambda: observer._phase == 'ending')
         with pytest.raises(RuntimeError, match='active or starting'):
             observer.start_run()
         ending.join(timeout=2)
@@ -375,7 +354,7 @@ def test_replacement_keeps_live_node_and_records_old_instance_offline(tmp_path):
                                  'health': 'healthy', 'peers': []}).encode() + b'\n')
     try:
         register(old, 'old-instance')
-        eventually(lambda: observer.live_state()['nodes'].get('same', {}).get('online'))
+        eventually(lambda: nodes(observer).get('same', {}).get('online'))
         run = observer.store.start({'same': {'online': True, 'peers': []}}, [('same', 'old-instance')])
         observer.store.end(run)
         with observer._condition:
@@ -386,7 +365,7 @@ def test_replacement_keeps_live_node_and_records_old_instance_offline(tmp_path):
         eventually(lambda: observer.store.shutdown_states(run)[0]['connection_closed'])
         assert len([event for event in observer.store.timeline(run)['events']
                     if event['kind'] == 'offline']) == 1
-        assert observer.live_state()['nodes']['same']['online']
+        assert nodes(observer)['same']['online']
     finally:
         old.close()
         new.close()

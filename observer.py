@@ -1,4 +1,4 @@
-"""Observer: node reports, experiment control, saved history, and replay API."""
+"""Observer: node reports, unattended experiments, saved history, and replay API."""
 
 import argparse
 import ipaddress
@@ -11,8 +11,6 @@ import threading
 import time
 import uuid
 import webbrowser
-from collections import deque
-from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -371,7 +369,11 @@ class ExperimentAborted(RuntimeError):
 
 
 class ObserverService:
-    """Report listener, acknowledged run controller, and loopback HTTP replay API."""
+    """Report listener, unattended experiment runner, and loopback HTTP replay API.
+
+    The HTTP API only reads saved experiments, plus Exit (``POST /api/shutdown``).
+    Experiments start and end only through ``run_unattended`` (``--auto``).
+    """
 
     def __init__(
         self,
@@ -386,8 +388,8 @@ class ObserverService:
         start_timeout=3,
     ):
         self.address = endpoint(host, port, allow_zero=True)
-        # Nodes report from other networks, but the UI and its control API
-        # (start, end, shutdown) are for a local person only: always loopback.
+        # Nodes report from other networks, but the replay UI and its Exit
+        # control are for a local person only: always loopback.
         http_host = host if ipaddress.ip_address(host).is_loopback else "127.0.0.1"
         self.http_address = endpoint(http_host, http_port, allow_zero=True)
         if (
@@ -420,15 +422,10 @@ class ObserverService:
         self._late_pending = {}
         self._last_join = time.monotonic()
         self._last_ui_request = time.monotonic()
-        self._last_start_error = None
         self.control_token = uuid.uuid4().hex
         self.shutdown_requested = threading.Event()
         self._phase = "idle"
         self._ending_run = None
-        self._activity = deque()
-        self._activity_limit = 10000
-        self._activity_cursor = 0
-        self._activity_dropped = 0
 
     def start(self):
         if self._stop.is_set():
@@ -708,55 +705,27 @@ class ObserverService:
             raise ValueError("unknown report")
 
     def _add_activity(self, node_id, instance_id, run_id, data):
-        # Validate before live buffering or persistence, including direct callers.
+        """Save activity that belongs to the active or ending experiment.
+
+        Validate first, including for direct callers, so transfer bytes or
+        paths never reach SQLite. Activity outside an experiment is dropped:
+        replay is the only way an experiment is viewed.
+        """
         from protocol.activity import observer_metadata
 
         data = observer_metadata(data)
         with self._condition:
-            self._activity_cursor += 1
-            entry = {
-                "id": self._activity_cursor,
-                "at": time.time(),
-                "node_id": node_id,
-                "instance_id": instance_id,
-                "run_id": run_id,
-                "data": data,
-            }
-            if len(self._activity) >= self._activity_limit:
-                self._activity.popleft()
-            self._activity.append(entry)
-            if run_id is not None:
-                if run_id in (self._active_run, self._ending_run) and any(
+            if (
+                run_id is not None
+                and run_id in (self._active_run, self._ending_run)
+                and any(
                     p["instance_id"] == instance_id
                     for p in self.store.participants(run_id)
-                ):
-                    self.store.record(
-                        run_id,
-                        "activity",
-                        node_id,
-                        {"instance_id": instance_id, **data},
-                        at=entry["at"],
-                    )
-                else:
-                    self._activity_dropped += 1
-
-    def activity_after(self, cursor=0, *, limit=200):
-        if cursor < 0:
-            raise ValueError("invalid cursor")
-        with self._condition:
-            limit = max(1, min(int(limit), 1000))
-            oldest = (
-                self._activity[0]["id"] if self._activity else self._activity_cursor + 1
-            )
-            gap = max(0, oldest - cursor - 1)
-            events = [entry for entry in self._activity if entry["id"] > cursor][:limit]
-            return {
-                "events": deepcopy(events),
-                "cursor": events[-1]["id"] if events else max(cursor, oldest - 1),
-                "gap": gap,
-                "dropped_late": self._activity_dropped,
-                "has_more": bool(events and events[-1]["id"] < self._activity_cursor),
-            }
+                )
+            ):
+                self.store.record(
+                    run_id, "activity", node_id, {"instance_id": instance_id, **data}
+                )
 
     def _record_if_participant(self, kind, node_id, state):
         if self._active_run is None:
@@ -811,33 +780,6 @@ class ObserverService:
                     ):
                         self._nodes.pop(node_id, None)
 
-    def live_state(self):
-        with self._condition:
-            nodes = {
-                node_id: {
-                    key: value
-                    for key, value in state.items()
-                    if key not in ("instance_id", "offline_since")
-                }
-                for node_id, state in self._nodes.items()
-            }
-            phase = self._starting["phase"] if self._starting is not None else None
-            remaining = None
-            if phase == "preflight":
-                remaining = max(
-                    0,
-                    self.preflight_quiet_seconds - (time.monotonic() - self._last_join),
-                )
-            return {
-                "nodes": deepcopy(nodes),
-                "active_run": self._active_run,
-                "start_phase": phase,
-                "preflight_remaining": remaining,
-                "start_error": self._last_start_error,
-                "phase": self._phase,
-                "activity_dropped_late": self._activity_dropped,
-            }
-
     def preflight_connected_nodes(self):
         """Wait for connected membership to remain stable for five seconds.
 
@@ -885,7 +827,6 @@ class ObserverService:
                 raise RuntimeError("an experiment is already active or starting")
             if self._stop.is_set():
                 raise RuntimeError("observer is closed")
-            self._last_start_error = None
             self._starting = {
                 "id": uuid.uuid4().hex,
                 "phase": "preflight",
@@ -957,7 +898,6 @@ class ObserverService:
                 self._starting = None
                 if self._phase != "shutting_down":
                     self._phase = "idle"
-                self._last_start_error = str(error)
                 self._condition.notify_all()
             raise
 
@@ -1202,21 +1142,8 @@ class ObserverService:
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
                     self.wfile.write(body)
-                elif path == "/api/state":
-                    self.respond(200, service.live_state())
                 elif path == "/api/experiments":
                     self.respond(200, service.store.runs())
-                elif path == "/api/activity":
-                    try:
-                        self.respond(
-                            200,
-                            service.activity_after(
-                                int(query.get("after", ["0"])[0]),
-                                limit=int(query.get("limit", ["200"])[0]),
-                            ),
-                        )
-                    except ValueError:
-                        self.respond(400, {"error": "invalid cursor or limit"})
                 elif path.startswith("/api/experiments/"):
                     parts = path.strip("/").split("/")
                     if len(parts) not in (3, 4):
@@ -1251,21 +1178,13 @@ class ObserverService:
                 path = urlparse(self.path).path
                 if self.headers.get("X-Observer-Token") != service.control_token:
                     return self.respond(403, {"error": "invalid observer token"})
-                try:
-                    if path == "/api/experiments":
-                        self.respond(201, {"id": service.start_run()})
-                    elif path.startswith("/api/experiments/") and path.endswith("/end"):
-                        self.respond(200, service.end_run(path.split("/")[-2]))
-                    elif path == "/api/shutdown":
-                        result = service.shutdown()
-                        self.respond(200, result)
-                        self.wfile.flush()
-                        service.shutdown_requested.set()
-                        threading.Thread(target=service.close, daemon=True).start()
-                    else:
-                        self.respond(404, {"error": "not found"})
-                except (RuntimeError, ValueError) as error:
-                    self.respond(409, {"error": str(error)})
+                if path != "/api/shutdown":
+                    return self.respond(404, {"error": "not found"})
+                result = service.shutdown()
+                self.respond(200, result)
+                self.wfile.flush()
+                service.shutdown_requested.set()
+                threading.Thread(target=service.close, daemon=True).start()
 
         return Handler
 
@@ -1349,7 +1268,7 @@ def _link(value):
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
-        description="Observer: live view, unattended experiments, and saved replay"
+        description="Observer: run one unattended experiment (--auto), or replay saved experiments"
     )
     parser.add_argument(
         "--db", default="experiments.sqlite", help="SQLite history file"
