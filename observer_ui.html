@@ -207,7 +207,8 @@
         badge.textContent=!state.online?'Offline':state.health==='infected'?'Infected':'Healthy';
         head.append(name,badge);
         const detail=document.createElement('div'); detail.className='detail';
-        detail.textContent='Outbound peers: '+((state.peers||[]).join(', ')||'none');
+        detail.textContent='Outbound peers: '+((state.peers||[]).join(', ')||'none')+
+          (state.infected_by?' · Infected by '+state.infected_by:'');
         outer.append(head,detail); $('nodes').append(outer);
       });
     }
@@ -379,8 +380,11 @@
     }
     function eventLabel(event) {
       const data=event.kind==='activity'?event.data:{};
-      let label=new Date(event.at*1000).toLocaleTimeString()+' · '+(data.event||event.kind)+' · '+(event.node_id||'observer');
+      let label=new Date(event.at*1000).toLocaleTimeString()+' · '+(data.event||event.kind)+
+        (data.kind?' · '+data.kind:'')+' · '+(event.node_id||'observer');
       if (data.peer_id) label+=' → '+data.peer_id;
+      if (data.text) label+=' · “'+data.text+'”';
+      if (event.kind==='state' && event.data && event.data.infected_by) label+=' · infected by '+event.data.infected_by;
       if (data.status) label+=' · '+data.status;
       if (data.artifact_kind) label+=' · '+data.artifact_kind;
       if (data.digest_prefix) label+=' · sha256:'+data.digest_prefix;

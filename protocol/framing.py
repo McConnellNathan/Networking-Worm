@@ -12,6 +12,8 @@ from .messages import (
     ArtifactChunk,
     ArtifactCommit,
     ArtifactOffer,
+    BackgroundAck,
+    BackgroundMessage,
     ExecuteRequest,
     ExecuteResponse,
     Hello,
@@ -24,6 +26,7 @@ from .messages import (
 
 MAX_FRAME_BYTES = 64 * 1024
 MAX_ERROR_CHARS = 1024
+MAX_BACKGROUND_TEXT = 256
 TYPES = {
     "hello": Hello,
     "hello_ack": HelloAck,
@@ -33,6 +36,8 @@ TYPES = {
     "infection_ack": InfectionAck,
     "ping_request": PingRequest,
     "ping_ack": PingAck,
+    "background_message": BackgroundMessage,
+    "background_ack": BackgroundAck,
 }
 TYPES.update(
     artifact_offer=ArtifactOffer,
@@ -54,6 +59,15 @@ def validate_id(value):
     return value
 
 
+def valid_text(value):
+    """Background text: a nonempty printable string of at most 256 characters."""
+    return (
+        isinstance(value, str)
+        and 0 < len(value) <= MAX_BACKGROUND_TEXT
+        and value.isprintable()
+    )
+
+
 def _decode(data):
     if not isinstance(data, dict):
         raise ProtocolError("message must be an object")
@@ -70,8 +84,12 @@ def _decode(data):
     except TypeError as error:
         raise ProtocolError("invalid message fields") from error
     validate_id(message.node_id)
-    if not isinstance(message, (Hello, HelloAck)):
+    if isinstance(message, (BackgroundMessage, BackgroundAck)):
+        validate_id(message.message_id)
+    elif not isinstance(message, (Hello, HelloAck)):
         validate_id(message.request_id)
+    if isinstance(message, BackgroundMessage) and not valid_text(message.text):
+        raise ProtocolError("invalid background text")
     if isinstance(message, (ExecuteRequest, ArtifactOffer)):
         validate_id(message.run_id)
     if isinstance(message, (ExecuteRequest, ArtifactOffer, ArtifactAck)):

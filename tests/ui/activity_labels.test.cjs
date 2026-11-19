@@ -31,3 +31,17 @@ test('empty worker output produces status without empty output fields', () => {
   assert.ok(label.includes('success'));
   assert.ok(!label.includes('stdout:') && !label.includes('stderr:'));
 });
+
+test('background messages show their kind, peer and text', () => {
+  const label = eventLabel({at: 1, kind: 'activity', node_id: 'a', data: {
+    event: 'sent', kind: 'background', peer_id: 'b', request_id: 'm1', text: 'Lunch at noon?'}});
+  for (const expected of ['sent', 'background', 'a → b', '“Lunch at noon?”']) {
+    assert.ok(label.includes(expected), `${expected} missing from ${label}`);
+  }
+});
+
+test('an infected state names the node that infected it', () => {
+  const label = eventLabel({at: 1, kind: 'state', node_id: 'b',
+    data: {health: 'infected', infected_by: 'a', peers: [], online: true}});
+  assert.ok(label.includes('infected by a'), label);
+});

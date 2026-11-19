@@ -44,7 +44,8 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setattr(results, "copy_out", record("copy_out", copy_out))
     monkeypatch.setattr(results, "merge_into_library", record("merge", lambda *a, **k: state.new_runs))
     monkeypatch.setattr(results, "summarize", lambda db, ids: [
-        {"id": i, "status": "completed", "reason": "all_infected", "nodes": 4, "infected": 4} for i in ids])
+        {"id": i, "status": "completed", "reason": "all_infected", "nodes": 4, "infected": 4,
+         "infections": [{"node": "a", "by": None}, {"node": "b", "by": "a"}]} for i in ids])
     return state
 
 
@@ -58,6 +59,7 @@ def test_one_command_resets_verifies_starts_waits_and_syncs(host, capsys):
     assert not (host.experiments / cli.UNSYNCED_MARKER).exists()
     out = capsys.readouterr().out
     assert "run-1" in out and "all_infected" in out
+    assert "a (initially infected)" in out and "a -> b" in out
     library = host.experiments / cli.LIBRARY_NAME
     replay_script = Path(__file__).resolve().parents[1] / "replay.py"
     assert f"View:     python3 {replay_script} --library {library}" in out

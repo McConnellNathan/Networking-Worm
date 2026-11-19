@@ -22,6 +22,7 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 from infections import NAMES as INFECTION_NAMES  # noqa: E402
+from protocol import background as _background  # noqa: E402
 
 OBSERVER_NAME = "observer"
 OBSERVER_HOST_NUMBER = 250
@@ -99,6 +100,37 @@ def get_port(topo):
     if type(port) is not int or not 1 <= port <= 65535:
         raise ValueError("[topology] port must be an integer between 1 and 65535")
     return port
+
+
+def background_messages(topo):
+    """Return the topology's background-message override, or None for node defaults.
+
+    ``[topology.background_messages]`` may set ``enabled`` (default true),
+    ``min_interval`` and ``max_interval`` in seconds. A missing interval keeps
+    the node's default. The result is ``None`` when the section is absent,
+    ``False`` when disabled, or a ``(min, max)`` pair.
+    """
+    section = _setting(topo, "background_messages")
+    if section is None:
+        return None
+    if not isinstance(section, dict):
+        raise ValueError("[topology.background_messages] must be a table")
+    unknown = set(section) - {"enabled", "min_interval", "max_interval"}
+    if unknown:
+        raise ValueError(
+            f"[topology.background_messages] has unknown setting(s): {', '.join(sorted(unknown))}"
+        )
+    enabled = section.get("enabled", True)
+    if type(enabled) is not bool:
+        raise ValueError("[topology.background_messages] enabled must be true or false")
+    try:
+        interval = _background.check_intervals(
+            section.get("min_interval", _background.DEFAULT_MIN_INTERVAL),
+            section.get("max_interval", _background.DEFAULT_MAX_INTERVAL),
+        )
+    except ValueError as error:
+        raise ValueError(f"[topology.background_messages] {error}") from error
+    return interval if enabled else False
 
 
 def get_links(topo):
@@ -267,6 +299,7 @@ def validate_topology(data):
     get_port(data)
     _positive_number(data, "duration", DEFAULT_DURATION)
     _positive_number(data, "join_timeout", DEFAULT_JOIN_TIMEOUT)
+    background_messages(data)
     for first, second in get_links(data):
         if not link_is_routable(data, first, second):
             raise ValueError(
@@ -382,6 +415,11 @@ def _node_arguments(topo, node_name):
         arguments.extend(["--peer", f"{nodes[linked]['ip']}:{port}", "--allow-node-id", linked])
     if node_name in _setting(topo, "initial_infected", []):
         arguments.append("--initially-infected")
+    background = background_messages(topo)
+    if background is False:
+        arguments.append("--no-background-messages")
+    elif background is not None:
+        arguments.extend(["--background-interval", *(repr(value) for value in background)])
     return arguments
 
 

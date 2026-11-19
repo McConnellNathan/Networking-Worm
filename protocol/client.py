@@ -23,6 +23,8 @@ from .messages import (
     ArtifactChunk,
     ArtifactCommit,
     ArtifactOffer,
+    BackgroundAck,
+    BackgroundMessage,
     ExecuteRequest,
     ExecuteResponse,
     Hello,
@@ -301,6 +303,34 @@ class Client:
                 self._activity(
                     "response", request_id, peer_id, kind="infection", status="success"
                 )
+                return response
+            except (OSError, ProtocolError):
+                self.close()
+                raise
+
+    def send_background(self, text):
+        """Send one background message and await its acknowledgement.
+
+        The peer only records it: it never changes health and is never executed.
+        """
+        with self._lock:
+            self._check_staged()
+            with self._state_lock:
+                stream, peer_id = self._stream, self._peer_id
+            if stream is None:
+                raise ConnectionError("connect explicitly before submitting work")
+            message_id = uuid.uuid4().hex
+            try:
+                stream.reset(self.timeout)
+                write_message(stream, BackgroundMessage(message_id, self.node_id, text))
+                self._activity("sent", message_id, peer_id, kind="background", text=text)
+                response = read_message(stream)
+                if (
+                    not isinstance(response, BackgroundAck)
+                    or response.message_id != message_id
+                    or response.node_id != peer_id
+                ):
+                    raise ProtocolError("background acknowledgement mismatch")
                 return response
             except (OSError, ProtocolError):
                 self.close()

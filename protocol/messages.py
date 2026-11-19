@@ -111,3 +111,21 @@ class ArtifactAck:
     request_id: str
     node_id: str
     digest: str
+
+
+@dataclass(frozen=True)
+class BackgroundMessage:
+    """Benign linked-peer text; never executed or used to change health.
+
+    The receiver writes nothing to disk; only the observer saves it, as activity.
+    """
+
+    message_id: str
+    node_id: str
+    text: str
+
+
+@dataclass(frozen=True)
+class BackgroundAck:
+    message_id: str
+    node_id: str

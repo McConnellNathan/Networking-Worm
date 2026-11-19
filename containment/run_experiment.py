@@ -73,6 +73,11 @@ def report(folder, database, new_runs, library):
             f"Experiment {run['id']}: {run['status']}, ended by {run['reason']}, "
             f"{run['infected']} of {run['nodes']} nodes infected"
         )
+        for infection in run["infections"]:
+            if infection["by"] is None:
+                print(f"  {infection['node']} (initially infected)")
+            else:
+                print(f"  {infection['by']} -> {infection['node']}")
     # The exact command, so it reads this library from whatever directory it is run in.
     print(f"View:     python3 {_REPO_ROOT / 'replay.py'} --library {library}")
     return 0

@@ -423,16 +423,28 @@ def _report_state(message):
     peer_ids = [identity(item) for item in peers]
     if len(set(peer_ids)) != len(peer_ids) or node_id in peer_ids:
         raise ValueError("duplicate or self peer")
-    return (
-        node_id,
-        instance_id,
-        {
-            "health": health,
-            "peers": sorted(peer_ids),
-            "online": True,
-            "last_seen": time.time(),
-        },
-    )
+    seq = message.get("seq")
+    if seq is not None and (type(seq) is not int or seq < 0):
+        raise ValueError("invalid state sequence")
+    state = {
+        "health": health,
+        "peers": sorted(peer_ids),
+        "online": True,
+        "last_seen": time.time(),
+    }
+    infected_by = message.get("infected_by")
+    if infected_by is not None:
+        infected_by = identity(infected_by)
+        if health != "infected" or infected_by == node_id:
+            raise ValueError("invalid infector")
+        state["infected_by"] = infected_by
+    return node_id, instance_id, state
+
+
+def _acknowledge_state(connection, message):
+    """Tell the node its report is saved; caller holds the condition lock."""
+    if message.get("seq") is not None:
+        connection.send({"type": "state_ack", "seq": message["seq"]})
 
 
 class ExperimentAborted(RuntimeError):
@@ -665,6 +677,7 @@ class ObserverService:
                 connection.node_id, connection.instance_id = node_id, instance_id
                 self._connections[node_id] = connection
                 self._update_state(node_id, instance_id, state)
+                _acknowledge_state(connection, message)
                 self._last_join = time.monotonic()
                 ended_run = self.store.participant_run(instance_id)
                 if ended_run is not None:
@@ -698,6 +711,7 @@ class ObserverService:
                 raise ValueError("state identity mismatch")
             with self._condition:
                 self._update_state(node_id, instance_id, state)
+                _acknowledge_state(connection, message)
                 self._condition.notify_all()
         elif kind == "heartbeat":
             with self._condition:
@@ -834,7 +848,7 @@ class ObserverService:
         self._nodes[node_id] = state
         if prior is None or any(
             prior.get(key) != state.get(key)
-            for key in ("health", "peers", "online", "instance_id")
+            for key in ("health", "peers", "online", "instance_id", "infected_by")
         ):
             self._record_if_participant("state", node_id, state)
 

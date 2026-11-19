@@ -333,3 +333,48 @@ def test_run_always_issues_stop_commands_when_a_step_fails(fail_on):
 def test_cli_run_returns_nonzero_when_the_experiment_aborts(monkeypatch, capsys):
     monkeypatch.setattr(manager, "run_topology", lambda name: 3)
     assert manager.main(["run", "flat"]) == 3
+
+
+# --- background messages ---------------------------------------------------
+
+@pytest.mark.parametrize("section, message", [
+    ({"min_interval": 0, "max_interval": 2}, "min_interval"),
+    ({"min_interval": -1}, "min_interval"),
+    ({"min_interval": 5, "max_interval": 2}, "min_interval"),
+    ({"min_interval": "1"}, "number"),
+    ({"max_interval": float("inf")}, "finite"),
+    ({"enabled": "yes"}, "enabled"),
+    ({"rate": 3}, "unknown"),
+    ("on", "table"),
+])
+def test_invalid_background_message_settings_are_rejected(section, message):
+    with pytest.raises(ValueError, match=message):
+        validate_topology(with_settings(two_networks(), background_messages=section))
+
+
+def test_nodes_use_their_own_background_defaults_unless_the_topology_overrides_them():
+    import node
+    default = node_command(generate_start_commands(validate_topology(two_networks())), "a")
+    assert "--background-interval" not in default and "--no-background-messages" not in default
+
+    topo = validate_topology(with_settings(
+        two_networks(), background_messages={"min_interval": 1, "max_interval": 1234567.25}))
+    cmd = node_command(generate_start_commands(topo), "a")
+    args = node.parse_args(cmd[cmd.index("/app/agent/node.py") + 1:])
+    assert args.background_interval == (1.0, 1234567.25)
+
+    topo = validate_topology(with_settings(
+        two_networks(), background_messages={"enabled": False}))
+    cmd = node_command(generate_start_commands(topo), "a")
+    args = node.parse_args(cmd[cmd.index("/app/agent/node.py") + 1:])
+    assert args.background_interval is None
+
+
+def test_node_cli_defaults_and_rejects_bad_background_intervals():
+    import node
+    from protocol.background import DEFAULT_MAX_INTERVAL, DEFAULT_MIN_INTERVAL
+    args = node.parse_args(["--node-id", "a"])
+    assert args.background_interval == (DEFAULT_MIN_INTERVAL, DEFAULT_MAX_INTERVAL)
+    for bad in (["0", "1"], ["3", "2"], ["x", "2"]):
+        with pytest.raises(SystemExit):
+            node.parse_args(["--node-id", "a", "--background-interval", *bad])

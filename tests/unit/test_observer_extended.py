@@ -365,3 +365,13 @@ def test_the_experiments_folder_defaults_to_the_librarys_parent(tmp_path):
         assert service.experiments_dir == tmp_path / 'lib'
     finally:
         service.close()
+
+
+@pytest.mark.parametrize('extra', [{'seq': -1}, {'seq': 'x'}, {'seq': True},
+                                   {'infected_by': ''}, {'infected_by': 5}])
+def test_observer_rejects_malformed_sequence_or_infector(tmp_path, extra):
+    from observer import _report_state
+
+    with pytest.raises(ValueError):
+        _report_state({'type': 'state', 'node_id': 'a', 'instance_id': 'i1',
+                       'health': 'infected', 'peers': [], **extra})

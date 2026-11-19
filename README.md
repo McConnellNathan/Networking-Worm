@@ -94,6 +94,22 @@ port = 5000                                             # the port every node li
 A link is rejected when the topology is loaded if its two nodes cannot reach each other: they must
 share a network, or be joined by routers that each pass the node port (`diode` and `drop` routers block).
 
+While an experiment runs, each node also sends **background messages** (benign office-chat text,
+see `protocol/background.py`) to a random connected linked node every 2–8 seconds. They use the
+existing peer connections, never change health, and appear in the replay timeline as
+`sent`/`received` activity with `kind = "background"`. A topology may override the defaults:
+
+```toml
+[topology.background_messages]
+enabled = true        # false sends none
+min_interval = 2      # seconds; 0 < min_interval <= max_interval
+max_interval = 8
+```
+
+An infected node spreads only after the observer has acknowledged saving its infected state
+(`state_ack`), so a replay never shows a node infected by one still recorded as healthy. Each
+infected state records `infected_by`, and the experiment summary lists who infected whom.
+
 ### Adding an infection
 
 An infection decides what a node does when it becomes infected. See [infections/](infections/).
