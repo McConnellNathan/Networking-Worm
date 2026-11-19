@@ -24,7 +24,7 @@ __pycache__/
 *.py[codz]
 *$py.class
 
-# .vscode
+.vscode
 
 /output
 
@@ -533,18 +533,18 @@ replay_pid*
 
 
 # Agent config
-# AGENTS.md
+AGENTS.md
 # # .agents/
 # # .claude/
-# .devcontainer/
-# CLAUDE.md
+.devcontainer/
+CLAUDE.md
 # # plan/
-# docs/agents/
+docs/agents/
 # # docs/*
 # # !docs/adr/
 # # skills-lock.json
-# GLOSSARY.md
-# /docs/adr/
+GLOSSARY.md
+/docs/adr/
 
 # AI agent tooling
 CLAUDE.local.md
