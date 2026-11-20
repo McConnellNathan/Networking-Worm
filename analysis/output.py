@@ -17,7 +17,7 @@ TABLES = {
     "summary.html": tables.summary_html,
 }
 MANIFEST = "manifest.json"
-INSTALL_HINT = "install it with: python3 -m pip install --user -r requirements-analysis.txt"
+INSTALL_HINT = "install it with: python3 -m pip install --user matplotlib"
 
 
 def _figures():

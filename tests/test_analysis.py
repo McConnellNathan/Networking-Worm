@@ -136,7 +136,7 @@ def mpl():
     matplotlib = pytest.importorskip(
         "matplotlib",
         reason="matplotlib is not installed; analysis output needs it "
-               "(python3 -m pip install -r requirements-analysis.txt, see README)",
+               "(python3 -m pip install --user matplotlib, see README)",
     )
     matplotlib.use("Agg")
     return matplotlib
@@ -254,7 +254,7 @@ def test_without_matplotlib_generate_is_an_analysis_error_naming_the_fix(library
     monkeypatch.delitem(sys.modules, "analysis.figures", raising=False)
     monkeypatch.delattr(sys.modules["analysis"], "figures", raising=False)
 
-    with pytest.raises(AnalysisError, match="matplotlib is not installed.*requirements-analysis.txt"):
+    with pytest.raises(AnalysisError, match=r"matplotlib is not installed; install it with: python3 -m pip install --user matplotlib$"):
         generate(library, "spread", output_root=tmp_path / "output")
     assert not (tmp_path / "output").exists()
 

@@ -6,7 +6,7 @@ Run it from the repository root, where ``make experiment`` puts ./experiments:
 
 The experiment is found by its ID first, then by its exact name. Files already
 in its output folder are kept unless --force. Needs matplotlib
-(python3 -m pip install --user -r requirements-analysis.txt).
+(python3 -m pip install --user matplotlib).
 """
 
 import argparse

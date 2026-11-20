@@ -106,7 +106,7 @@ installs it (`python3-matplotlib`). To install it on its own:
 
 ```bash
 sudo dnf install python3-matplotlib                            # Fedora
-python3 -m pip install --user -r requirements-analysis.txt     # or with pip, anywhere
+python3 -m pip install --user matplotlib                       # or with pip, anywhere
 ```
 
 Without it the experiment still runs and is recorded, and the summary says how to install it.
@@ -233,7 +233,7 @@ make test-local    # also the loopback tests: real nodes and an observer on 127.
 All host virtualization, libvirt connections, and command runners are safely mocked, so tests can run in any environment without KVM access or privileged permissions.
 
 The analysis-output tests that draw figures are skipped, with the reason shown, when matplotlib
-is not installed (`python3 -m pip install --user -r requirements-analysis.txt`).
+is not installed (`python3 -m pip install --user matplotlib`).
 
 ---
 
