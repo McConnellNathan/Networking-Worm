@@ -12,6 +12,7 @@ import subprocess
 from pathlib import Path
 
 import experiment_names
+from containers.topologies import manager
 
 # Where rootless Podman keeps the observer's named volume inside the guest.
 GUEST_DB_PATH = (
@@ -19,6 +20,10 @@ GUEST_DB_PATH = (
     "experiment-observer-db/_data/experiments.sqlite"
 )
 DB_NAME = "experiments.sqlite"
+# The topology manager saves container logs in the experiment user's home.
+LOGS_NAME = manager.LOG_DIR_NAME
+GUEST_LOG_DIR = f"/home/experiment/{LOGS_NAME}"
+MISSING_LOGS = manager.MISSING_LOGS
 REQUIRED_TOOLS = ("virt-copy-out", "virt-customize")
 INSTALL_HINT = (
     "Install the libguestfs tools: 'sudo dnf install guestfs-tools' "
@@ -86,6 +91,27 @@ def copy_out(disk, dest_dir, runner=None):
         _remove_if_empty(dest_dir)
         raise
     return database
+
+
+def copy_logs(disk, dest_dir, runner=None):
+    """Copy the container logs the guest saved into ``dest_dir/experiment-logs``.
+
+    The topology manager writes them (plain text, one file per container, plus
+    ``missing.txt``) before it removes the containers. Read-only, like
+    ``copy_out``. Raises ResultsError when they cannot be copied.
+    """
+    tool = shutil.which("virt-copy-out")
+    if tool is None:
+        raise ResultsError(f"virt-copy-out (libguestfs) was not found. {INSTALL_HINT}")
+    try:
+        (runner or subprocess.run)(
+            [tool, "-a", str(disk), GUEST_LOG_DIR, str(dest_dir)],
+            check=True, capture_output=True, text=True,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        detail = (getattr(error, "stderr", "") or str(error)).strip()
+        raise ResultsError(f"Could not copy the container logs out of {disk}: {detail}") from error
+    return Path(dest_dir) / LOGS_NAME
 
 
 def _remove_if_empty(folder):

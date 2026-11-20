@@ -31,10 +31,15 @@ OBSERVER_VOLUME = "experiment-observer-db"
 OBSERVER_DB = "/data/experiments.sqlite"
 AGENT_DIR = "/app/agent"
 DEFAULT_IMAGE = "experiment-node:latest"
+DEFAULT_ROUTER_IMAGE = "boundary-router:latest"
 DEFAULT_NODE_PORT = 5000
 DEFAULT_ROUTER_PORTS = (8080, 5000)
 DEFAULT_DURATION = 60
 DEFAULT_JOIN_TIMEOUT = 60
+# Where ``run`` saves container logs in the guest; containment/host/results.py
+# copies this folder (the experiment user's home) out of the stopped VM disk.
+LOG_DIR_NAME = "experiment-logs"
+MISSING_LOGS = "missing.txt"
 _PRIVATE_NETWORKS = tuple(
     ipaddress.ip_network(block)
     for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
@@ -229,10 +234,115 @@ def link_is_routable(topo, first, second):
     """True when at least one of two linked nodes can open a connection to the other.
 
     A link across a diode is routable: the diode's source side can dial, so
-    messages flow one way. This models the router firewall modes only, not the
-    static ``routes`` entries.
+    messages flow one way. This models the router firewall modes only;
+    ``where_packet_stops`` checks that the ``routes`` carry packets both ways, and
+    ``validate_topology`` requires both.
     """
     return can_open_connection(topo, first, second) or can_open_connection(topo, second, first)
+
+
+def _parse_routes(owner, entries, metric_allowed):
+    """Return ``"subnet,next_hop"`` entries as ``(subnet, next_hop)`` pairs.
+
+    A network's entries are Podman's ``"subnet,next_hop[,metric]"``; the metric
+    is ignored and not checked here. A router's routes take no metric, since
+    ``ip route replace`` with a different metric would sit beside an inherited
+    route, not replace it.
+    """
+    if not isinstance(entries, list):
+        raise ValueError(f"{owner} routes must be a list of 'subnet,next_hop' strings")
+    pairs = []
+    for entry in entries:
+        parts = entry.split(",") if isinstance(entry, str) else []
+        try:
+            if not metric_allowed and len(parts) > 2:
+                raise ValueError("a router route takes no metric")
+            pairs.append((ipaddress.ip_network(parts[0].strip()),
+                          ipaddress.ip_address(parts[1].strip())))
+        except (IndexError, ValueError) as error:
+            raise ValueError(f"{owner} route {entry!r} must be 'subnet,next_hop'") from error
+    return pairs
+
+
+def _network_routes(topo, network):
+    """Return the network's ``routes`` as ``(subnet, next_hop)`` pairs."""
+    return _parse_routes(f"Network '{network}'",
+                         topo["networks"][network].get("routes", []), metric_allowed=True)
+
+
+def router_routes(router):
+    """Return the router's own ``routes`` as ``(subnet, next_hop)`` pairs.
+
+    They take the network form without a metric. ``generate_start_commands``
+    installs them once every router has all its interfaces connected.
+    """
+    return _parse_routes(f"Router '{router.get('name', 'router')}'",
+                         router.get("routes", []), metric_allowed=False)
+
+
+def _best_route(routes, destination):
+    """The next hop of the most specific route matching ``destination``, or None."""
+    matches = [(subnet, hop) for subnet, hop in routes if destination in subnet]
+    if not matches:
+        return None
+    return max(matches, key=lambda match: match[0].prefixlen)[1]
+
+
+def _router_at(topo, network, address):
+    """The router with ``address`` on ``network``, or None."""
+    for router in get_routers(topo):
+        for iface in router.get("interfaces", []):
+            if iface.get("network") == network and ipaddress.ip_address(iface["ip"]) == address:
+                return router
+    return None
+
+
+def _network_holding(topo, router, address):
+    """Which of the router's own networks ``address`` is on, or None."""
+    for iface in router.get("interfaces", []):
+        subnet = ipaddress.ip_network(topo["networks"][iface["network"]]["subnet"])
+        if address in subnet:
+            return iface["network"]
+    return None
+
+
+def where_packet_stops(topo, sender, receiver):
+    """Trace a packet from node ``sender`` to node ``receiver`` over the installed routes.
+
+    Returns None when it arrives, else where it stops and why. A node delivers
+    on its own network directly and otherwise follows its network's most
+    specific matching route. A router delivers to any network it sits on and
+    otherwise follows its own ``routes``, hop by hop. Routes a router inherits
+    from its networks are not modelled: they were written for the networks'
+    nodes, and following them is what left multi-router paths one-way. Its own
+    routes replace them when the topology starts. Firewall modes are not
+    modelled here; ``link_is_routable`` covers them.
+    """
+    nodes = topo["nodes"]
+    network, goal = nodes[sender]["network"], nodes[receiver]["network"]
+    if network == goal:
+        return None
+    destination = ipaddress.ip_address(nodes[receiver]["ip"])
+    next_hop = _best_route(_network_routes(topo, network), destination)
+    if next_hop is None:
+        return f"node '{sender}': network '{network}' has no route to {destination}"
+    here, visited = f"node '{sender}'", set()
+    while True:
+        router = _router_at(topo, network, next_hop)
+        if router is None:
+            return f"{here}: next hop {next_hop} is not a router on network '{network}'"
+        name = router.get("name", "router")
+        if name in visited:
+            return f"router '{name}': the routes loop back to it"
+        visited.add(name)
+        if any(iface.get("network") == goal for iface in router.get("interfaces", [])):
+            return None
+        next_hop = _best_route(router_routes(router), destination)
+        if next_hop is None:
+            return f"router '{name}': it has no route to network '{goal}'"
+        network, here = _network_holding(topo, router, next_hop), f"router '{name}'"
+        if network is None:
+            return f"{here}: next hop {next_hop} is not on any of its networks"
 
 
 def observer_interfaces(topo):
@@ -272,6 +382,20 @@ def _check_inside(owner, ip, network_name, networks):
         inside = False
     if not inside:
         raise ValueError(f"{owner} address '{ip}' is not inside network '{network_name}' ({subnet})")
+
+
+def _check_router_routes(router, networks):
+    """Each router route leads to another network, via an address on one of its own."""
+    by_subnet = {ipaddress.ip_network(net["subnet"]): name for name, net in networks.items()}
+    own = [iface["network"] for iface in router.get("interfaces", [])]
+    for (subnet, hop), entry in zip(router_routes(router), router.get("routes", [])):
+        where = f"Router '{router.get('name', 'router')}' route {entry!r}"
+        if subnet not in by_subnet:
+            raise ValueError(f"{where}: {subnet} is not a network in this topology")
+        if by_subnet[subnet] in own:
+            raise ValueError(f"{where}: '{by_subnet[subnet]}' is its own network")
+        if not any(hop in ipaddress.ip_network(networks[name]["subnet"]) for name in own):
+            raise ValueError(f"{where}: next hop {hop} is not on any of its networks")
 
 
 def validate_topology(data):
@@ -316,6 +440,7 @@ def validate_topology(data):
                 raise ValueError(f"Router '{r_name}' volume '{vol}' must specify ':Z' for SELinux relabeling")
         for iface in r.get("interfaces", []):
             _check_inside(f"Router '{r_name}'", iface.get("ip"), iface.get("network"), networks)
+        _check_router_routes(r, networks)
 
     observer_interfaces(data)
 
@@ -330,6 +455,13 @@ def validate_topology(data):
                 f"Link between '{first}' and '{second}' is not routable: no router path "
                 f"lets either node open a connection on port {get_port(data)}"
             )
+        for sender, receiver in ((first, second), (second, first)):
+            stop = where_packet_stops(data, sender, receiver)
+            if stop:
+                raise ValueError(
+                    f"Link between '{first}' and '{second}' cannot carry packets "
+                    f"from '{sender}' to '{receiver}': they stop at {stop}"
+                )
     initial = _setting(data, "initial_infected", [])
     if not isinstance(initial, list):
         raise ValueError("[topology] initial_infected must be a list of node names")
@@ -448,7 +580,7 @@ def _node_arguments(topo, node_name):
 
 
 def generate_start_commands(topo):
-    """Generate the podman commands: networks, routers, observer, then nodes."""
+    """Generate the podman commands: networks, routers, router routes, observer, then nodes."""
     cmds = []
     exp_id = topo.get("topology", {}).get("experiment_id", "default")
 
@@ -481,7 +613,7 @@ def generate_start_commands(topo):
             r_cmd.extend(["-e", f"DIODE_DIRECTION={r['diode_direction']}"])
         for v in r.get("volumes", []):
             r_cmd.extend(["-v", v])
-        r_cmd.append(r.get("image", "boundary-router:latest"))
+        r_cmd.append(r.get("image", DEFAULT_ROUTER_IMAGE))
         cmds.append(r_cmd)
 
         for secondary in ifaces[1:]:
@@ -492,11 +624,19 @@ def generate_start_commands(topo):
                 r_name,
             ])
 
-    # 3. Observer (before the nodes, so they can register as soon as they start)
+    # 3. Router routes, once every router has all its interfaces: a next hop
+    # may be on a network the router joined second. ``replace`` overrides any
+    # route for that subnet the router inherited from a network.
+    for r in get_routers(topo):
+        for subnet, hop in router_routes(r):
+            cmds.append(["podman", "exec", r.get("name", "boundary-router"),
+                         "ip", "route", "replace", str(subnet), "via", str(hop)])
+
+    # 4. Observer (before the nodes, so they can register as soon as they start)
     if topo.get("networks"):
         cmds.extend(_observer_commands(topo))
 
-    # 4. Nodes
+    # 5. Nodes
     for node_name, node in topo.get("nodes", {}).items():
         n_cmd = [
             "podman", "run", "-d", "--pull=never",
@@ -562,6 +702,51 @@ def stop_topology(name_or_path, dry_run=False, runner=None):
     return cmds
 
 
+def log_containers(topo):
+    """Names of every container a run starts: observer, routers, then nodes."""
+    names = [OBSERVER_NAME] if topo.get("networks") else []
+    names.extend(r.get("name", "boundary-router") for r in get_routers(topo))
+    names.extend(topo.get("nodes", {}))
+    return names
+
+
+def _read_log(command):
+    # One stream, in the order the container wrote it; undecodable bytes are
+    # replaced so a log is always plain text.
+    return subprocess.run(command, check=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, errors="replace")
+
+
+def save_logs(topo, log_dir, runner=None):
+    """Write each container's ``podman logs`` to ``<log_dir>/<name>.log``.
+
+    A container that never started, or whose log cannot be read, is listed in
+    ``<log_dir>/missing.txt`` instead of failing the collection. Returns the
+    names of the missing logs.
+    """
+    log_dir = Path(log_dir)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    for stale in [*log_dir.glob("*.log"), log_dir / MISSING_LOGS]:
+        stale.unlink(missing_ok=True)
+    missing = {}
+    for name in log_containers(topo):
+        try:
+            result = (runner or _read_log)(["podman", "logs", name])
+        except (OSError, subprocess.SubprocessError) as error:
+            missing[name] = str(error) or type(error).__name__
+            continue
+        if result.returncode != 0:
+            missing[name] = (str(result.stdout or "") + str(result.stderr or "")).strip() or (
+                f"podman logs exited with {result.returncode}")
+            continue
+        (log_dir / f"{name}.log").write_text(
+            str(result.stdout or "") + str(result.stderr or ""), encoding="utf-8")
+    if missing:
+        lines = "".join(f"{name}: {reason.strip().splitlines()[-1]}\n" for name, reason in missing.items())
+        (log_dir / MISSING_LOGS).write_text(lines, encoding="utf-8")
+    return list(missing)
+
+
 def _checked(command):
     return subprocess.run(command, check=True, capture_output=True, text=True)
 
@@ -570,11 +755,13 @@ def _unchecked(command):
     return subprocess.run(command, check=False, capture_output=True, text=True)
 
 
-def run_topology(name_or_path, runner=None):
+def run_topology(name_or_path, runner=None, log_dir=None):
     """Run one whole experiment: start, wait for the observer to finish, clean up.
 
-    Returns the observer's exit code (0 means the experiment ran). Containers
-    and networks are removed on every path, including when a step fails.
+    Returns the observer's exit code (0 means the experiment ran). With
+    ``log_dir``, every container's log is saved there first (see
+    ``save_logs``). Containers and networks are removed on every path,
+    including when a step or the log collection fails.
     """
     topo = load_topology(name_or_path)
     try:
@@ -586,11 +773,25 @@ def run_topology(name_or_path, runner=None):
         except (ValueError, IndexError):
             return 1
     finally:
-        for command in generate_stop_commands(topo):
-            try:
-                (runner or _unchecked)(command)
-            except (OSError, subprocess.SubprocessError) as error:
-                print(f"Cleanup command failed: {' '.join(command)}: {error}", file=sys.stderr)
+        try:
+            if log_dir is not None:
+                _save_logs_or_warn(topo, log_dir, runner)
+        finally:
+            for command in generate_stop_commands(topo):
+                try:
+                    (runner or _unchecked)(command)
+                except (OSError, subprocess.SubprocessError) as error:
+                    print(f"Cleanup command failed: {' '.join(command)}: {error}", file=sys.stderr)
+
+
+def _save_logs_or_warn(topo, log_dir, runner):
+    try:
+        missing = save_logs(topo, log_dir, runner)
+    except OSError as error:
+        print(f"Could not save container logs to {log_dir}: {error}", file=sys.stderr)
+        return
+    if missing:
+        print(f"No log for: {', '.join(missing)} (see {Path(log_dir) / MISSING_LOGS})", file=sys.stderr)
 
 
 def status_topology(name_or_path, runner=None):
@@ -703,11 +904,12 @@ def main(argv=None):
                 for c in (
                     generate_start_commands(topo)
                     + [["podman", "wait", OBSERVER_NAME]]
+                    + [["podman", "logs", name] for name in log_containers(topo)]
                     + generate_stop_commands(topo)
                 ):
                     print(" ".join(c))
                 return 0
-            code = run_topology(args.topology)
+            code = run_topology(args.topology, log_dir=Path.home() / LOG_DIR_NAME)
             print(f"Experiment on topology '{args.topology}' finished with observer exit code {code}.")
             return code
         elif args.action == "stop":

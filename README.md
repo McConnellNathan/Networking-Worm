@@ -59,7 +59,9 @@ their `0644` mode in place.
 
 Experiment data lives in `./experiments/` in the directory you run the commands from. Each
 experiment's raw database is kept in `experiments/runs/<timestamp>/` and merged into
-`experiments/library.sqlite`. Nothing is overwritten. Use `--experiments-dir` (run) and
+`experiments/library.sqlite`. When a run records no experiment (say, a node or link never came
+up), that folder also holds `experiment-logs/`: the observer's, every router's and every node's
+log, plus `missing.txt` naming any container that left none. Nothing is overwritten. Use `--experiments-dir` (run) and
 `--library` (replay) to point somewhere else. Delete one experiment with **Delete** in the
 replay UI: its recorded history leaves the library and its raw copy is removed once no other
 experiment in the library needs it, while its analysis output in `./output/<name>/` is kept (and

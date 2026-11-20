@@ -1,0 +1,133 @@
+# Topology: This is to test creating routers
+
+[topology]
+name = "Testing2"
+description = "This is to test creating routers"
+experiment_id = "Testing2"
+links = [
+    ["A-1", "A-2"],
+    ["A-2", "A-3"],
+    ["B-1", "B-2"],
+    ["B-2", "B-3"],
+    ["C-1", "C-2"],
+    ["C-2", "C-3"],
+    ["A-1", "C-2"],
+    ["C-2", "B-3"],
+]
+infection = "flood"
+initial_infected = ["A-3"]
+duration = 120
+
+[networks.A]
+subnet = "10.0.1.0/24"
+gateway = "10.0.1.254"
+routes = ["10.0.2.0/24,10.0.1.1", "10.0.3.0/24,10.0.1.1"]
+internal = true
+
+[networks.B]
+subnet = "10.0.2.0/24"
+gateway = "10.0.2.254"
+routes = ["10.0.1.0/24,10.0.2.1", "10.0.3.0/24,10.0.2.2"]
+internal = true
+
+[networks.C]
+subnet = "10.0.3.0/24"
+gateway = "10.0.3.254"
+routes = ["10.0.1.0/24,10.0.3.1", "10.0.2.0/24,10.0.3.1"]
+internal = true
+
+[routers.router1]
+name = "router1"
+image = "boundary-router:latest"
+firewall_mode = "filter"
+allowed_ports = [8080, 5000]
+volumes = ["experiment-logs-router1:/var/log/experiment:Z"]
+interfaces = [
+    { network = "A", ip = "10.0.1.1" },
+    { network = "B", ip = "10.0.2.1" },
+]
+routes = ["10.0.3.0/24,10.0.2.2"]
+
+[routers.router2]
+name = "router2"
+image = "boundary-router:latest"
+firewall_mode = "filter"
+allowed_ports = [8080, 5000]
+volumes = ["experiment-logs-router2:/var/log/experiment:Z"]
+interfaces = [
+    { network = "B", ip = "10.0.2.2" },
+    { network = "C", ip = "10.0.3.1" },
+]
+routes = ["10.0.1.0/24,10.0.2.1"]
+
+[nodes.A-1]
+image = "experiment-node:latest"
+network = "A"
+ip = "10.0.1.10"
+hostname = "A-1"
+volumes = ["experiment-logs-A-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "A-1", EXPERIMENT_ID = "Testing2" }
+
+[nodes.A-2]
+image = "experiment-node:latest"
+network = "A"
+ip = "10.0.1.11"
+hostname = "A-2"
+volumes = ["experiment-logs-A-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "A-2", EXPERIMENT_ID = "Testing2" }
+
+[nodes.A-3]
+image = "experiment-node:latest"
+network = "A"
+ip = "10.0.1.12"
+hostname = "A-3"
+volumes = ["experiment-logs-A-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "A-3", EXPERIMENT_ID = "Testing2" }
+
+[nodes.B-1]
+image = "experiment-node:latest"
+network = "B"
+ip = "10.0.2.10"
+hostname = "B-1"
+volumes = ["experiment-logs-B-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "B-1", EXPERIMENT_ID = "Testing2" }
+
+[nodes.B-2]
+image = "experiment-node:latest"
+network = "B"
+ip = "10.0.2.11"
+hostname = "B-2"
+volumes = ["experiment-logs-B-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "B-2", EXPERIMENT_ID = "Testing2" }
+
+[nodes.B-3]
+image = "experiment-node:latest"
+network = "B"
+ip = "10.0.2.12"
+hostname = "B-3"
+volumes = ["experiment-logs-B-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "B-3", EXPERIMENT_ID = "Testing2" }
+
+[nodes.C-1]
+image = "experiment-node:latest"
+network = "C"
+ip = "10.0.3.10"
+hostname = "C-1"
+volumes = ["experiment-logs-C-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "C-1", EXPERIMENT_ID = "Testing2" }
+
+[nodes.C-2]
+image = "experiment-node:latest"
+network = "C"
+ip = "10.0.3.11"
+hostname = "C-2"
+volumes = ["experiment-logs-C-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "C-2", EXPERIMENT_ID = "Testing2" }
+
+[nodes.C-3]
+image = "experiment-node:latest"
+network = "C"
+ip = "10.0.3.12"
+hostname = "C-3"
+volumes = ["experiment-logs-C-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "C-3", EXPERIMENT_ID = "Testing2" }
