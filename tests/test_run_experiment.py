@@ -6,7 +6,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from containers.topologies import manager, picker, wizard
 from containment import run_experiment as cli
 from containment.host import orchestrator, results
 
@@ -42,18 +41,7 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setattr(orchestrator, "start_experiment_network", record("start", {"vm_name": "vm"}))
     monkeypatch.setattr(orchestrator, "wait_for_vm_off", record("wait", lambda *a, **k: state.vm_powered_off))
     monkeypatch.setattr(orchestrator, "stop_experiment_network", record("stop", {"status": "stopped"}))
-    def copy_logs(disk, dest, **kwargs):
-        if state.logs is None:
-            raise results.ResultsError("Could not copy the container logs out: disk is locked")
-        logs = dest / results.LOGS_NAME
-        logs.mkdir()
-        for name, text in state.logs.items():
-            (logs / name).write_text(text)
-        return logs
-
-    state.logs = {"observer.log": "join timeout\n"}
     monkeypatch.setattr(results, "copy_out", record("copy_out", copy_out))
-    monkeypatch.setattr(results, "copy_logs", record("copy_logs", copy_logs))
     monkeypatch.setattr(results, "merge_into_library", record("merge", lambda *a, **k: state.new_runs))
     monkeypatch.setattr(results, "summarize", lambda db, ids: [
         {"id": i, "status": "completed", "reason": "all_infected", "nodes": 4, "infected": 4,
@@ -133,14 +121,9 @@ def started_topology(host, monkeypatch):
     return seen
 
 
-def menu_names():
-    """The topologies the picker numbers: valid ones only, in discovery order."""
-    return [entry.name for entry in manager.discover_topologies()[0]]
-
-
 def test_without_topology_a_terminal_is_prompted_and_the_chosen_number_runs(host, monkeypatch, capsys):
     seen = started_topology(host, monkeypatch)
-    number = 1 + menu_names().index("segmented")
+    number = 1 + sorted(p.parent.name for p in TOPOLOGIES_DIR.glob("*/topology.toml")).index("segmented")
     assert run_without_topology(host, monkeypatch, f"{number}\n") == 0
     assert seen["topology"] == "segmented"
     out = capsys.readouterr().out
@@ -149,7 +132,7 @@ def test_without_topology_a_terminal_is_prompted_and_the_chosen_number_runs(host
 
 def test_invalid_answers_re_prompt_before_anything_is_reset(host, monkeypatch, capsys):
     seen = started_topology(host, monkeypatch)
-    flat = 1 + menu_names().index("flat")
+    flat = 1 + sorted(p.parent.name for p in TOPOLOGIES_DIR.glob("*/topology.toml")).index("flat")
     assert run_without_topology(host, monkeypatch, f"banana\n99\n{flat}\n") == 0
     assert seen["topology"] == "flat"
     assert capsys.readouterr().out.count("Enter a number from 1 to") == 2
@@ -158,30 +141,6 @@ def test_invalid_answers_re_prompt_before_anything_is_reset(host, monkeypatch, c
 def test_ending_input_at_the_prompt_touches_nothing(host, monkeypatch):
     assert run_without_topology(host, monkeypatch, "") != 0
     assert host.calls == ["require_tools"]
-
-
-def test_a_terminal_can_create_a_new_topology_and_its_name_is_chosen(monkeypatch, capsys):
-    entries = [
-        manager.TopologyEntry("flat", "Baseline", Path("/t/flat/topology.toml")),
-        manager.TopologyEntry("star", "Hub", Path("/t/star/topology.toml")),
-    ]
-    monkeypatch.setattr(manager, "discover_topologies", lambda: (entries, []))
-    monkeypatch.setattr(wizard, "run_wizard", lambda: "made-by-wizard")
-    monkeypatch.setattr("sys.stdin", FakeStdin("3\n", tty=True))
-    assert cli.choose_topology() == "made-by-wizard"
-    menu = [line for line in capsys.readouterr().out.splitlines() if line.startswith("  ")]
-    assert menu[-1] == "  3) Create a new topology"
-
-
-def test_a_cancelled_wizard_chooses_nothing(monkeypatch, capsys):
-    def cancel():
-        raise picker.NoTopologyChosen("The topology wizard was cancelled; nothing was written.")
-
-    monkeypatch.setattr(manager, "discover_topologies", lambda: ([], []))
-    monkeypatch.setattr(wizard, "run_wizard", cancel)
-    monkeypatch.setattr("sys.stdin", FakeStdin("1\n", tty=True))
-    assert cli.choose_topology() is None
-    assert "cancelled" in capsys.readouterr().err
 
 
 def test_without_topology_and_no_terminal_it_fails_listing_the_choices(host, monkeypatch, capsys):
@@ -255,33 +214,6 @@ def test_no_recorded_experiment_is_a_failure(host, capsys):
     host.new_runs = []
     assert run(host) != 0
     assert "No experiment was recorded" in capsys.readouterr().err
-
-
-def test_no_recorded_experiment_points_at_the_logs_and_names_missing_ones(host, capsys):
-    host.new_runs = []
-    host.logs = {"observer.log": "join timeout\n", "r1.log": "ok\n",
-                 results.MISSING_LOGS: "a: Error: no container with name or ID \"a\" found\n"}
-    assert run(host) != 0
-    assert host.calls[-2:] == ["merge", "copy_logs"]
-    out, err = capsys.readouterr()
-    (folder,) = (host.experiments / "runs").glob("2*")
-    assert f"Logs:     {folder / results.LOGS_NAME}" in out + err
-    assert 'No log for a: Error: no container with name or ID "a" found' in err
-
-
-def test_a_recorded_experiment_leaves_the_results_folder_without_logs(host):
-    assert run(host) == 0
-    assert "copy_logs" not in host.calls
-    (folder,) = (host.experiments / "runs").glob("2*")
-    assert not (folder / results.LOGS_NAME).exists()
-
-
-def test_logs_that_cannot_be_copied_are_a_warning_not_a_new_failure(host, capsys):
-    host.new_runs, host.logs = [], None
-    assert run(host) == 1
-    err = capsys.readouterr().err
-    assert "No experiment was recorded" in err and "disk is locked" in err
-    assert not (host.experiments / cli.UNSYNCED_MARKER).exists()
 
 
 def test_start_failure_keeps_nothing_marked_unsynced(host, monkeypatch):

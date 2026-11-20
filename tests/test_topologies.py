@@ -127,14 +127,10 @@ CURRENT_TOPOLOGIES = (
 
 class TopologyDiscoveryTests(unittest.TestCase):
     def test_discovers_every_shipped_topology_with_its_description(self):
-        # Adding a topology (by hand or with the wizard) must not break this:
-        # only invalid topologies or missing bundled ones fail it.
         found, invalid = discover_topologies()
         self.assertEqual(invalid, [])
-        names = [t.name for t in found]
-        self.assertEqual(names, sorted(names))
-        self.assertLessEqual(set(CURRENT_TOPOLOGIES), set(names))
-        flat = found[names.index("flat")]
+        self.assertEqual(tuple(t.name for t in found), CURRENT_TOPOLOGIES)
+        flat = found[CURRENT_TOPOLOGIES.index("flat")]
         self.assertEqual(flat.description, "Baseline four-node unsegmented flat internal network")
         self.assertEqual(flat.path, TOPOLOGIES_DIR / "flat" / "topology.toml")
 
