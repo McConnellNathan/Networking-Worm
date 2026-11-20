@@ -10,6 +10,12 @@ infection = "flood"
 initial_infected = ["node-a"]
 duration = 60
 
+# Flood usually infects every node within seconds, so send background messages
+# about twice as often as the node default (2-8 s) to give the run some chatter.
+[topology.background_messages]
+min_interval = 1
+max_interval = 4
+
 [networks.flat-net]
 subnet = "10.0.1.0/24"
 gateway = "10.0.1.1"
