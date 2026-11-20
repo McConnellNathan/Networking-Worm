@@ -6,6 +6,23 @@
 name = "purdue"
 description = "Hierarchical Purdue model for ICS/SCADA security with IDMZ and control cells"
 experiment_id = "purdue-experiment"
+# Messaging: port 4840 (OPC UA) passes the OT firewall, not the IDMZ firewall.
+# Seeded in the control cell, the infection climbs through the diode to
+# Level 3 and the IDMZ, and cannot reach Level 4. Control-cell nodes dial up
+# through the diode; Level 3 can never dial down.
+port = 4840
+links = [
+    ["plc-reactor-controller", "plc-cooling-pump"],
+    ["plc-cooling-pump", "safety-instrumented-sys"],
+    ["plc-reactor-controller", "scada-master-server"],
+    ["scada-master-server", "engineering-workstation"],
+    ["engineering-workstation", "plant-hmi-console"],
+    ["plant-hmi-console", "idmz-jump-host"],
+    ["idmz-jump-host", "idmz-historian-mirror"],
+    ["corp-erp-client", "corp-workstation"],
+]
+infection = "flood"
+initial_infected = ["plc-reactor-controller"]
 
 [networks.purdue-level4-enterprise]
 subnet = "10.0.40.0/24"

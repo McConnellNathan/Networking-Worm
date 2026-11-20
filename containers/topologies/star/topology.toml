@@ -6,6 +6,18 @@
 name = "star"
 description = "Hub-and-spoke star network with central monitoring hub and three branch spokes"
 experiment_id = "star-experiment"
+# Messaging: every spoke reaches the others only through the hub.
+links = [
+    ["spoke-a-1", "spoke-a-2"],
+    ["spoke-b-1", "spoke-b-2"],
+    ["spoke-c-1", "spoke-c-2"],
+    ["spoke-a-1", "hub-collector"],
+    ["spoke-b-1", "hub-collector"],
+    ["spoke-c-1", "hub-collector"],
+    ["hub-collector", "hub-auth"],
+]
+infection = "flood"
+initial_infected = ["spoke-a-1"]
 
 [networks.hub-net]
 subnet = "10.0.10.0/24"

@@ -6,6 +6,20 @@
 name = "ring"
 description = "Cyclic four-subnet ring topology with redundant router interconnection"
 experiment_id = "ring-experiment"
+# Messaging: each network's pair is linked, and the pairs form a closed ring.
+# Infection reaches the far side two ways at once.
+links = [
+    ["ring-node-1a", "ring-node-1b"],
+    ["ring-node-2a", "ring-node-2b"],
+    ["ring-node-3a", "ring-node-3b"],
+    ["ring-node-4a", "ring-node-4b"],
+    ["ring-node-1b", "ring-node-2a"],
+    ["ring-node-2b", "ring-node-3a"],
+    ["ring-node-3b", "ring-node-4a"],
+    ["ring-node-4b", "ring-node-1a"],
+]
+infection = "flood"
+initial_infected = ["ring-node-1a"]
 
 [networks.ring-net-1]
 subnet = "10.0.1.0/24"

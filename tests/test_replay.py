@@ -36,9 +36,9 @@ def test_library_option_overrides_the_default_and_options_reach_the_observer(tmp
     library.write_bytes(b"")
     seen = serve_nothing(monkeypatch)
     assert replay.main(["--library", str(library), "--http-port", "7100", "--idle-exit", "0",
-                        "--no-open-ui"]) == 0
+                        "--no-open-ui", "--output-dir", str(tmp_path / "out")]) == 0
     assert seen["argv"] == ["--db", str(library), "--report-port", "0", "--http-port", "7100",
-                            "--idle-exit", "0", "--no-open-ui"]
+                            "--idle-exit", "0", "--no-open-ui", "--output-dir", str(tmp_path / "out")]
 
 
 def test_replay_takes_any_free_ports_by_default_and_exits_after_five_idle_minutes(tmp_path, monkeypatch):
@@ -46,10 +46,11 @@ def test_replay_takes_any_free_ports_by_default_and_exits_after_five_idle_minute
     # so a forgotten replay, the observer or an editor port forward never blocks it.
     library = tmp_path / "library.sqlite"
     library.write_bytes(b"")
+    monkeypatch.chdir(tmp_path)
     seen = serve_nothing(monkeypatch)
     assert replay.main(["--library", str(library)]) == 0
     assert seen["argv"] == ["--db", str(library), "--report-port", "0", "--http-port", "0",
-                            "--idle-exit", "300"]
+                            "--idle-exit", "300", "--output-dir", str(tmp_path / "output")]
 
 
 def busy_port(argv):
@@ -108,3 +109,44 @@ def test_a_replay_started_while_the_library_is_being_cleared_says_so(tmp_path, m
     with experiment_library.try_exclusive(experiments):
         assert replay.main(["--library", str(experiments / "library.sqlite")]) == 1
     assert "being cleared" in capsys.readouterr().err
+
+
+# --- Analysis output: --output-dir reaches the observer --------------------------------
+
+
+def test_the_output_dir_defaults_to_output_under_the_current_directory(tmp_path, monkeypatch):
+    library = tmp_path / "experiments" / "library.sqlite"
+    library.parent.mkdir()
+    library.write_bytes(b"")
+    monkeypatch.chdir(tmp_path)
+    seen = serve_nothing(monkeypatch)
+    assert replay.main([]) == 0
+    assert seen["argv"][-2:] == ["--output-dir", str(tmp_path / "output")]
+
+
+def test_a_relative_output_dir_is_made_absolute_before_it_reaches_the_observer(tmp_path, monkeypatch):
+    library = tmp_path / "library.sqlite"
+    library.write_bytes(b"")
+    monkeypatch.chdir(tmp_path)
+    seen = serve_nothing(monkeypatch)
+    assert replay.main(["--library", str(library), "--output-dir", "figures"]) == 0
+    assert seen["argv"][-2:] == ["--output-dir", str(tmp_path / "figures")]
+
+
+def test_the_observer_serves_analysis_from_its_output_dir(tmp_path, monkeypatch):
+    built = {}
+
+    class Recorder:
+        def __init__(self, **kwargs):
+            built.update(kwargs)
+
+        def start(self):
+            raise KeyboardInterrupt  # stop before anything is served
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(replay.observer, "ObserverService", Recorder)
+    assert replay.observer.main(["--db", str(tmp_path / "lib.sqlite"), "--output-dir",
+                                 str(tmp_path / "out"), "--no-open-ui"]) == 0
+    assert built["output_root"] == tmp_path / "out"

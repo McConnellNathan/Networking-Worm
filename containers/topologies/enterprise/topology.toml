@@ -6,6 +6,25 @@
 name = "enterprise"
 description = "Multi-tier enterprise network with core routing, departmental VLANs, and filtered datacenter"
 experiment_id = "enterprise-experiment"
+# Messaging: the default port 5000 crosses the open campus core but not the
+# datacenter firewall. Infection seeded at an HR desktop covers the campus and
+# the backbone; the datacenter nodes can only be linked to each other.
+links = [
+    ["hr-desktop-1", "hr-desktop-2"],
+    ["hr-desktop-2", "hr-printer"],
+    ["hr-desktop-1", "dev-workstation-1"],
+    ["dev-workstation-1", "dev-workstation-2"],
+    ["dev-workstation-2", "dev-build-agent"],
+    ["dev-build-agent", "ad-domain-controller"],
+    ["ad-domain-controller", "dns-mail-relay"],
+    ["ad-domain-controller", "fileshare-nas"],
+    ["ad-domain-controller", "noc-monitor"],
+    ["noc-monitor", "siem-collector"],
+    ["prod-db-primary", "prod-db-replica"],
+    ["prod-db-primary", "prod-api-server"],
+]
+infection = "flood"
+initial_infected = ["hr-desktop-1"]
 
 [networks.corp-backbone]
 subnet = "10.0.100.0/24"

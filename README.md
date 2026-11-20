@@ -101,6 +101,15 @@ python3 -m analysis <experiment-id-or-name> [--force]   # --library PATH, --outp
 A failed analysis is reported with that command but does not fail the experiment: its recorded
 history is already in the library.
 
+`make replays` shows the same output in an **Analysis** panel under each replay: the figures as
+images, the summary table, and download links for the `.pdf` and `.tex` files. An experiment with no
+output yet gets it written on first view (a spinner shows meanwhile); without matplotlib the panel
+says how to install it. `python3 replay.py --output-dir PATH` reads and writes another output root
+(default `./output`). The panel's files come from two read-only, loopback-only routes:
+`GET /api/experiments/<id>/analysis` (the manifest plus its folder's `slug`) and
+`GET /output/<slug>/<file>`, which serves only files that folder's manifest lists, never a path
+with `..`, a `/` inside a segment, or a symlink leading out of the output root.
+
 The analysis needs **matplotlib**, the project's only third-party Python package. `make setup`
 installs it (`python3-matplotlib`). To install it on its own:
 

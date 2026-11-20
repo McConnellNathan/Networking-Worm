@@ -2,10 +2,12 @@
 """Replay every past experiment in the observer UI.
 
 Reads ./experiments/library.sqlite in the directory you run it from, the
-same place containment/run_experiment.py writes to by default.
+same place containment/run_experiment.py writes to by default. The Analysis
+panel shows, and on first view writes, each experiment's graphs and tables
+under --output-dir (default ./output, also in the directory you run it from).
 
 Usage:
-  python3 replay.py [--library PATH] [--http-port PORT] [--idle-exit SECONDS]
+  python3 replay.py [--library PATH] [--output-dir PATH] [--http-port PORT] [--idle-exit SECONDS]
   make replays
 
 Stops on the UI's Exit button, Ctrl-C, or after --idle-exit seconds (default
@@ -19,6 +21,7 @@ import sys
 from pathlib import Path
 
 import experiment_library
+import experiment_names
 import observer
 
 # The UI polls every second while open; a hidden browser tab may poll only once a
@@ -42,9 +45,13 @@ def main(argv=None):
                         help="UI port (default 0 = any free port)")
     parser.add_argument("--idle-exit", type=int, default=DEFAULT_IDLE_EXIT, metavar="SECONDS",
                         help="Exit after this long with no UI open (default 300; 0 = never)")
+    parser.add_argument("--output-dir", type=Path, default=None,
+                        help="Analysis output root (default: ./output)")
     parser.add_argument("--no-open-ui", action="store_true")
     args = parser.parse_args(argv)
     args.library = args.library.absolute()
+    output_dir = args.output_dir if args.output_dir is not None else experiment_names.default_output_root()
+    args.output_dir = output_dir.absolute()
     if not args.library.is_file():
         return _no_experiments(args.library)
     try:
@@ -71,6 +78,7 @@ def _serve(args):
                  "--http-port", str(args.http_port), "--idle-exit", str(args.idle_exit)]
     if args.no_open_ui:
         forwarded.append("--no-open-ui")
+    forwarded += ["--output-dir", str(args.output_dir)]
     try:
         return observer.main(forwarded)
     except OSError as exc:
