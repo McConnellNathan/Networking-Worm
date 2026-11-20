@@ -6,6 +6,7 @@ needs matplotlib (see the README's "Analysis output" section).
 """
 
 from analysis.history import AnalysisError, ExperimentHistory, load_experiment
-from analysis.output import generate
+from analysis.output import ANALYSIS_VERSION, generate, is_current
 
-__all__ = ["AnalysisError", "ExperimentHistory", "generate", "load_experiment"]
+__all__ = ["ANALYSIS_VERSION", "AnalysisError", "ExperimentHistory", "generate", "is_current",
+           "load_experiment"]

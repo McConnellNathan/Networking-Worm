@@ -77,6 +77,7 @@
     .analysis-figure figcaption { color:#3a4a5c; text-align:center; text-transform:capitalize; }
     .analysis-summary { border-collapse:collapse; font-size:13px; max-width:640px; }
     .analysis-summary th, .analysis-summary td { text-align:left; padding:5px 12px; border-bottom:1px solid #243a52; overflow-wrap:anywhere; }
+    .analysis-growth-models { max-width:none; margin-top:14px; }
     .analysis-summary thead th { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.08em; }
     .analysis-downloads { display:flex; flex-wrap:wrap; gap:8px 16px; margin:0; padding:0; list-style:none; font-size:13px; }
     .analysis-downloads a { color:var(--cyan); }
@@ -528,6 +529,14 @@
         const response=await fetch(outputUrl(slug,'summary.json'));
         if (!response.ok) throw Error('the summary table could not be read');
         parts.push(summaryTable(await response.json()));
+      }
+      // The growth model table has the summary's columns/rows shape, so it is built the same way.
+      if (files.includes('growth_models.json')) {
+        const response=await fetch(outputUrl(slug,'growth_models.json'));
+        if (!response.ok) throw Error('the growth model table could not be read');
+        const table=summaryTable(await response.json());
+        table.className+=' analysis-growth-models';
+        parts.push(table);
       }
       const figures=makeElement('div','analysis-figures');
       files.filter(file=>file.endsWith('.png')).forEach(file=>{

@@ -1,4 +1,8 @@
-"""The summary table as LaTeX (tabular + booktabs), JSON and an HTML fragment."""
+"""The summary and growth model tables as LaTeX (tabular + booktabs), JSON and HTML fragments.
+
+Both JSON files share one shape, ``{"columns", "rows", "metrics"}``, so the UI
+renders them alike. JSON is strict: an undefined number is ``null``, never NaN.
+"""
 
 import html
 import json
@@ -18,7 +22,11 @@ _LATEX_SPECIAL = {
     "~": r"\textasciitilde{}",
     "^": r"\textasciicircum{}",
     series.NOT_REACHED: "---",  # an em dash without needing a Unicode font
+    "≥": r"$\geq$",
+    "²": r"\textsuperscript{2}",
+    "τ": r"$\tau$",
 }
+_EQUATION = series.GROWTH_COLUMNS.index("Equation")
 
 
 def latex_escape(text):
@@ -26,40 +34,71 @@ def latex_escape(text):
     return "".join(_LATEX_SPECIAL.get(char, char) for char in str(text))
 
 
-def summary_tex(history):
-    """A ``tabular`` for ``\\input``; it needs ``\\usepackage{booktabs}``."""
+def _tex(comment, header, rows, columns, raw=()):
+    """A booktabs ``tabular``; cells are escaped except the header and ``$...$`` math in ``raw`` columns."""
     lines = [
-        "% Summary of experiment " + latex_escape(history.run_id) + "; needs \\usepackage{booktabs}",
-        r"\begin{tabular}{ll}",
+        f"% {comment}; needs \\usepackage{{booktabs}}",
+        rf"\begin{{tabular}}{{{columns}}}",
         r"\toprule",
-        " & ".join(latex_escape(cell) for cell in HEADER) + r" \\",
+        " & ".join(header) + r" \\",
         r"\midrule",
     ]
-    lines += [f"{latex_escape(label)} & {latex_escape(value)} \\\\"
-              for label, value in series.summary_rows(history)]
+    lines += [" & ".join(cell if index in raw and cell.startswith("$") else latex_escape(cell)
+                         for index, cell in enumerate(row)) + r" \\" for row in rows]
     lines += [r"\bottomrule", r"\end{tabular}", ""]
     return "\n".join(lines)
 
 
-def summary_json(history):
-    """The display rows for the UI, plus the raw numbers behind them."""
-    return json.dumps({
-        "columns": list(HEADER),
-        "rows": [list(row) for row in series.summary_rows(history)],
-        "metrics": series.summary_metrics(history),
-    }, indent=2, sort_keys=True) + "\n"
+def _json(columns, rows, metrics):
+    return json.dumps({"columns": list(columns), "rows": [list(row) for row in rows],
+                       "metrics": metrics}, indent=2, sort_keys=True, allow_nan=False) + "\n"
 
 
-def summary_html(history):
-    """A ``<table>`` fragment for the UI; every value is HTML-escaped."""
-    head = "".join(f"<th>{html.escape(cell)}</th>" for cell in HEADER)
+def _html(css_class, header, rows):
+    """A ``<table>`` fragment; the first cell of each row is its heading; all HTML-escaped."""
+    head = "".join(f"<th>{html.escape(cell)}</th>" for cell in header)
     body = "\n".join(
-        f"    <tr><th scope=\"row\">{html.escape(label)}</th><td>{html.escape(value)}</td></tr>"
-        for label, value in series.summary_rows(history)
+        f"    <tr><th scope=\"row\">{html.escape(label)}</th>"
+        + "".join(f"<td>{html.escape(value)}</td>" for value in values) + "</tr>"
+        for label, *values in rows
     )
     return (
-        "<table class=\"analysis-summary\">\n"
+        f"<table class=\"{css_class}\">\n"
         f"  <thead><tr>{head}</tr></thead>\n"
         f"  <tbody>\n{body}\n  </tbody>\n"
         "</table>\n"
     )
+
+
+def summary_tex(history):
+    """A ``tabular`` for ``\\input``; it needs ``\\usepackage{booktabs}``."""
+    return _tex("Summary of experiment " + latex_escape(history.run_id),
+                [latex_escape(cell) for cell in HEADER], series.summary_rows(history), "ll")
+
+
+def summary_json(history):
+    """The display rows for the UI, plus the raw numbers behind them."""
+    return _json(HEADER, series.summary_rows(history), series.summary_metrics(history))
+
+
+def summary_html(history):
+    """A ``<table>`` fragment for the UI; every value is HTML-escaped."""
+    return _html("analysis-summary", HEADER, series.summary_rows(history))
+
+
+def growth_models_tex(history):
+    """The growth model table as a ``tabular``; equations are LaTeX math."""
+    return _tex("Growth models fitted to experiment " + latex_escape(history.run_id),
+                [latex_escape(cell) for cell in series.GROWTH_COLUMNS],
+                series.growth_rows(history, latex=True), "lllrr", raw=(_EQUATION,))
+
+
+def growth_models_json(history):
+    """The growth model rows for the UI, plus the raw fit numbers (``metrics``)."""
+    metrics = series.growth_metrics(history)
+    return _json(series.GROWTH_COLUMNS, series.growth_rows(history), metrics)
+
+
+def growth_models_html(history):
+    """The growth model table as a ``<table>`` fragment; every value is HTML-escaped."""
+    return _html("analysis-growth-models", series.GROWTH_COLUMNS, series.growth_rows(history))

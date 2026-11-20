@@ -1248,13 +1248,15 @@ class ObserverService:
         """Experiment ``run_id``'s analysis manifest, plus the ``slug`` of its output folder.
 
         Writes the output first (``analysis.generate``, keeping files already
-        there) when the manifest or a file it lists is missing or the manifest is
-        unreadable. A folder whose manifest names another experiment is never
+        there) when the manifest or a file it lists is missing, and rewrites all
+        of it when the manifest is from an older analysis version
+        (``analysis.is_current``). A folder whose manifest names another
+        experiment, or cannot be read so its owner cannot be checked, is never
         written into (ADR 0006: a kept output folder is that experiment's own).
         Rename takes the same lock, so the folder cannot move mid-generation.
         Raises ``experiment_names.UnknownExperiment``,
         ``experiment_names.NameRejected`` (folder held by another experiment) or
-        ``analysis.AnalysisError`` (matplotlib missing, library unreadable).
+        ``analysis.AnalysisError`` (matplotlib missing, library or manifest unreadable).
         """
         import analysis  # imported here: analysis.history imports this module
 
@@ -1265,10 +1267,12 @@ class ObserverService:
                 raise experiment_names.NameRejected(
                     f"the output folder {folder.name!r} holds another experiment's analysis; "
                     "rename this experiment to give it a folder of its own")
-            if manifest is None or not is_complete(manifest, folder):
+            if manifest is None or not analysis.is_current(manifest) or not is_complete(manifest, folder):
+                # generate rewrites every file of output from an older analysis version.
                 analysis.generate(self.db_path, run_id, output_root=self.output_root)
                 manifest = load_analysis_manifest(folder)
-                if manifest is None or manifest.get("run_id") != run_id or not is_complete(manifest, folder):
+                if (manifest is None or manifest.get("run_id") != run_id
+                        or not analysis.is_current(manifest) or not is_complete(manifest, folder)):
                     raise analysis.AnalysisError(f"no complete analysis output in {folder}")
         return {**manifest, "slug": folder.name}
 

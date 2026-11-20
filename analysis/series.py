@@ -1,9 +1,11 @@
 """Plottable series and the summary table, derived from an ``ExperimentHistory``.
 
-Stdlib only. Times are seconds since the experiment started.
+Stdlib only at import: the growth models (``analysis.growth``) need NumPy and are
+imported when first used. Times are seconds since the experiment started.
 """
 
 import math
+import weakref
 from datetime import datetime
 
 NOT_REACHED = "—"
@@ -115,6 +117,7 @@ def summary_metrics(history):
         "end_reason": history.end_reason,
         "time_to_50_percent": history.time_to_infected(0.5),
         "time_to_100_percent": history.time_to_infected(1.0),
+        **growth_metrics(history),
     }
 
 
@@ -135,4 +138,97 @@ def summary_rows(history):
         ("End reason", metrics["end_reason"] or "unknown"),
         ("Time to 50% infected (s)", _seconds(metrics["time_to_50_percent"])),
         ("Time to 100% infected (s)", _seconds(metrics["time_to_100_percent"])),
+        ("Best-fitting growth model", _model_label(metrics["best_growth_model"])),
     ]
+
+
+# --- growth models ------------------------------------------------------------
+
+GROWTH_COLUMNS = ("Model", "Status", "Equation", "R²", "Adjusted R²")
+
+
+def growth_observations(history):
+    """``(taus, counts)``: one point per first infection, for fitting the growth models.
+
+    ``taus`` are seconds since the earliest seeded infection (a node infected by
+    the observer's start command), or since the first infection when no seed was
+    recorded; ``counts`` are 1 … n. Unlike ``infection_curve`` there is no
+    ``(0, 0)`` start point and no end-of-experiment padding.
+    """
+    first = history.first_infections()
+    origin = growth_origin(history)
+    return [moment - origin for moment, _ in first], list(range(1, len(first) + 1))
+
+
+def growth_origin(history):
+    """Seconds since the start of τ = 0 (the earliest seeded infection), or ``None``."""
+    first = history.first_infections()
+    seeds = set(history.initially_infected)
+    seeded = [moment for moment, node in first if node in seeds]
+    return min(seeded) if seeded else (first[0][0] if first else None)
+
+
+# id(history) -> (weak reference to it, its fits). The history is frozen but holds lists, so it
+# cannot be hashed; the weak reference proves the id still names the same object and drops the
+# entry when the history is freed.
+_FITS = {}
+
+
+def growth_fits(history):
+    """``{model: analysis.growth.Fit}`` for this experiment; needs NumPy.
+
+    Fitted once per history object: the figure, the summary and the growth
+    tables all reuse it. Treat the result as read-only.
+    """
+    key = id(history)
+    entry = _FITS.get(key)
+    if entry is not None and entry[0]() is history:
+        return entry[1]
+    from analysis import growth
+
+    taus, counts = growth_observations(history)
+    fits = growth.fit_growth_models(taus, counts, nodes=history.node_count)
+
+    def forget(ref):
+        if _FITS.get(key, (None,))[0] is ref:
+            del _FITS[key]
+    _FITS[key] = (weakref.ref(history, forget), fits)
+    return fits
+
+
+def growth_metrics(history):
+    """``{"best_growth_model": name or None, "growth": {model: {...}}}`` for the summary."""
+    from analysis import growth
+
+    fits = growth_fits(history)
+    return {"best_growth_model": growth.best_model(fits), "growth": growth.metrics(fits)}
+
+
+def _model_label(model):
+    from analysis import growth
+
+    return NOT_REACHED if model is None else growth.LABELS[model]
+
+
+def _ratio(value):
+    return NOT_REACHED if value is None else f"{value:.4f}"
+
+
+def growth_rows(history, latex=False):
+    """The growth model table as display strings, one row per model, ``GROWTH_COLUMNS`` wide.
+
+    With ``latex`` the equation is LaTeX math (``$...$``); every other cell is plain text.
+    """
+    from analysis import growth
+
+    fits = growth_fits(history)
+    best = growth.best_model(fits)
+    rows = []
+    for model, fit in fits.items():
+        if not fit.fitted:
+            status = f"{growth.NOT_FITTED}: {fit.reason}"
+        else:
+            status = growth.FITTED + (" (best fit)" if model == best else "")
+        rows.append((fit.label, status, fit.equation(latex=latex) or NOT_REACHED,
+                     _ratio(fit.r2), _ratio(fit.adj_r2)))
+    return rows
