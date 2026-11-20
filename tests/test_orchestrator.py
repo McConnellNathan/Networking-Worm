@@ -459,6 +459,63 @@ min_disk_gb = 1
         self.assertEqual(seen, [b"clean gold bytes"])
         self.assertEqual(gold.read_bytes(), b"reprovisioned bytes")
 
+    def test_auto_provision_vm_records_inputs_so_the_new_gold_snapshot_is_current(self):
+        runner, _ = self.provision_runner()
+        with (
+            patch("sys.stdout"),
+            patch.object(vm.ProjectVMManager, "get_domain", return_value=None),
+        ):
+            orchestrator.auto_provision_vm(config_path=self.config_path, runner=runner)
+        self.assertEqual(orchestrator.provisioning_state(self.config_path), ("current", []))
+
+    def test_edit_during_provisioning_leaves_the_gold_snapshot_stale(self):
+        """The fingerprint is taken before the slow build, so an edit made while it
+        runs is not baked in and is picked up by the next `make experiment`."""
+        repo = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in orchestrator.AGENT_SOURCES:
+            (repo / name).write_text("code", encoding="utf-8")
+        host_runner, _ = self.provision_runner()
+
+        def runner(cmd, **kwargs):
+            if "build" in cmd:
+                (repo / "node.py").write_text("edited mid-build", encoding="utf-8")
+            return host_runner(cmd, **kwargs)
+
+        with (
+            patch("sys.stdout"),
+            patch.object(orchestrator, "REPO_ROOT", repo),
+            patch.object(vm.ProjectVMManager, "get_domain", return_value=None),
+        ):
+            orchestrator.auto_provision_vm(config_path=self.config_path, runner=runner)
+        self.assertEqual(orchestrator.provisioning_state(self.config_path, repo_root=repo), ("stale", ["node.py"]))
+
+    def test_failed_reprovision_does_not_leave_the_old_gold_snapshot_current(self):
+        """A failed provision must not keep a receipt saying the old gold matches."""
+        gold = orchestrator.get_gold_disk_path(self.target_disk, "fedora-server")
+        gold.write_bytes(b"old gold")
+        orchestrator.save_inputs_receipt(self.target_disk, "fedora-server",
+                                         orchestrator.fingerprint_inputs(orchestrator.REPO_ROOT))
+        self.assertEqual(orchestrator.provisioning_state(self.config_path), ("current", []))
+        runner, _ = self.provision_runner("virt-customize")
+        self.mock_domain.isActive.return_value = False
+        with (
+            patch("sys.stdout"),
+            patch.object(vm.ProjectVMManager, "get_domain", return_value=self.mock_domain),
+        ):
+            with self.assertRaises(subprocess.CalledProcessError):
+                orchestrator.auto_provision_vm(config_path=self.config_path, runner=runner)
+        self.assertEqual(orchestrator.provisioning_state(self.config_path)[0], "stale")
+
+    def test_gold_snapshot_made_outside_auto_provision_is_stale(self):
+        """The manual provisioning-mode finish and --mark-provisioned snapshot a disk
+        whose baked-in code is unknown, so an old receipt must not vouch for it."""
+        orchestrator.get_gold_disk_path(self.target_disk, "fedora-server").write_bytes(b"old gold")
+        orchestrator.save_inputs_receipt(self.target_disk, "fedora-server",
+                                         orchestrator.fingerprint_inputs(orchestrator.REPO_ROOT))
+        orchestrator.mark_provisioning_complete(self.target_disk, "fedora-server", create_gold_snapshot=True)
+        self.assertEqual(orchestrator.provisioning_state(self.config_path),
+                         ("stale", ["(no fingerprint recorded)"]))
+
     def test_is_provisioned_checks_gold_snapshot_without_libvirt(self):
         self.assertFalse(orchestrator.is_provisioned(self.config_path))
         # The marker alone is not enough: reset recreates a blank disk without gold.
@@ -549,6 +606,123 @@ min_disk_gb = 1
             self.assertIn("YES (Active)", output)
             self.assertIn("VERIFIED (0 external NICs)", output)
             mock_status.assert_called_once()
+
+
+def write_tree(root, files):
+    for rel, data in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+
+class ProvisioningInputsTests(unittest.TestCase):
+    """The fingerprint of what provisioning bakes into the gold snapshot."""
+
+    def setUp(self):
+        self.repo = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        write_tree(self.repo, {
+            **{name: b"code" for name in orchestrator.AGENT_SOURCES if "." in name},
+            "protocol/messages.py": b"proto",
+            "infections/basic.py": b"infection",
+            "containers/node/Containerfile": b"FROM fedora",
+            "containers/topologies/manager.py": b"manager",
+            "containers/topologies/flat.toml": b"[topology]",
+            "containers/topologies/segmented/segmented.toml": b"[topology]",
+            "containment/guest/guest_control.py": b"guest",
+            "containment/host/vm.py": b"host-side, not baked in",
+            "README.md": b"docs",
+        })
+
+    def test_fingerprint_covers_baked_in_files_only(self):
+        fingerprint = orchestrator.fingerprint_inputs(self.repo)
+        self.assertEqual(sorted(fingerprint), [
+            "containers/node/Containerfile",
+            "containers/topologies/manager.py",
+            "containment/guest/guest_control.py",
+            "experiment_library.py",
+            "experiment_names.py",
+            "infections/basic.py",
+            "node.py",
+            "observer.py",
+            "observer_ui.html",
+            "protocol/messages.py",
+        ])
+        # Known-good SHA-256 of b"code".
+        self.assertEqual(fingerprint["node.py"],
+                         "5694d08a2e53ffcae0c3103e5ad6f6076abd960eb1f8a56577040bc1028f702b")
+
+    def test_fingerprint_ignores_bytecode_caches(self):
+        before = orchestrator.fingerprint_inputs(self.repo)
+        write_tree(self.repo, {
+            "protocol/__pycache__/messages.cpython-314.pyc": b"bytecode",
+            "containers/stray.pyc": b"bytecode",
+        })
+        self.assertEqual(orchestrator.fingerprint_inputs(self.repo), before)
+
+    def test_fingerprint_is_stable_and_changes_on_edit(self):
+        before = orchestrator.fingerprint_inputs(self.repo)
+        self.assertEqual(orchestrator.fingerprint_inputs(self.repo), before)
+        (self.repo / "node.py").write_bytes(b"code # comment")
+        after = orchestrator.fingerprint_inputs(self.repo)
+        self.assertNotEqual(after["node.py"], before["node.py"])
+        self.assertEqual({k for k in after if after[k] != before[k]}, {"node.py"})
+
+    def make_storage(self):
+        storage = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        config = storage / "vm.toml"
+        config.write_text(f"""
+[vm]
+name = "fedora-server"
+memory_mb = 2048
+vcpus = 2
+disk_size_gb = 30
+base_image_path = "{storage / 'base.qcow2'}"
+storage_dir = "{storage}"
+
+[preflight]
+min_disk_gb = 1
+""", encoding="utf-8")
+        target_disk = storage / "fedora-server.qcow2"
+        return config, target_disk
+
+    def state(self, config):
+        return orchestrator.provisioning_state(config, repo_root=self.repo)
+
+    def test_provisioning_state_is_missing_without_a_gold_snapshot(self):
+        config, target_disk = self.make_storage()
+        orchestrator.save_inputs_receipt(target_disk, "fedora-server", orchestrator.fingerprint_inputs(self.repo))
+        self.assertEqual(self.state(config), ("missing", []))
+
+    def test_gold_snapshot_without_receipt_is_stale(self):
+        """A gold snapshot provisioned before fingerprints existed is rebuilt once."""
+        config, target_disk = self.make_storage()
+        orchestrator.get_gold_disk_path(target_disk, "fedora-server").write_bytes(b"gold")
+        self.assertEqual(self.state(config), ("stale", ["(no fingerprint recorded)"]))
+
+    def test_gold_snapshot_with_unreadable_receipt_is_stale(self):
+        config, target_disk = self.make_storage()
+        orchestrator.get_gold_disk_path(target_disk, "fedora-server").write_bytes(b"gold")
+        receipt = orchestrator.get_inputs_receipt_path(target_disk, "fedora-server")
+        for content in ("not json", "[1, 2]", '{"files": "nope"}'):
+            with self.subTest(content=content):
+                receipt.write_text(content, encoding="utf-8")
+                self.assertEqual(self.state(config), ("stale", ["(no fingerprint recorded)"]))
+
+    def test_gold_snapshot_is_current_until_a_baked_in_file_changes(self):
+        config, target_disk = self.make_storage()
+        orchestrator.get_gold_disk_path(target_disk, "fedora-server").write_bytes(b"gold")
+        orchestrator.save_inputs_receipt(target_disk, "fedora-server", orchestrator.fingerprint_inputs(self.repo))
+        self.assertEqual(self.state(config), ("current", []))
+
+        # Topology TOMLs and host-side code are not baked in.
+        (self.repo / "containers/topologies/flat.toml").write_bytes(b"[topology] # edited")
+        (self.repo / "containment/host/vm.py").write_bytes(b"edited")
+        self.assertEqual(self.state(config), ("current", []))
+
+        (self.repo / "node.py").write_bytes(b"edited")
+        (self.repo / "infections/basic.py").unlink()
+        write_tree(self.repo, {"protocol/new.py": b"new"})
+        self.assertEqual(self.state(config), ("stale", ["infections/basic.py", "node.py", "protocol/new.py"]))
 
 
 if __name__ == "__main__":

@@ -18,7 +18,8 @@ The goal of this project is to model and analyze network worm propagation dynami
 ```bash
 # Run one whole experiment in the isolated VM with no person involved.
 # Resets the VM to the gold snapshot, verifies isolation, runs, then copies the results out.
-# On a new machine it first runs `make setup` and `make provision` (disable with AUTO_SETUP=0).
+# On a new machine it first runs `make setup` and `make provision`, and it re-provisions
+# whenever code baked into the VM has changed (disable both with AUTO_SETUP=0).
 make experiment                     # asks which topology under containers/topologies/ to run
 make experiment TOPOLOGY=segmented  # or name one (a folder name or a path to a topology TOML)
 
@@ -70,11 +71,14 @@ A replay stops when you click **Exit** in the UI, press Ctrl-C, or leave it for 
 browser window open (`--idle-exit SECONDS`, `0` = never). It serves the UI on any free port,
 prints the address and opens it; `--http-port PORT` pins a fixed port instead.
 
-The host needs the libguestfs tools (`virt-copy-out`, `virt-customize`) and Podman. After changing
-`node.py`, `observer.py`, `experiment_names.py`, `experiment_library.py`, `protocol/` or
-`infections/`, re-provision the VM
-(`make provision`), because the code is baked into the node image and every experiment
-starts from the gold snapshot.
+The host needs the libguestfs tools (`virt-copy-out`, `virt-customize`) and Podman. Every
+experiment starts from the gold snapshot, which bakes in `node.py`, `observer.py`,
+`experiment_names.py`, `experiment_library.py`, `observer_ui.html`, `protocol/`, `infections/`,
+`containers/` and `containment/guest/`. A SHA-256 fingerprint of those files is saved with the
+snapshot, and `make experiment` re-provisions automatically (listing what changed) when any of
+them differs; with `AUTO_SETUP=0` it stops and asks you to run `make provision`. Topology TOMLs
+are uploaded before every boot and host-side code (`containment/host/`, `run_experiment.py`, …)
+runs on the host, so editing those needs no re-provision.
 
 ### Analysis output
 
