@@ -64,7 +64,7 @@ def test_exponential_data_recovers_its_scale_and_rate():
     assert growth.best_model(fits) == "exponential"
 
 
-def test_logistic_data_recovers_its_rate_and_inflection_with_n_fixed():
+def test_logistic_data_recovers_its_capacity_rate_and_inflection():
     # I = 40 / (1 + exp(−0.8(τ − 6))): I = k at τ = 6 − ln(40/k − 1)/0.8.
     nodes = 40
     counts = list(range(1, nodes))
@@ -74,10 +74,33 @@ def test_logistic_data_recovers_its_rate_and_inflection_with_n_fixed():
 
     logistic = fits["logistic"]
     assert logistic.status == "fitted"
+    assert logistic.parameters["N"] == pytest.approx(40.0, rel=1e-6)
     assert logistic.parameters["r"] == pytest.approx(0.8, rel=1e-6)
     assert logistic.parameters["tau0"] == pytest.approx(6.0, rel=1e-6)
-    assert set(logistic.parameters) == {"r", "tau0"}, "N is fixed, never fitted"
+    assert set(logistic.parameters) == {"N", "r", "tau0"}
     assert growth.best_model(fits) == "logistic"
+
+
+def test_logistic_capacity_is_free_and_may_differ_from_the_node_count():
+    # The curve levels off at N = 30 although the experiment has 40 nodes.
+    capacity = 30.0
+    counts = list(range(1, 30))
+    taus = _times_for(lambda k: 5 - math.log(capacity / k - 1) / 0.6, counts)
+
+    logistic = growth.fit_growth_models(taus, counts, nodes=40)["logistic"]
+
+    assert logistic.status == "fitted"
+    assert logistic.parameters["N"] == pytest.approx(30.0, rel=1e-5)
+    assert logistic.parameters["r"] == pytest.approx(0.6, rel=1e-5)
+    assert logistic.parameters["tau0"] == pytest.approx(5.0, rel=1e-5)
+    assert "30" in logistic.equation()
+
+
+def test_the_logistic_needs_five_points_for_its_three_parameters():
+    fits = growth.fit_growth_models([0.0, 1.0, 2.0, 3.0], [1, 2, 3, 4], nodes=10)
+
+    assert fits["logistic"].status == "not fitted"
+    assert fits["logistic"].reason == "needs ≥ 5 infections"
 
 
 def test_a_large_time_offset_still_recovers_the_parameters_in_original_time():
@@ -137,7 +160,7 @@ def test_all_simultaneous_infections_have_zero_time_variance():
 
 def test_a_logistic_without_points_below_n_has_no_initial_guess():
     # Every count reaches N, so logit(I/N) is undefined everywhere.
-    fits = growth.fit_growth_models([0.0, 1.0, 2.0, 3.0], [4, 4, 4, 4], nodes=4)
+    fits = growth.fit_growth_models([0.0, 1.0, 2.0, 3.0, 4.0], [4, 4, 4, 4, 4], nodes=4)
 
     assert fits["logistic"].status == "not fitted"
     assert "initial guess" in fits["logistic"].reason

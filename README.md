@@ -143,7 +143,7 @@ infected) are included. The step plot's (0, 0) start point and end-of-experiment
 | Linear | `a·τ + b` | `dI/dτ = a` | a, b (2) |
 | Quadratic | `a·τ² + b·τ + c` | `dI/dτ = 2a·τ + b` | a, b, c (3) |
 | Exponential | `a·exp(r·τ)` | `dI/dτ = r·I` | a, r (2) |
-| Logistic (SI) | `N / (1 + exp(−r·(τ − τ₀)))` | `dI/dτ = r·I·(1 − I/N)` | r, τ₀ (2) |
+| Logistic (SI) | `N / (1 + exp(−r·(τ − τ₀)))` | `dI/dτ = r·I·(1 − I/N)` | N, r, τ₀ (3) |
 
 Assumptions:
 
@@ -151,9 +151,10 @@ Assumptions:
   started, so start-up time does not count as growth. (With no seeded infection recorded, it
   is the first infection.) The figure draws each model over the observed span, shifted back
   onto the "time since start" axis.
-- **Fixed N**: the logistic N is the experiment's node count. It is not fitted.
-- **Minimum points**: adjusted R² needs n ≥ p + 2 infections, so 4 for the linear,
-  exponential and logistic models and 5 for the quadratic. A model with fewer is shown as
+- **Fitted N**: the logistic N is a fitted parameter, so it can settle below or above the
+  experiment's node count. The node count only seeds the initial guess.
+- **Minimum points**: adjusted R² needs n ≥ p + 2 infections, so 4 for the linear and
+  exponential models, and 5 for the quadratic and logistic. A model with fewer is shown as
   *not fitted (needs ≥ k infections)*. So is a model whose infections all happened at the
   same moment, or whose fit is singular or does not converge, with the reason given. A
   model that was not fitted is left out of the plot and the ranking. Every file is still
@@ -163,7 +164,7 @@ How the fits are made (NumPy only, no SciPy): time is normalised, `z = (τ − m
 and every least-squares problem is solved with `numpy.linalg.lstsq`, never by forming the
 normal equations or a matrix inverse. The linear and quadratic models are a direct fit. The
 exponential and logistic models start from a linearised guess (`ln I` against τ, or
-`logit(I/N)` against τ using only the points with 0 < I < N). They are then refined by
+`logit(I/N)` against τ using only the points with 0 < I < N, with N the node count). They are then refined by
 Gauss–Newton on the raw counts, with step halving, an iteration cap of 100 and a relative
 step tolerance of 10⁻¹⁰. Parameters are reported in original time.
 
@@ -186,7 +187,7 @@ or `Infinity`:
 | `best_growth_model` | `linear`, `quadratic`, `exponential`, `logistic` or `null` |
 | `growth.<model>.status` | `fitted` or `not fitted` |
 | `growth.<model>.reason` | Why it was not fitted, or `null` |
-| `growth.<model>.parameters` | The fitted parameters in original time (`a`, `b`, `c`, `r`, `tau0`) |
+| `growth.<model>.parameters` | The fitted parameters in original time (`a`, `b`, `c`, `r`, `N`, `tau0`) |
 | `growth.<model>.r2`, `.adj_r2` | R² and adjusted R² on raw counts |
 
 A good fit describes the observed curve. It does not show that the model's mechanism is how

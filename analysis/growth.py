@@ -10,7 +10,7 @@ Model      I(τ)                             Fitted parameters
 linear     a·τ + b                          a, b
 quadratic  a·τ² + b·τ + c                   a, b, c
 exponential a·exp(r·τ)                      a, r
-logistic   N / (1 + exp(−r·(τ − τ₀)))       r, τ₀ (N is fixed)
+logistic   N / (1 + exp(−r·(τ − τ₀)))       N, r, τ₀
 ========== ================================ ==================
 
 Every fit works on normalised time ``z = (τ − mean τ) / std τ`` and solves with
@@ -28,7 +28,7 @@ MODELS = ("linear", "quadratic", "exponential", "logistic")
 LABELS = {"linear": "Linear", "quadratic": "Quadratic", "exponential": "Exponential",
           "logistic": "Logistic (SI)"}
 PARAMETERS = {"linear": ("a", "b"), "quadratic": ("a", "b", "c"), "exponential": ("a", "r"),
-              "logistic": ("r", "tau0")}
+              "logistic": ("N", "r", "tau0")}
 FITTED, NOT_FITTED = "fitted", "not fitted"
 MAX_ITERATIONS = 100
 STEP_TOLERANCE = 1e-10  # relative: stop when |step| ≤ tol·(|θ| + tol)
@@ -104,7 +104,7 @@ class Fit:
             shift = f"{tau}{_signed(-p['tau0'], latex)}"
             exponent = f"-{_number(p['r'], latex)}({shift})"
             power = f"e^{{{exponent}}}" if latex else f"exp({exponent})"
-            text = f"{self.nodes}/(1 + {power})"
+            text = f"{_number(p['N'], latex)}/(1 + {power})"
         return f"$I = {text}$" if latex else f"I = {text}"
 
 
@@ -213,6 +213,7 @@ def _fit_exponential(z, y, mean, std, nodes):
 
 def _fit_logistic(z, y, mean, std, nodes):
     # In z: I = N / (1 + exp(−s·(z − z0))), where s = r·std and z0 = (τ0 − mean)/std.
+    # N is fitted too. The node count only seeds the guess (it bounds N for a full run).
     if nodes <= 0:
         raise _NotFitted("no nodes")
     inside = (y > 0) & (y < nodes)
@@ -225,18 +226,21 @@ def _fit_logistic(z, y, mean, std, nodes):
 
     def model(theta):
         with np.errstate(over="ignore"):
-            return nodes / (1 + np.exp(-theta[0] * (z - theta[1])))
+            return theta[0] / (1 + np.exp(-theta[1] * (z - theta[2])))
 
     def jacobian(theta):
-        share = model(theta) / nodes
-        slope = nodes * share * (1 - share)
-        return np.column_stack([slope * (z - theta[1]), -slope * theta[0]])
+        with np.errstate(over="ignore"):
+            share = 1 / (1 + np.exp(-theta[1] * (z - theta[2])))
+        slope = theta[0] * share * (1 - share)
+        return np.column_stack([share, slope * (z - theta[2]), -slope * theta[1]])
 
-    s, z0 = _gauss_newton(model, jacobian, [s0, -c0 / s0], y)
+    big_n, s, z0 = _gauss_newton(model, jacobian, [float(nodes), s0, -c0 / s0], y)
+    if not big_n > 0:
+        raise _NotFitted("parameters out of range")
 
     def curve(t):
-        return nodes / (1 + np.exp(-s * ((t - mean) / std - z0)))
-    return {"r": s / std, "tau0": mean + std * z0}, curve
+        return big_n / (1 + np.exp(-s * ((t - mean) / std - z0)))
+    return {"N": big_n, "r": s / std, "tau0": mean + std * z0}, curve
 
 
 _FITTERS = {"linear": _fit_linear, "quadratic": _fit_quadratic,
@@ -278,7 +282,8 @@ def fit_growth_models(taus, counts, nodes):
     """``{model: Fit}`` for every model in ``MODELS``, in that order.
 
     ``taus`` are seconds since the earliest seeded infection, ``counts`` the
-    cumulative infection count at each, and ``nodes`` the fixed logistic N.
+    cumulative infection count at each, and ``nodes`` the experiment's node count, which only seeds the logistic's
+    initial guess (its N is fitted).
     """
     taus = np.asarray(taus, dtype=float)
     counts = np.asarray(counts, dtype=float)

@@ -345,7 +345,7 @@ def growth_models(history):
     axes.set_title("Growth models")
     note = "τ = seconds since the earliest seeded infection"
     if origin is not None:
-        note += f" (at {origin:.1f} s); logistic N fixed to the node count"
+        note += f" (at {origin:.1f} s)"
     if cut:
         note += f"; ▲ marks a curve cut at {Y_CAP:g} N"
     if bottom <= floor:
