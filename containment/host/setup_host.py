@@ -19,14 +19,15 @@ DEFAULT_CONFIG_PATH = SCRIPT_DIR.parent / "config" / "vm.toml"
 
 # Packages per package manager. Ubuntu needs 24.04+ (guestfs-tools, Python 3.11).
 # Podman builds the experiment container images on the host (ADR 0004).
+# python3-matplotlib draws the per-experiment analysis output (python3 -m analysis).
 HOST_PACKAGES = {
     "apt-get": (
         "qemu-system-x86", "qemu-utils", "libvirt-daemon-system", "libvirt-clients",
-        "python3-libvirt", "guestfs-tools", "curl", "podman",
+        "python3-libvirt", "guestfs-tools", "curl", "podman", "python3-matplotlib",
     ),
     "dnf": (
         "qemu-kvm", "qemu-img", "libvirt-daemon-kvm", "libvirt-client",
-        "python3-libvirt", "guestfs-tools", "curl", "podman",
+        "python3-libvirt", "guestfs-tools", "curl", "podman", "python3-matplotlib",
     ),
 }
 # libvirt units setup enables. Debian/Ubuntu still ship the monolithic libvirtd

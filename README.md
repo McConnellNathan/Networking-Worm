@@ -101,8 +101,8 @@ python3 -m analysis <experiment-id-or-name> [--force]   # --library PATH, --outp
 A failed analysis is reported with that command but does not fail the experiment: its recorded
 history is already in the library.
 
-The analysis needs **matplotlib**, the project's only third-party Python package. Install it on
-the host once:
+The analysis needs **matplotlib**, the project's only third-party Python package. `make setup`
+installs it (`python3-matplotlib`). To install it on its own:
 
 ```bash
 sudo dnf install python3-matplotlib                            # Fedora

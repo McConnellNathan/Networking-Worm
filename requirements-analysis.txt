@@ -1,3 +1,0 @@
-# Analysis output (python3 -m analysis, and the step after `make experiment`) needs matplotlib.
-# Everything else in the project uses the Python standard library only.
-matplotlib>=3.8
