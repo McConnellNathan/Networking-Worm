@@ -14,7 +14,6 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
-from xml.etree import ElementTree
 
 import experiment_library
 import experiment_names
@@ -25,7 +24,8 @@ MAX_REPORT_BYTES = 64 * 1024
 MAX_RENAME_BYTES = 4096
 MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-SNAPSHOT_FORMATS = ("svg", "png")
+PDF_HEADER = b"%PDF-"
+SNAPSHOT_FORMATS = ("png", "pdf")  # as the analysis figures
 
 
 def _json(value):
@@ -33,26 +33,15 @@ def _json(value):
 
 
 def snapshot_is_valid(fmt, data):
-    """Whether ``data`` looks like a snapshot image of format ``fmt`` (``svg`` or ``png``).
+    """Whether ``data`` starts like a snapshot image of format ``fmt`` (``png`` or ``pdf``).
 
-    An SVG must be UTF-8 XML with an ``<svg>`` root and no DOCTYPE or entity
-    declarations, so parsing it can never expand entities.
+    The observer only stores the bytes; it never parses or renders them.
     """
     if fmt == "png":
         return data.startswith(PNG_SIGNATURE)
-    if fmt != "svg":
-        return False
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
-        return False
-    if "<!DOCTYPE" in text.upper() or "<!ENTITY" in text.upper():
-        return False
-    try:
-        root = ElementTree.fromstring(text)
-    except ElementTree.ParseError:
-        return False
-    return root.tag in ("svg", "{http://www.w3.org/2000/svg}svg")
+    if fmt == "pdf":
+        return data.startswith(PDF_HEADER)
+    return False
 
 
 class ExperimentStore:
@@ -1355,7 +1344,7 @@ class ObserverService:
                         raise ValueError("format")
                 except ValueError:
                     return self.respond(400, {
-                        "error": "expected ?event=<n>&format=svg|png and a body of at most "
+                        "error": "expected ?event=<n>&format=png|pdf and a body of at most "
                                  f"{MAX_SNAPSHOT_BYTES} bytes"})
                 data = self.rfile.read(length)
                 try:
