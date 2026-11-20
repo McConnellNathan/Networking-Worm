@@ -185,30 +185,54 @@ def _router_passes(router, port):
     return False  # "diode" is one-way and "drop" passes nothing
 
 
-def link_is_routable(topo, first, second):
-    """True when two nodes share a network or a chain of passing routers joins them.
+def _connection_crossings(topo):
+    """Return (from_network, to_network) pairs across which a connection can be opened.
 
-    This models the router firewall modes only, not the static ``routes`` entries.
+    Open routers cross in both directions. A diode accepts new connections only
+    on its first-listed interface (the one the router container starts on, which
+    its firewall treats as ``eth0``), so it crosses from that network outwards.
     """
     port = get_port(topo)
+    crossings = set()
+    for router in get_routers(topo):
+        networks = [iface["network"] for iface in router.get("interfaces", [])]
+        mode = str(router.get("firewall_mode", "filter")).lower().strip()
+        if _router_passes(router, port):
+            crossings.update((a, b) for a in networks for b in networks if a != b)
+        elif mode == "diode" and networks:
+            crossings.update((networks[0], other) for other in networks[1:])
+    return crossings
+
+
+def can_open_connection(topo, first, second):
+    """True when ``first`` can open a connection to ``second`` through the routers.
+
+    Unlike ``link_is_routable`` this is directional: it is False across a diode
+    from the protected side's far end back towards its source.
+    """
     nodes = topo["nodes"]
     start, goal = nodes[first]["network"], nodes[second]["network"]
-    joined = [
-        {iface["network"] for iface in router.get("interfaces", [])}
-        for router in get_routers(topo)
-        if _router_passes(router, port)
-    ]
+    crossings = _connection_crossings(topo)
     seen, queue = {start}, deque([start])
     while queue:
         network = queue.popleft()
         if network == goal:
             return True
-        for networks in joined:
-            if network in networks:
-                for reachable in networks - seen:
-                    seen.add(reachable)
-                    queue.append(reachable)
+        for source, target in crossings:
+            if source == network and target not in seen:
+                seen.add(target)
+                queue.append(target)
     return False
+
+
+def link_is_routable(topo, first, second):
+    """True when at least one of two linked nodes can open a connection to the other.
+
+    A link across a diode is routable: the diode's source side can dial, so
+    messages flow one way. This models the router firewall modes only, not the
+    static ``routes`` entries.
+    """
+    return can_open_connection(topo, first, second) or can_open_connection(topo, second, first)
 
 
 def observer_interfaces(topo):
@@ -304,7 +328,7 @@ def validate_topology(data):
         if not link_is_routable(data, first, second):
             raise ValueError(
                 f"Link between '{first}' and '{second}' is not routable: no router path "
-                f"passes port {get_port(data)} in both directions"
+                f"lets either node open a connection on port {get_port(data)}"
             )
     initial = _setting(data, "initial_infected", [])
     if not isinstance(initial, list):

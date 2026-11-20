@@ -49,6 +49,8 @@ experiment topology. Mocked checks and loopback TLS do not prove isolation.
 | Observer controls, outage/overflow, attribution, saved pagination and lifecycle | `unit/test_observer_store.py`, `unit/test_observer_extended.py`, `integration/test_observer.py` |
 | Artifact labels, legacy source labels, status-only completion | `ui/activity_labels.test.cjs` |
 | Dashboard rows, open/Back, inline rename, comparison selection across refreshes (shared stand-in `ui/mini_dom.cjs`) | `ui/dashboard.test.cjs` |
+| Analysis routes: generate-once manifest, manifest-only file serving, traversal and symlink rejection (`analysis.generate` mocked) | `unit/test_analysis_routes.py` |
+| Analysis panel: spinner, figures, summary table as text, PDF/LaTeX downloads, matplotlib error | `ui/analysis_panel.test.cjs` |
 
 ## Fixtures and safety boundary
 

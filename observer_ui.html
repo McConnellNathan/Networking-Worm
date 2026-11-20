@@ -38,7 +38,7 @@
     .controls { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
     input[type=range] { flex:1; accent-color:var(--cyan); min-width:170px; }
     .status { padding:10px 12px; border:1px solid var(--border); border-radius:10px; color:var(--muted); background:var(--panel2); min-height:46px; }
-    #timeline { margin-top:10px; max-height:160px; overflow-y:auto; color:var(--muted); font-size:13px; }
+    #timeline { margin-top:10px; max-height:60vh; overflow-y:auto; color:var(--muted); font-size:13px; }
     .event { padding:5px 0; border-bottom:1px solid #243a52; }
     .small { color:var(--muted); font-size:12px; }
     .menu { position:relative; }
@@ -66,6 +66,20 @@
     .exp-row .detail { overflow-wrap:anywhere; }
     .exp-row .pick input { width:17px; height:17px; accent-color:var(--cyan); }
     .empty { color:var(--muted); padding:18px 12px; }
+    #analysis { display:grid; gap:16px; }
+    .analysis-status { display:flex; align-items:center; gap:10px; color:var(--muted); margin:0; }
+    .spinner { width:18px; height:18px; border:3px solid var(--border); border-top-color:var(--cyan); border-radius:50%; animation:spin .8s linear infinite; }
+    @keyframes spin { to { transform:rotate(360deg); } }
+    .analysis-error { color:var(--red); margin:0; overflow-wrap:anywhere; }
+    .analysis-figures { display:grid; gap:14px; grid-template-columns:repeat(auto-fill,minmax(min(100%,420px),1fr)); }
+    .analysis-figure { margin:0; background:#fff; border-radius:10px; padding:8px; }
+    .analysis-figure img { display:block; width:100%; height:auto; }
+    .analysis-figure figcaption { color:#3a4a5c; text-align:center; text-transform:capitalize; }
+    .analysis-summary { border-collapse:collapse; font-size:13px; max-width:640px; }
+    .analysis-summary th, .analysis-summary td { text-align:left; padding:5px 12px; border-bottom:1px solid #243a52; overflow-wrap:anywhere; }
+    .analysis-summary thead th { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.08em; }
+    .analysis-downloads { display:flex; flex-wrap:wrap; gap:8px 16px; margin:0; padding:0; list-style:none; font-size:13px; }
+    .analysis-downloads a { color:var(--cyan); }
     @media(max-width:880px) {
       main { grid-template-columns:1fr; } .panel.graph { min-height:0; }
       .exp-columns { display:none; }
@@ -145,6 +159,10 @@
       </div>
       <p id="status" class="status" role="status">Loading saved experiments…</p>
       <div id="timeline"></div>
+    </section>
+    <section class="panel wide">
+      <div class="panel-heading"><h2>Analysis</h2><span class="small">Graphs and tables, also in output/</span></div>
+      <div id="analysis" aria-live="polite"></div>
     </section>
   </main>
   <script>
@@ -313,11 +331,12 @@
     function openExperiment(id) {
       selected=id; renamedFor=''; syncRenameBox(); showView(true);
       $('listStatus').textContent='';  // an earlier delete message is old news once you move on
+      loadAnalysis(id);  // not awaited: the replay need not wait for the graphs to be drawn
       return loadRun(id).catch(error=>{ $('status').textContent=error.message; });
     }
     function showDashboard() {
       const from=rowsById.get(selected);
-      showView(false); renamedFor='';
+      showView(false); renamedFor=''; loadAnalysis('');
       if (from) from.row.focus();  // keyboard users land back on the row they opened
       return loadRun('').then(syncRenameBox);
     }
@@ -477,6 +496,73 @@
         if (listProblem) { if ($('listStatus').textContent===listProblem) $('listStatus').textContent=''; listProblem=''; }
       } catch(error) { listProblem=error.message; $('status').textContent=listProblem; $('listStatus').textContent=listProblem; }
     }
+    // The Analysis panel: the observer writes the experiment's output on first request (a spinner shows meanwhile),
+    // then serves only the files its manifest lists. Everything from those files goes in through textContent.
+    let analysisFor='';  // the experiment whose analysis was last asked for; a late answer for another is dropped
+    const DOWNLOAD_SUFFIXES=['.pdf','.tex'];
+    function outputUrl(slug, file) { return '/output/'+encodeURIComponent(slug)+'/'+encodeURIComponent(file); }
+    async function loadAnalysis(id) {
+      analysisFor=id;
+      const panel=$('analysis');
+      if (!id) { panel.replaceChildren(); return; }
+      const waiting=makeElement('p','analysis-status'), spinner=makeElement('span','spinner');
+      spinner.setAttribute('aria-hidden','true');
+      waiting.append(spinner, makeElement('span','','Generating analysis…'));
+      panel.replaceChildren(waiting);
+      try {
+        const response=await fetch('/api/experiments/'+encodeURIComponent(id)+'/analysis');
+        const manifest=await response.json();
+        if (!response.ok) throw Error((manifest && manifest.error)||'the analysis could not be made');
+        const parts=await analysisParts(manifest);
+        if (analysisFor===id) panel.replaceChildren(...parts);
+      } catch(error) {
+        if (analysisFor!==id) return;
+        const alert=makeElement('p','analysis-error','No analysis: '+error.message);
+        alert.setAttribute('role','alert');
+        panel.replaceChildren(alert);
+      }
+    }
+    async function analysisParts(manifest) {
+      const {slug, files}=manifest, parts=[];
+      if (files.includes('summary.json')) {
+        const response=await fetch(outputUrl(slug,'summary.json'));
+        if (!response.ok) throw Error('the summary table could not be read');
+        parts.push(summaryTable(await response.json()));
+      }
+      const figures=makeElement('div','analysis-figures');
+      files.filter(file=>file.endsWith('.png')).forEach(file=>{
+        const figure=makeElement('figure','analysis-figure'), image=document.createElement('img');
+        const label=file.slice(0,-4).replace(/_/g,' ');
+        image.setAttribute('src',outputUrl(slug,file)); image.setAttribute('alt',label); image.setAttribute('loading','lazy');
+        figure.append(image, makeElement('figcaption','small',label));
+        figures.append(figure);
+      });
+      if (figures.children.length) parts.push(figures);
+      const downloads=makeElement('ul','analysis-downloads');
+      files.filter(file=>DOWNLOAD_SUFFIXES.some(suffix=>file.endsWith(suffix))).forEach(file=>{
+        const item=makeElement('li',''), link=makeElement('a','',file);
+        link.setAttribute('href',outputUrl(slug,file)); link.setAttribute('download',file);
+        item.append(link); downloads.append(item);
+      });
+      if (downloads.children.length) parts.push(downloads);
+      if (!parts.length) parts.push(makeElement('p','small','This experiment\'s analysis has no graphs or tables.'));
+      return parts;
+    }
+    // summary.json holds the same rows as summary.html, built here as text so no file markup reaches the page.
+    function summaryTable(summary) {
+      const table=makeElement('table','analysis-summary'), head=document.createElement('thead'), body=document.createElement('tbody');
+      const headRow=document.createElement('tr');
+      (summary.columns||[]).forEach(column=>headRow.append(makeElement('th','',column)));
+      head.append(headRow);
+      (summary.rows||[]).forEach(([label,...values])=>{
+        const row=document.createElement('tr'), heading=makeElement('th','',label);
+        heading.setAttribute('scope','row');
+        row.append(heading, ...values.map(value=>makeElement('td','',value)));
+        body.append(row);
+      });
+      table.append(head, body);
+      return table;
+    }
     // The name box follows the chosen experiment; the poll leaves it alone while it is being edited.
     function syncRenameBox() {
       const input=$('renameInput');
@@ -492,6 +578,7 @@
       try {
         const name=await postName(id, $('renameInput').value);
         $('renameInput').value=name;
+        if (selected===id) loadAnalysis(id);  // the rename moved its output folder
         await refresh();
         $('status').textContent='Renamed to '+name;
       } catch(error) { $('status').textContent='Not renamed: '+error.message; }

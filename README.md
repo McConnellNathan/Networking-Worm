@@ -18,7 +18,8 @@ The goal of this project is to model and analyze network worm propagation dynami
 ```bash
 # Run one whole experiment in the isolated VM with no person involved.
 # Resets the VM to the gold snapshot, verifies isolation, runs, then copies the results out.
-# On a new machine it first runs `make setup` and `make provision` (disable with AUTO_SETUP=0).
+# On a new machine it first runs `make setup` and `make provision`, and it re-provisions
+# whenever code baked into the VM has changed (disable both with AUTO_SETUP=0).
 make experiment                     # asks which topology under containers/topologies/ to run
 make experiment TOPOLOGY=segmented  # or name one (a folder name or a path to a topology TOML)
 
@@ -70,11 +71,14 @@ A replay stops when you click **Exit** in the UI, press Ctrl-C, or leave it for 
 browser window open (`--idle-exit SECONDS`, `0` = never). It serves the UI on any free port,
 prints the address and opens it; `--http-port PORT` pins a fixed port instead.
 
-The host needs the libguestfs tools (`virt-copy-out`, `virt-customize`) and Podman. After changing
-`node.py`, `observer.py`, `experiment_names.py`, `experiment_library.py`, `protocol/` or
-`infections/`, re-provision the VM
-(`make provision`), because the code is baked into the node image and every experiment
-starts from the gold snapshot.
+The host needs the libguestfs tools (`virt-copy-out`, `virt-customize`) and Podman. Every
+experiment starts from the gold snapshot, which bakes in `node.py`, `observer.py`,
+`experiment_names.py`, `experiment_library.py`, `observer_ui.html`, `protocol/`, `infections/`,
+`containers/` and `containment/guest/`. A SHA-256 fingerprint of those files is saved with the
+snapshot, and `make experiment` re-provisions automatically (listing what changed) when any of
+them differs; with `AUTO_SETUP=0` it stops and asks you to run `make provision`. Topology TOMLs
+are uploaded before every boot and host-side code (`containment/host/`, `run_experiment.py`, …)
+runs on the host, so editing those needs no re-provision.
 
 ### Analysis output
 
@@ -100,6 +104,15 @@ python3 -m analysis <experiment-id-or-name> [--force]   # --library PATH, --outp
 
 A failed analysis is reported with that command but does not fail the experiment: its recorded
 history is already in the library.
+
+`make replays` shows the same output in an **Analysis** panel under each replay: the figures as
+images, the summary table, and download links for the `.pdf` and `.tex` files. An experiment with no
+output yet gets it written on first view (a spinner shows meanwhile); without matplotlib the panel
+says how to install it. `python3 replay.py --output-dir PATH` reads and writes another output root
+(default `./output`). The panel's files come from two read-only, loopback-only routes:
+`GET /api/experiments/<id>/analysis` (the manifest plus its folder's `slug`) and
+`GET /output/<slug>/<file>`, which serves only files that folder's manifest lists, never a path
+with `..`, a `/` inside a segment, or a symlink leading out of the output root.
 
 The analysis needs **matplotlib**, the project's only third-party Python package. `make setup`
 installs it (`python3-matplotlib`). To install it on its own:
@@ -130,7 +143,7 @@ A link is rejected when the topology is loaded if its two nodes cannot reach eac
 share a network, or be joined by routers that each pass the node port (`diode` and `drop` routers block).
 
 While an experiment runs, each node also sends **background messages** (benign office-chat text,
-see `protocol/background.py`) to a random connected linked node every 2–8 seconds. They use the
+see `protocol/background.py`) to a random connected linked node as soon as the experiment starts, then every 0.5–2 seconds. They use the
 existing peer connections, never change health, and appear in the replay timeline as
 `sent`/`received` activity with `kind = "background"`. A topology may override the defaults:
 

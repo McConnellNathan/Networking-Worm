@@ -1,5 +1,6 @@
 """Orchestration helpers for starting, stopping, and resetting the testbed VM."""
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -17,6 +18,8 @@ else:
 
 from containers.topologies import manager as topology_manager  # noqa: E402
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
 # The chosen topology's TOML is uploaded here before every boot, and
 # /etc/containment/topology names this path. The guest never sees a host path,
 # and a topology added after provisioning still runs.
@@ -25,6 +28,9 @@ GUEST_TOPOLOGY_FILE = "/etc/containment/topology.toml"
 AGENT_SOURCES = (
     "node.py", "observer.py", "experiment_names.py", "experiment_library.py", "observer_ui.html", "protocol", "infections",
 )
+# Everything auto_provision_vm copies into the gold snapshot. Its fingerprint is
+# saved next to the gold disk so `make experiment` can tell when it is stale.
+PROVISION_INPUTS = (*AGENT_SOURCES, "containers", "containment/guest")
 # Rootless Podman cannot build inside virt-customize's chroot, so the images are
 # built on the host and loaded in the guest at every experiment boot (ADR 0004).
 # The guest reads the archive from the same path (guest_control.IMAGE_ARCHIVE).
@@ -48,6 +54,32 @@ class ProvisioningIncompleteError(OrchestrationError):
     pass
 
 
+def _is_provision_input(rel_path):
+    """False for files under the inputs that never reach the gold snapshot as code."""
+    if "__pycache__" in rel_path.parts or rel_path.suffix == ".pyc":
+        return False
+    # Topology TOMLs are uploaded before every boot (stage_topology_configuration).
+    return not (rel_path.parts[:2] == ("containers", "topologies") and rel_path.suffix == ".toml")
+
+
+def fingerprint_inputs(repo_root):
+    """Map each file provisioning bakes into the gold snapshot to its SHA-256.
+
+    Keys are repo-relative POSIX paths. A missing input is simply absent, so the
+    comparison with a receipt reports it as removed.
+    """
+    repo_root = Path(repo_root)
+    fingerprint = {}
+    for name in PROVISION_INPUTS:
+        source = repo_root / name
+        files = [source] if source.is_file() else sorted(p for p in source.rglob("*") if p.is_file())
+        for path in files:
+            rel_path = path.relative_to(repo_root)
+            if _is_provision_input(rel_path):
+                fingerprint[rel_path.as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return dict(sorted(fingerprint.items()))
+
+
 def get_gold_disk_path(target_disk, vm_name):
     return target_disk.with_name(f"{vm_name}.provisioned.qcow2")
 
@@ -56,15 +88,60 @@ def get_provisioned_marker_path(target_disk, vm_name):
     return target_disk.with_name(f"{vm_name}.provisioned")
 
 
+def _configured_target_disk(config_path=None):
+    """The VM disk path and VM name from vm.toml, without opening libvirt."""
+    cfg = preflight.load_vm_config(config_path or preflight.DEFAULT_CONFIG_PATH)["vm"]
+    return Path(cfg["storage_dir"]) / f"{cfg['name']}.qcow2", cfg["name"]
+
+
 def is_provisioned(config_path=None):
     """True when the gold snapshot exists. Reads vm.toml only; no libvirt needed.
 
     Only the gold snapshot counts: every experiment resets the VM disk from it,
     and without it the reset recreates an unprovisioned disk from the base image.
     """
-    cfg = preflight.load_vm_config(config_path or preflight.DEFAULT_CONFIG_PATH)["vm"]
-    target_disk = Path(cfg["storage_dir"]) / f"{cfg['name']}.qcow2"
-    return get_gold_disk_path(target_disk, cfg["name"]).is_file()
+    target_disk, vm_name = _configured_target_disk(config_path)
+    return get_gold_disk_path(target_disk, vm_name).is_file()
+
+
+def get_inputs_receipt_path(target_disk, vm_name):
+    """Where the fingerprint of the gold snapshot's provisioning inputs is kept."""
+    return target_disk.with_name(f"{vm_name}.provisioned.qcow2.inputs.json")
+
+
+def save_inputs_receipt(target_disk, vm_name, fingerprint):
+    get_inputs_receipt_path(target_disk, vm_name).write_text(
+        json.dumps({"files": fingerprint}, indent=2) + "\n", encoding="utf-8",
+    )
+
+
+def _load_inputs_receipt(receipt):
+    """The recorded fingerprint, or None when the receipt is missing or unreadable."""
+    try:
+        files = json.loads(receipt.read_text(encoding="utf-8"))["files"]
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    if not isinstance(files, dict):
+        return None
+    return files
+
+
+def provisioning_state(config_path=None, repo_root=None):
+    """Whether the gold snapshot is ``"missing"``, ``"stale"`` or ``"current"``.
+
+    Returns ``(state, changed)``. ``changed`` lists the repo-relative paths added,
+    removed or modified since the gold snapshot was provisioned; it is empty unless
+    the state is stale. Reads vm.toml and the repo only; no libvirt needed.
+    """
+    target_disk, vm_name = _configured_target_disk(config_path)
+    if not get_gold_disk_path(target_disk, vm_name).is_file():
+        return "missing", []
+    recorded = _load_inputs_receipt(get_inputs_receipt_path(target_disk, vm_name))
+    if recorded is None:
+        return "stale", ["(no fingerprint recorded)"]
+    current = fingerprint_inputs(repo_root or REPO_ROOT)
+    changed = sorted(path for path in recorded.keys() | current.keys() if recorded.get(path) != current.get(path))
+    return ("stale", changed) if changed else ("current", [])
 
 
 def inspect_disk_provisioning(target_disk, runner=None):
@@ -149,6 +226,8 @@ def auto_provision_vm(config_path=None, runner=None):
                 f"VM '{manager.vm_name}' is running; provisioning would corrupt its disk.\n"
                 "Stop it first: python3 containment/stop_network.py"
             )
+        # A failed provision must not leave a receipt saying the old gold matches.
+        get_inputs_receipt_path(target_disk, manager.vm_name).unlink(missing_ok=True)
         gold_disk = get_gold_disk_path(target_disk, manager.vm_name)
         if gold_disk.is_file():
             shutil.copyfile(gold_disk, target_disk)
@@ -169,7 +248,9 @@ def auto_provision_vm(config_path=None, runner=None):
                 "Install it with: make setup (or sudo dnf install podman / sudo apt install podman)"
             )
 
-        repo_root = Path(__file__).resolve().parent.parent.parent
+        repo_root = REPO_ROOT
+        # Taken before the slow build, so an edit made meanwhile shows as stale next time.
+        fingerprint = fingerprint_inputs(repo_root)
         guest_dir = repo_root / "containment" / "guest"
         containers_dir = repo_root / "containers"
 
@@ -222,6 +303,7 @@ def auto_provision_vm(config_path=None, runner=None):
             exec_func(cmd, check=True)
 
         gold_disk = mark_provisioning_complete(target_disk, manager.vm_name, create_gold_snapshot=True)
+        save_inputs_receipt(target_disk, manager.vm_name, fingerprint)
 
         return {
             "status": "provisioned",
@@ -248,6 +330,8 @@ def mark_provisioning_complete(
         encoding="utf-8",
     )
     if create_gold_snapshot and target_disk.is_file():
+        # Only auto_provision_vm knows what was baked in; it records that afterwards.
+        get_inputs_receipt_path(target_disk, vm_name).unlink(missing_ok=True)
         gold_disk = get_gold_disk_path(target_disk, vm_name)
         shutil.copyfile(target_disk, gold_disk)
         return gold_disk

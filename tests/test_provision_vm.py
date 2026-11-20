@@ -14,8 +14,8 @@ from containment.host import orchestrator
 class ProvisionVmCliTests(unittest.TestCase):
     def setUp(self):
         self.experiments = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.is_provisioned = self.enterContext(
-            patch.object(orchestrator, "is_provisioned", return_value=False)
+        self.state = self.enterContext(
+            patch.object(orchestrator, "provisioning_state", return_value=("missing", []))
         )
         self.provision = self.enterContext(
             patch.object(
@@ -32,31 +32,54 @@ class ProvisionVmCliTests(unittest.TestCase):
         return code, out.getvalue(), err.getvalue()
 
     def test_check_reports_state_without_provisioning(self):
-        for provisioned, expected in ((True, 0), (False, 1)):
-            with self.subTest(provisioned=provisioned):
-                self.is_provisioned.return_value = provisioned
+        for state, expected in ((("current", []), 0), (("missing", []), 1), (("stale", ["node.py"]), 1)):
+            with self.subTest(state=state):
+                self.state.return_value = state
                 code, _, _ = self.run_cli("--check")
                 self.assertEqual(code, expected)
         self.provision.assert_not_called()
 
+    def test_check_names_what_changed_in_a_stale_gold_snapshot(self):
+        changed = [f"protocol/m{i:02}.py" for i in range(12)]
+        self.state.return_value = ("stale", ["node.py", *changed])
+        code, out, _ = self.run_cli("--check")
+        self.assertEqual(code, 1)
+        self.assertIn("[STALE] Gold snapshot is out of date", out)
+        self.assertIn("node.py", out)
+        self.assertIn("protocol/m08.py", out)
+        self.assertNotIn("protocol/m09.py", out)  # capped at the first 10
+        self.assertIn("and 3 more", out)
+
     def test_default_always_provisions(self):
-        self.is_provisioned.return_value = True
+        self.state.return_value = ("current", [])
         code, out, _ = self.run_cli()
         self.assertEqual(code, 0)
         self.provision.assert_called_once()
         self.assertIn("complete", out)
 
-    def test_if_needed_skips_when_gold_snapshot_exists(self):
-        self.is_provisioned.return_value = True
+    def test_if_needed_skips_when_gold_snapshot_is_current(self):
+        self.state.return_value = ("current", [])
         code, out, _ = self.run_cli("--if-needed")
         self.assertEqual(code, 0)
         self.provision.assert_not_called()
         self.assertIn("already provisioned", out)
 
-    def test_if_needed_provisions_when_gold_snapshot_missing(self):
-        code, _, _ = self.run_cli("--if-needed")
-        self.assertEqual(code, 0)
-        self.provision.assert_called_once()
+    def test_if_needed_provisions_when_gold_snapshot_missing_or_stale(self):
+        for state in (("missing", []), ("stale", ["node.py"])):
+            with self.subTest(state=state):
+                self.provision.reset_mock()
+                self.state.return_value = state
+                code, _, _ = self.run_cli("--if-needed")
+                self.assertEqual(code, 0)
+                self.provision.assert_called_once()
+
+    def test_if_needed_still_refuses_while_results_are_unsynced(self):
+        self.state.return_value = ("stale", ["node.py"])
+        (self.experiments / "unsynced.json").write_text("{}")
+        code, _, err = self.run_cli("--if-needed")
+        self.assertEqual(code, 1)
+        self.assertIn("--sync-only", err)
+        self.provision.assert_not_called()
 
     def test_refuses_while_experiment_results_are_unsynced(self):
         # Provisioning rewrites the VM disk that still holds those results.

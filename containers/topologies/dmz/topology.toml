@@ -5,6 +5,19 @@
 name = "dmz"
 description = "Three-tier DMZ perimeter with outer and inner boundary routers"
 experiment_id = "dmz-experiment"
+# Messaging: port 8080 is the only node port the outer router passes, and the
+# inner router passes none of the node ports. Infection seeded outside spreads to
+# the DMZ and stops there. Internal nodes can only be linked to each other.
+port = 8080
+links = [
+    ["ext-client", "ext-scanner"],
+    ["ext-scanner", "dmz-web"],
+    ["dmz-web", "dmz-proxy"],
+    ["int-app", "int-db"],
+    ["int-db", "int-vault"],
+]
+infection = "flood"
+initial_infected = ["ext-client"]
 
 [networks.external-net]
 subnet = "10.0.1.0/24"

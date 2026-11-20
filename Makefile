@@ -16,7 +16,8 @@ IMAGE_URL ?= https://dl.fedoraproject.org/pub/fedora/linux/releases/44/Server/x8
 IMAGE_SHA256 ?= 446c01f71e3c6cd3889af66fec927b8d1160b8e0744243d7861c2b8b2ddd3f0e
 
 # 1 = `make experiment` runs whatever is missing first: `make setup` when the
-#     host is not ready, then `make provision` when the VM has no gold snapshot.
+#     host is not ready, then `make provision` when the VM's gold snapshot is
+#     missing or out of date.
 # 0 = it stops with instructions instead. Setup uses sudo and changes host config.
 AUTO_SETUP ?= 1
 
@@ -60,23 +61,27 @@ ensure-host:
 	fi
 
 # Provision the VM disk (Podman, experiment user, container images, messaging
-# code) and save the gold snapshot every experiment starts from. Re-run after
-# changing node.py, observer.py, experiment_names.py, experiment_library.py, protocol/ or infections/.
+# code) and save the gold snapshot every experiment starts from. A fingerprint of
+# the baked-in files is saved with it, so `make experiment` re-provisions on its
+# own after node.py, protocol/, containers/, containment/guest/ etc. change.
 PROVISION_CMD = $(WITH_GROUPS) $(PYTHON) containment/provision_vm.py
 
 provision: ensure-host
 	$(PROVISION_CMD)
 
-# Provision first only if the gold snapshot is missing. Fails closed if still missing.
+# Provision first only if the gold snapshot is missing or stale. Fails closed if
+# it still is afterwards. `--check` names what changed in a stale snapshot.
 ensure-provisioned: ensure-host
-	@if $(PYTHON) containment/provision_vm.py --check >/dev/null; then \
+	@if state="$$($(PYTHON) containment/provision_vm.py --check)"; then \
 		:; \
 	elif [ "$(AUTO_SETUP)" = "1" ]; then \
-		echo "VM is not provisioned; running 'make provision'."; \
+		echo "$$state"; \
+		echo "VM is not provisioned or out of date; running 'make provision'."; \
 		$(PROVISION_CMD) --if-needed || exit 1; \
 		$(PYTHON) containment/provision_vm.py --check; \
 	else \
-		echo "VM is not provisioned. Run 'make provision' (AUTO_SETUP=0 disables automatic provisioning)."; \
+		echo "$$state"; \
+		echo "VM is not provisioned or out of date. Run 'make provision' (AUTO_SETUP=0 disables automatic provisioning)."; \
 		exit 1; \
 	fi
 

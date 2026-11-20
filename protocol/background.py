@@ -1,8 +1,8 @@
 """Background messages: harmless office chat a node sends to its linked nodes.
 
-While an experiment is active, a node waits a random delay, then sends one
-random text from ``TEXTS`` to one random connected linked node. It uses the
-node's existing peer connections only, so it opens no new network
+While an experiment is active, a node sends one random text from ``TEXTS`` to
+one random connected linked node at once, then again after each random delay.
+It uses the node's existing peer connections only, so it opens no new network
 destination. A background message never changes either node's health, is
 never executed, and is not written to disk by either node; the observer saves
 it in the experiment's recorded history as activity.
@@ -14,8 +14,9 @@ import random
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MIN_INTERVAL = 2.0
-DEFAULT_MAX_INTERVAL = 8.0
+# Short, because a flood run can finish within a few seconds of starting.
+DEFAULT_MIN_INTERVAL = 0.5
+DEFAULT_MAX_INTERVAL = 2.0
 
 TEXTS = (
     "Morning! Coffee machine is fixed.",
@@ -71,6 +72,11 @@ class BackgroundSender:
         self.rng = rng if rng is not None else random.Random()
 
     def run(self):
+        # Speak up at once (``wait(0)`` only reports whether the node is
+        # stopping), so even a run that ends within seconds carries chatter.
+        if self.wait(0):
+            return
+        self.send_one()
         while not self.wait(self.rng.uniform(self.min_interval, self.max_interval)):
             self.send_one()
 

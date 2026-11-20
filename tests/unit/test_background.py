@@ -83,10 +83,11 @@ def test_sender_waits_within_interval_and_sends_only_to_connected_linked_peers()
     wait = FakeWait(rounds=50)
     BackgroundSender(node, 2, 8, rng=random.Random(7), wait=wait).run()
 
-    assert len(node.sent) == 50
+    assert len(node.sent) == 50  # one at once (the wait(0) round), then one per interval
     assert {peer for peer, _ in node.sent} == {'b', 'c'}
     assert all(text in TEXTS for _, text in node.sent)
-    assert all(2 <= delay <= 8 for delay in wait.delays)
+    assert wait.delays[0] == 0
+    assert all(2 <= delay <= 8 for delay in wait.delays[1:])
 
 
 def test_sender_stops_on_stop_without_sending_again():
@@ -95,7 +96,22 @@ def test_sender_stops_on_stop_without_sending_again():
     node = FakeNode(['b'])
     wait = FakeWait(rounds=0)
     BackgroundSender(node, 1, 1, rng=random.Random(1), wait=wait).run()
-    assert node.sent == [] and wait.delays == [1]
+    assert node.sent == [] and wait.delays == [0]
+
+
+def test_sender_speaks_before_the_first_interval_so_short_runs_carry_traffic():
+    from protocol.background import BackgroundSender
+
+    node = FakeNode(['b'])
+    wait = FakeWait(rounds=1)  # the run ends during the first interval wait
+    BackgroundSender(node, 5, 8, rng=random.Random(1), wait=wait).run()
+    assert len(node.sent) == 1 and len(wait.delays) == 2
+
+
+def test_default_interval_is_short_enough_for_a_few_second_run():
+    from protocol.background import DEFAULT_MAX_INTERVAL, DEFAULT_MIN_INTERVAL
+
+    assert 0 < DEFAULT_MIN_INTERVAL <= DEFAULT_MAX_INTERVAL <= 2.0
 
 
 def test_sender_survives_a_lost_peer_and_skips_rounds_with_no_peers():

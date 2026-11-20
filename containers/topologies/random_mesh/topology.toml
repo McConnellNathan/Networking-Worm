@@ -7,6 +7,24 @@
 name = "random_mesh"
 description = "Large organic / random mesh network with 6 subnets, 5 routers, and 20 nodes"
 experiment_id = "random-mesh-experiment"
+# Messaging: links follow the shared routers, with cross-links for redundant
+# paths. Foxtrot is a dead-end branch behind Delta.
+links = [
+    ["alpha-1", "alpha-2"], ["alpha-2", "alpha-3"], ["alpha-3", "alpha-4"],
+    ["bravo-1", "bravo-2"], ["bravo-2", "bravo-3"],
+    ["charlie-1", "charlie-2"], ["charlie-2", "charlie-3"], ["charlie-3", "charlie-4"],
+    ["delta-1", "delta-2"], ["delta-2", "delta-3"],
+    ["echo-1", "echo-2"], ["echo-2", "echo-3"],
+    ["foxtrot-1", "foxtrot-2"], ["foxtrot-2", "foxtrot-3"],
+    ["alpha-1", "bravo-1"],
+    ["bravo-1", "charlie-1"],
+    ["alpha-4", "delta-1"],
+    ["bravo-3", "delta-2"],
+    ["delta-2", "echo-1"],
+    ["delta-3", "foxtrot-1"],
+]
+infection = "flood"
+initial_infected = ["alpha-1"]
 
 # ----------------------------------------------------------------------
 # Subnets (All internal = true)

@@ -6,6 +6,18 @@
 name = "chain"
 description = "Four-subnet linear chain topology interconnected by three intermediate routers"
 experiment_id = "chain-experiment"
+# Messaging: one path through every hop, so the infection curve shows hop delay.
+links = [
+    ["hop-1-node-a", "hop-1-node-b"],
+    ["hop-1-node-b", "hop-2-node-a"],
+    ["hop-2-node-a", "hop-2-node-b"],
+    ["hop-2-node-b", "hop-3-node-a"],
+    ["hop-3-node-a", "hop-3-node-b"],
+    ["hop-3-node-b", "hop-4-node-a"],
+    ["hop-4-node-a", "hop-4-node-b"],
+]
+infection = "flood"
+initial_infected = ["hop-1-node-a"]
 
 [networks.chain-net-1]
 subnet = "10.0.1.0/24"

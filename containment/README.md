@@ -79,6 +79,11 @@ python3 containment/start_network.py --topology segmented
 python3 containment/start_network.py --auto-provision
 ```
 
+Provisioning saves a fingerprint of the baked-in files next to the gold snapshot
+(`<vm>.provisioned.qcow2.inputs.json`). `python3 containment/provision_vm.py --check` reports
+`[STALE]` with the changed files when the snapshot no longer matches the repository, and
+`make experiment` then re-provisions before running. Topology TOMLs are not part of it.
+
 ### Inspect Status & Verify Isolation
 ```bash
 # Print status (VM state, 0-NIC verification, topology)

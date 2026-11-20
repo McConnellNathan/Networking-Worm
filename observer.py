@@ -7,13 +7,14 @@ import logging
 import os
 import socket
 import sqlite3
+import stat
 import threading
 import time
 import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 import experiment_library
 import experiment_names
@@ -42,6 +43,43 @@ def snapshot_is_valid(fmt, data):
     if fmt == "pdf":
         return data.startswith(PDF_HEADER)
     return False
+
+
+ANALYSIS_MANIFEST = "manifest.json"  # as analysis.output writes it
+# What GET /output/<slug>/<file> serves, by suffix; .pdf and .tex are downloads.
+OUTPUT_TYPES = {
+    ".png": "image/png",
+    ".html": "text/html; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".pdf": "application/pdf",
+    ".tex": "text/plain; charset=utf-8",
+}
+OUTPUT_DOWNLOADS = (".pdf", ".tex")
+
+
+def _is_plain_filename(name):
+    """Whether ``name`` is one path segment naming a file in its folder (no ``..``, ``/`` or ``\\``)."""
+    return (isinstance(name, str) and name not in ("", ".", "..")
+            and "/" not in name and "\\" not in name and "\0" not in name)
+
+
+def load_analysis_manifest(folder):
+    """The manifest in ``folder`` as a dict whose ``files`` is a list, or ``None``.
+
+    ``None`` when it is missing, unreadable, or not shaped like a manifest.
+    """
+    try:
+        manifest = json.loads((folder / ANALYSIS_MANIFEST).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("files"), list):
+        return None
+    return manifest
+
+
+def is_complete(manifest, folder):
+    """Whether every file ``manifest`` lists is a plain filename present in ``folder``."""
+    return all(_is_plain_filename(name) and (folder / name).is_file() for name in manifest["files"])
 
 
 class ExperimentStore:
@@ -490,6 +528,9 @@ class ObserverService:
         self.preflight_quiet_seconds = preflight_quiet_seconds
         self.start_timeout = start_timeout
         self.store = ExperimentStore(db_path)
+        self.db_path = Path(db_path)
+        # One analysis generation at a time, so two requests never write the same folder.
+        self._analysis_lock = threading.Lock()
         # Analysis outputs, one folder per experiment name; a rename moves its folder.
         self.output_root = (
             experiment_names.default_output_root() if output_root is None else Path(output_root)
@@ -1203,6 +1244,66 @@ class ObserverService:
             }
             return result
 
+    def analysis_manifest(self, run_id):
+        """Experiment ``run_id``'s analysis manifest, plus the ``slug`` of its output folder.
+
+        Writes the output first (``analysis.generate``, keeping files already
+        there) when the manifest or a file it lists is missing or the manifest is
+        unreadable. A folder whose manifest names another experiment is never
+        written into (ADR 0006: a kept output folder is that experiment's own).
+        Rename takes the same lock, so the folder cannot move mid-generation.
+        Raises ``experiment_names.UnknownExperiment``,
+        ``experiment_names.NameRejected`` (folder held by another experiment) or
+        ``analysis.AnalysisError`` (matplotlib missing, library unreadable).
+        """
+        import analysis  # imported here: analysis.history imports this module
+
+        with self._analysis_lock:
+            _, folder = self.store.output_folder(run_id, self.output_root)
+            manifest = load_analysis_manifest(folder)
+            if manifest is not None and manifest.get("run_id") != run_id:
+                raise experiment_names.NameRejected(
+                    f"the output folder {folder.name!r} holds another experiment's analysis; "
+                    "rename this experiment to give it a folder of its own")
+            if manifest is None or not is_complete(manifest, folder):
+                analysis.generate(self.db_path, run_id, output_root=self.output_root)
+                manifest = load_analysis_manifest(folder)
+                if manifest is None or manifest.get("run_id") != run_id or not is_complete(manifest, folder):
+                    raise analysis.AnalysisError(f"no complete analysis output in {folder}")
+        return {**manifest, "slug": folder.name}
+
+    def analysis_file(self, slug, filename):
+        """The bytes of ``filename`` in the output folder ``slug``, or ``None``.
+
+        ``None`` unless that folder sits directly in the output root once symlinks
+        are resolved, its manifest lists ``filename``, the file has a servable
+        suffix, and the file itself also resolves inside that folder. Raises
+        ``ValueError`` when ``slug`` or ``filename`` is not one plain path segment.
+        """
+        if not (_is_plain_filename(slug) and _is_plain_filename(filename)):
+            raise ValueError("not a plain path segment")
+        if Path(filename).suffix not in OUTPUT_TYPES:
+            return None
+        root = self.output_root.resolve()
+        folder = (root / slug).resolve()
+        if folder.parent != root:
+            return None
+        manifest = load_analysis_manifest(folder)
+        if manifest is None or filename not in manifest["files"]:
+            return None
+        target = (folder / filename).resolve()
+        if target.parent != folder:
+            return None
+        try:
+            # O_NOFOLLOW: a symlink swapped in after the check above is refused too.
+            descriptor = os.open(target, os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError:
+            return None
+        with os.fdopen(descriptor, "rb") as file:
+            if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                return None
+            return file.read()
+
     def ui_idle_seconds(self):
         """Seconds since the last HTTP request from the UI (or since construction)."""
         return time.monotonic() - self._last_ui_request
@@ -1252,6 +1353,8 @@ class ObserverService:
                     parts = path.strip("/").split("/")
                     if len(parts) not in (3, 4):
                         return self.respond(404, {"error": "not found"})
+                    if len(parts) == 4 and parts[3] == "analysis":
+                        return self.serve_analysis(parts[2])
                     try:
                         run_id = parts[2]
                         if len(parts) == 3:
@@ -1275,8 +1378,48 @@ class ObserverService:
                         self.respond(404, {"error": "run not found"})
                     except ValueError:
                         self.respond(400, {"error": "invalid cursor or frame"})
+                elif path.startswith("/output/"):
+                    self.output_file(path[len("/output/"):])
                 else:
                     self.respond(404, {"error": "not found"})
+
+            def output_file(self, rest):
+                # Split before decoding, so an encoded "/" (%2f) cannot add a segment.
+                segments = [unquote(segment) for segment in rest.split("/")]
+                try:
+                    if len(segments) != 2:
+                        raise ValueError("expected /output/<slug>/<file>")
+                    slug, filename = segments
+                    body = service.analysis_file(slug, filename)
+                except ValueError:
+                    return self.respond(400, {"error": "expected /output/<folder>/<file>"})
+                if body is None:
+                    return self.respond(404, {"error": "not found"})
+                suffix = Path(filename).suffix
+                self.send_response(200)
+                self.send_header("Content-Type", OUTPUT_TYPES[suffix])
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Cache-Control", "no-store")
+                if suffix in OUTPUT_DOWNLOADS:
+                    self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def serve_analysis(self, run_id):
+                from analysis import AnalysisError  # see ObserverService.analysis_manifest
+
+                try:
+                    manifest = service.analysis_manifest(run_id)
+                except experiment_names.UnknownExperiment:
+                    return self.respond(404, {"error": "experiment not found"})
+                except experiment_names.NameRejected as error:
+                    return self.respond(409, {"error": str(error)})
+                except AnalysisError as error:
+                    return self.respond(503, {"error": str(error)})
+                except OSError as error:
+                    return self.respond(500, {"error": f"analysis output not written: {error}"})
+                self.respond(200, manifest)
 
             def do_POST(self):
                 path = urlparse(self.path).path
@@ -1309,7 +1452,8 @@ class ObserverService:
                 except (ValueError, KeyError):
                     return self.respond(400, {"error": 'expected a JSON body {"name": "..."}'})
                 try:
-                    name = service.store.rename(run_id, name, service.output_root)
+                    with service._analysis_lock:  # never move a folder being generated into
+                        name = service.store.rename(run_id, name, service.output_root)
                 except experiment_names.UnknownExperiment:
                     return self.respond(404, {"error": "experiment not found"})
                 except experiment_names.NameRejected as error:
@@ -1473,6 +1617,13 @@ def parse_args(argv=None):
         "--no-open-ui", action="store_true", help="do not open the desktop browser"
     )
     parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="analysis output root, one folder per experiment name (default: ./output)",
+    )
+    parser.add_argument(
         "--auto",
         action="store_true",
         help="run one experiment with no person: start when every expected node "
@@ -1511,6 +1662,7 @@ def main(argv=None):
         host=args.host,
         port=args.report_port,
         http_port=args.http_port,
+        output_root=args.output_dir,
     )
     try:
         observer.start()

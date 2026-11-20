@@ -11,6 +11,7 @@ import pytest
 from containers.topologies import manager
 from containers.topologies.manager import (
     generate_start_commands,
+    can_open_connection,
     generate_stop_commands,
     get_links,
     link_is_routable,
@@ -90,7 +91,6 @@ def test_same_network_is_routable_without_a_router():
     ("allow", [], True),
     ("filter", [5000], True),
     ("filter", [8080], False),
-    ("diode", [5000], False),
     ("drop", [5000], False),
 ])
 def test_router_firewall_mode_decides_cross_network_links(mode, ports, expected):
@@ -121,8 +121,41 @@ def test_multi_hop_needs_every_router_on_the_path_to_pass():
     assert link_is_routable(topo, "a", "c")
 
 
+def test_link_across_a_diode_is_routable_in_either_argument_order():
+    # A diode lets only its first-listed network open connections. The link is
+    # still routable: one side can dial, so messages flow one way.
+    topo = two_networks(mode="diode")
+    assert link_is_routable(topo, "a", "c")
+    assert link_is_routable(topo, "c", "a")
+
+
+def test_diode_only_opens_connections_from_its_first_network():
+    topo = two_networks(mode="diode")
+    assert can_open_connection(topo, "a", "c")
+    assert not can_open_connection(topo, "c", "a")
+    assert can_open_connection(topo, "a", "b")
+
+
+def test_diode_chain_is_not_routable_when_it_points_away_from_the_middle():
+    # net-a -> net-b and net-c -> net-b via two diodes: a and c (on net-b)
+    # are reachable, but neither net-a nor net-c can reach the other.
+    topo = two_networks(mode="allow")
+    del topo["router"]
+    topo["networks"]["net-c"] = {"subnet": "10.0.3.0/24", "internal": True}
+    topo["nodes"]["d"] = {"network": "net-c", "ip": "10.0.3.10"}
+    topo["routers"] = {
+        "r1": {"firewall_mode": "diode",
+               "interfaces": [{"network": "net-a", "ip": "10.0.1.1"}, {"network": "net-b", "ip": "10.0.2.1"}]},
+        "r2": {"firewall_mode": "diode",
+               "interfaces": [{"network": "net-c", "ip": "10.0.3.1"}, {"network": "net-b", "ip": "10.0.2.2"}]},
+    }
+    assert link_is_routable(topo, "a", "c")
+    assert not link_is_routable(topo, "a", "d")
+    assert not link_is_routable(topo, "d", "a")
+
+
 def test_unroutable_link_is_rejected_at_load():
-    topo = with_settings(two_networks(mode="diode"), links=[["a", "c"]])
+    topo = with_settings(two_networks(mode="drop"), links=[["a", "c"]])
     with pytest.raises(ValueError, match="not routable"):
         validate_topology(topo)
 

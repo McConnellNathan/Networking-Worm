@@ -6,13 +6,15 @@ messaging code into the VM disk with virt-customize, then saves it as the gold
 snapshot that every experiment starts from. The VM itself never gets a network
 interface; only the temporary libguestfs appliance has outbound access.
 
-Re-run it after changing node.py, observer.py, experiment_names.py,
-experiment_library.py, protocol/ or infections/.
+A SHA-256 fingerprint of everything baked in (the messaging code, containers/
+and containment/guest/) is saved next to the gold snapshot. When any of those
+files changes, the snapshot is stale and `make experiment` re-provisions it.
+Topology TOMLs are uploaded before every boot, so editing them needs no rebuild.
 
 Usage:
   python3 containment/provision_vm.py              # (re-)provision
-  python3 containment/provision_vm.py --if-needed  # only if no gold snapshot yet
-  python3 containment/provision_vm.py --check      # exit 0 if provisioned, else 1
+  python3 containment/provision_vm.py --if-needed  # only if the gold snapshot is missing or stale
+  python3 containment/provision_vm.py --check      # exit 0 if the gold snapshot is current, else 1
   make provision
 """
 
@@ -30,14 +32,28 @@ from containment.host import orchestrator, vm  # noqa: E402
 from containment.host.preflight import PreflightError  # noqa: E402
 from containment.run_experiment import UNSYNCED_MARKER, default_experiments_dir  # noqa: E402
 
+MAX_CHANGES_SHOWN = 10
+
+
+def describe_state(state, changed):
+    if state == "current":
+        return "[PROVISIONED]"
+    if state == "missing":
+        return "[NOT PROVISIONED] No gold snapshot; run 'make provision'."
+    lines = ["[STALE] Gold snapshot is out of date:"]
+    lines += [f"  {path}" for path in changed[:MAX_CHANGES_SHOWN]]
+    if len(changed) > MAX_CHANGES_SHOWN:
+        lines.append(f"  ... and {len(changed) - MAX_CHANGES_SHOWN} more")
+    return "\n".join(lines)
+
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Provision the experiment VM and create its gold snapshot.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true",
-                      help="Only report whether the gold snapshot exists (exit 0) or not (exit 1)")
+                      help="Only report whether the gold snapshot is current (exit 0), or missing or stale (exit 1)")
     mode.add_argument("--if-needed", action="store_true",
-                      help="Provision only when no gold snapshot exists yet")
+                      help="Provision only when the gold snapshot is missing or stale")
     parser.add_argument("--config", type=Path, default=orchestrator.DEFAULT_CONFIG_PATH,
                         help="Path to VM TOML configuration")
     parser.add_argument("--experiments-dir", type=Path, default=default_experiments_dir(),
@@ -45,13 +61,14 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     try:
-        provisioned = orchestrator.is_provisioned(args.config)
-        if args.check:
-            print("[PROVISIONED]" if provisioned else "[NOT PROVISIONED] No gold snapshot; run 'make provision'.")
-            return 0 if provisioned else 1
-        if args.if_needed and provisioned:
-            print("VM already provisioned (gold snapshot present).")
-            return 0
+        if args.check or args.if_needed:
+            state, changed = orchestrator.provisioning_state(args.config)
+            if args.check:
+                print(describe_state(state, changed))
+                return 0 if state == "current" else 1
+            if state == "current":
+                print("VM already provisioned (gold snapshot is current).")
+                return 0
 
         if (args.experiments_dir / UNSYNCED_MARKER).is_file():
             print(

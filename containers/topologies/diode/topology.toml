@@ -7,6 +7,17 @@
 name = "diode"
 description = "Industrial unidirectional data diode separating protected SCADA core from monitoring network"
 experiment_id = "diode-experiment"
+# Messaging: links across the diode are legal because the SCADA side can dial.
+# Messages then flow only SCADA -> monitoring; monitoring can never dial back.
+# Seeded in the monitoring zone, the infection is contained there. For the
+# other direction, set initial_infected = ["scada-plc-1"]: it reaches all four.
+links = [
+    ["scada-plc-1", "scada-rtu-1"],
+    ["scada-rtu-1", "mon-historian"],
+    ["mon-historian", "mon-analyst"],
+]
+infection = "flood"
+initial_infected = ["mon-analyst"]
 
 [networks.scada-core]
 subnet = "10.0.1.0/24"
