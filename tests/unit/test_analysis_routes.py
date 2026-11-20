@@ -218,9 +218,19 @@ def test_a_symlinked_experiment_folder_outside_the_root_is_not_served(replay, tm
 
 
 @pytest.mark.parametrize("corrupt", ["[]", "null", "{not json", '{"run_id": "run-1", "files": "x"}'])
-def test_a_corrupt_manifest_is_regenerated(replay, corrupt):
+def test_a_corrupt_manifest_is_refused_and_the_folder_left_as_it_is(replay, monkeypatch, corrupt):
+    # Its owner cannot be checked, so the real generate refuses before writing anything.
+    pytest.importorskip("matplotlib", reason="the real analysis.generate needs matplotlib")
+    from analysis.output import generate
+
     _, first = replay.manifest()
-    (replay.output_root / first["slug"] / "manifest.json").write_text(corrupt)
-    status, again = replay.manifest()
-    assert status == 200 and again["files"] == FILES
-    assert replay.generated == ["run-1", "run-1"]
+    folder = replay.output_root / first["slug"]
+    (folder / "manifest.json").write_text(corrupt)
+    before = {path.name: path.read_bytes() for path in folder.iterdir()}
+    monkeypatch.setattr(analysis, "generate", generate)
+
+    status, body = replay.manifest()
+
+    assert status == 503 and "manifest.json cannot be read" in body["error"]
+    assert "delete the folder or fix the file" in body["error"]
+    assert {path.name: path.read_bytes() for path in folder.iterdir()} == before

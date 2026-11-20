@@ -404,3 +404,146 @@ def test_a_folder_holding_another_experiments_output_is_refused_not_regenerated(
     with pytest.raises(AnalysisError, match="another experiment"):
         generate(library, "spread", output_root=tmp_path / "output", force=True)
     assert (folder / "topology.png").read_bytes() == b"the deleted experiment's figure"
+
+
+@pytest.mark.parametrize("corrupt", [
+    "{not json",
+    '["a list, not a manifest"]',
+    '{"run_id": "spread"}',  # no files list: not shaped like a manifest
+])
+def test_a_folder_whose_manifest_cannot_be_read_is_refused_and_left_as_it_is(library, tmp_path, mpl, corrupt):
+    from analysis import AnalysisError, generate
+
+    folder = generate(library, "spread", output_root=tmp_path / "output")
+    (folder / "manifest.json").write_text(corrupt)
+    (folder / "growth_models.png").unlink()
+    before = {path.name: path.read_bytes() for path in folder.iterdir()}
+
+    with pytest.raises(AnalysisError, match="manifest.json cannot be read"):
+        generate(library, "spread", output_root=tmp_path / "output", force=True)
+    assert {path.name: path.read_bytes() for path in folder.iterdir()} == before
+
+
+def test_generate_fits_the_growth_models_once(library, tmp_path, mpl, monkeypatch):
+    from analysis import generate, growth
+
+    calls = []
+    fit = growth.fit_growth_models
+    monkeypatch.setattr(growth, "fit_growth_models", lambda *args, **kwargs: calls.append(1) or fit(*args, **kwargs))
+
+    generate(library, "spread", output_root=tmp_path / "output")
+    assert len(calls) == 1, "the figure, summary and growth tables share one set of fits"
+
+    generate(library, "spread", output_root=tmp_path / "output", force=True)
+    assert len(calls) == 2, "a new generate (a new history) fits again"
+
+
+# --- the growth_models figure -------------------------------------------------
+
+def _late_spread(library):
+    """``spread`` seeded at +100 s, last infected at +110 s, ending at +600 s: a long flat tail."""
+    import dataclasses
+    from analysis import load_experiment
+
+    return dataclasses.replace(load_experiment(library, "spread"), ended=STARTED + 600.0, infections=[
+        {"node": "node-a", "by": None, "at": STARTED + 100.0},
+        {"node": "node-b", "by": "node-a", "at": STARTED + 102.0},
+        {"node": "node-c", "by": "node-b", "at": STARTED + 105.0},
+        {"node": "node-d", "by": "node-c", "at": STARTED + 110.0},
+    ])
+
+
+def test_the_growth_figure_is_cropped_to_the_infection_window_with_padding(library, mpl):
+    from analysis import figures
+
+    main = figures.growth_models(_late_spread(library)).axes[0]
+
+    left, right = main.get_xlim()
+    # 5–10 % of the 10 s window on each side; the flat tail to 600 s is dropped.
+    assert 100 - 1.0 <= left <= 100 - 0.5
+    assert 110 + 0.5 <= right <= 110 + 1.0
+    step = main.get_lines()[0]
+    assert max(step.get_xdata()) <= right, "the observed steps stop at the axis edge"
+
+
+def test_one_moment_of_infection_or_none_still_gets_a_window_of_its_own(library, mpl):
+    import dataclasses
+    from analysis import figures, load_experiment
+
+    stalled = load_experiment(library, "stalled")  # a single infection, at +0 s
+    left, right = figures.growth_models(stalled).axes[0].get_xlim()
+    assert (left, right) == (0.0, pytest.approx(1.0)), "never before the start, at least 1 s wide"
+
+    nothing = dataclasses.replace(stalled, infections=[])
+    assert figures.growth_models(nothing).axes[0].get_xlim() == (0.0, 60.0), "the whole experiment"
+
+
+def _model_lines(axes):
+    """``{legend label: Line2D}`` for the drawn growth-model curves."""
+    from analysis import growth
+
+    names = tuple(growth.LABELS.values())
+    return {line.get_label(): line for line in axes.get_lines() if line.get_label().startswith(names)}
+
+
+def test_the_growth_legend_names_each_model_and_its_tags_only(library, mpl):
+    import re
+    from analysis import figures
+
+    figure = figures.growth_models(_late_spread(library))
+
+    labels = [text.get_text() for text in figure.legends[0].get_texts()]
+    assert labels[:2] == ["observed first infections", "N = 4 nodes"]
+    model = re.compile(r"(Linear|Quadratic|Exponential|Logistic \(SI\))( — (best fit|not fitted|exceeds N)"
+                       r"(, (best fit|exceeds N))?)?")
+    assert all(model.fullmatch(label) for label in labels[2:]), labels
+    assert "Quadratic — not fitted" in labels and "Logistic (SI) — not fitted" in labels  # n = 4 < 5
+    assert sum("best fit" in label for label in labels) == 1
+
+
+def test_each_model_has_its_own_line_style_and_one_width_with_the_best_fit_on_top(library, mpl):
+    from analysis import figures
+
+    main = figures.growth_models(_late_spread(library)).axes[0]
+    lines = _model_lines(main)
+
+    drawn = {label.split(" — ")[0]: line for label, line in lines.items() if line.get_xdata().size}
+    assert {name: line.get_linestyle() for name, line in drawn.items()} == {"Linear": "-", "Exponential": "-."}
+    assert len({line.get_linewidth() for line in drawn.values()}) == 1
+    assert all(line.get_marker() in ("None", "", None) for line in lines.values()), "no markers on curves"
+    best = next(line for label, line in lines.items() if "best fit" in label)
+    assert all(best.get_zorder() > line.get_zorder() for line in drawn.values() if line is not best)
+    points = [line for line in main.get_lines() if line.get_marker() == "o"]
+    assert len(points) == 1 and list(points[0].get_xdata()) == [100.0, 102.0, 105.0, 110.0]
+    assert list(points[0].get_ydata()) == [1, 2, 3, 4]
+
+
+def test_a_residual_panel_shows_observed_minus_predicted_for_each_fitted_model(library, mpl):
+    from analysis import figures
+
+    figure = figures.growth_models(_late_spread(library))
+
+    main, residuals = figure.axes[:2]
+    assert residuals.get_ylabel() == "Residual (nodes)"
+    assert residuals.get_xlim() == main.get_xlim(), "the panels share the time axis"
+    lines = _model_lines(residuals)
+    assert sorted(label.split(" — ")[0] for label in lines) == ["Exponential", "Linear"], "fitted only"
+    linear = next(line for label, line in lines.items() if label.startswith("Linear"))
+    # By hand, on τ = 0, 2, 5, 10: I = aτ + b with a = 16.5 / 56.75, b = 2.5 − 4.25a.
+    a = 16.5 / 56.75
+    b = 2.5 - 4.25 * a
+    assert list(linear.get_xdata()) == [100.0, 102.0, 105.0, 110.0]
+    assert linear.get_ydata() == pytest.approx([k - (a * tau + b) for tau, k in ((0, 1), (2, 2), (5, 3), (10, 4))])
+    assert linear.get_linestyle() == "-" and linear.get_color() == figures.MODEL_COLOURS["linear"]
+    assert any(list(line.get_ydata()) == [0, 0] for line in residuals.get_lines()), "a zero line"
+
+
+def test_without_any_fit_the_residual_panel_keeps_only_its_zero_line(library, mpl):
+    from analysis import figures, load_experiment
+
+    figure = figures.growth_models(load_experiment(library, "stalled"))
+
+    residuals = figure.axes[1]
+    assert [list(line.get_ydata()) for line in residuals.get_lines()] == [[0, 0]]
+    low, high = residuals.get_ylim()
+    assert low < 0 < high, "the zero line is inside the panel"

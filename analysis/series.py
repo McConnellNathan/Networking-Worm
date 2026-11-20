@@ -5,6 +5,7 @@ imported when first used. Times are seconds since the experiment started.
 """
 
 import math
+import weakref
 from datetime import datetime
 
 NOT_REACHED = "—"
@@ -167,12 +168,32 @@ def growth_origin(history):
     return min(seeded) if seeded else (first[0][0] if first else None)
 
 
+# id(history) -> (weak reference to it, its fits). The history is frozen but holds lists, so it
+# cannot be hashed; the weak reference proves the id still names the same object and drops the
+# entry when the history is freed.
+_FITS = {}
+
+
 def growth_fits(history):
-    """``{model: analysis.growth.Fit}`` for this experiment; needs NumPy."""
+    """``{model: analysis.growth.Fit}`` for this experiment; needs NumPy.
+
+    Fitted once per history object: the figure, the summary and the growth
+    tables all reuse it. Treat the result as read-only.
+    """
+    key = id(history)
+    entry = _FITS.get(key)
+    if entry is not None and entry[0]() is history:
+        return entry[1]
     from analysis import growth
 
     taus, counts = growth_observations(history)
-    return growth.fit_growth_models(taus, counts, nodes=history.node_count)
+    fits = growth.fit_growth_models(taus, counts, nodes=history.node_count)
+
+    def forget(ref):
+        if _FITS.get(key, (None,))[0] is ref:
+            del _FITS[key]
+    _FITS[key] = (weakref.ref(history, forget), fits)
+    return fits
 
 
 def growth_metrics(history):

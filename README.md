@@ -91,7 +91,7 @@ After each experiment, `make experiment` writes LaTeX-ready graphs and tables fo
 | `infection_curve.pdf` / `.png` | Cumulative infected nodes (and %) over time |
 | `traffic.pdf` / `.png` | Background and infection messages sent over time (all zero without background messages) |
 | `infection_heatmap.pdf` / `.png` | Each node's state (healthy, infected, offline) over time |
-| `growth_models.pdf` / `.png` | The observed cumulative infections against the fitted growth models (see [Growth models and conditioning](#growth-models-and-conditioning)) |
+| `growth_models.pdf` / `.png` | The observed cumulative infections against the fitted growth models (see [Growth models](#growth-models)) |
 | `summary.tex` | `tabular` table for `\input{}` (needs `\usepackage{booktabs}`): name, ID, topology, nodes, initially infected, final infected count and %, start/end, duration, end reason, time to 50% and 100% infected, best-fitting growth model (`---` if never reached) |
 | `summary.json` / `.html` | The same table for the UI; the JSON also has the raw numbers |
 | `growth_models.tex` / `.json` / `.html` | One row per growth model: status, equation with its parameters, R² and adjusted R² |
@@ -107,7 +107,9 @@ python3 -m analysis <experiment-id-or-name> [--force]   # --library PATH, --outp
 Output written by an older version of the analysis (an older or missing `analysis_version` in
 its `manifest.json`) is rewritten in full the next time it is opened in the replay or made with
 that command, so it gains the newer figures and tables. A folder whose manifest names another
-experiment is never written into.
+experiment is never written into. Neither is a folder whose `manifest.json` cannot be read,
+because its owner cannot be checked: delete that folder (or fix the file) to make the output
+again.
 
 A failed analysis is reported with that command but does not fail the experiment: its recorded
 history is already in the library.
@@ -131,7 +133,7 @@ python3 -m pip install --user matplotlib                       # or with pip, an
 
 Without it the experiment still runs and is recorded, and the summary says how to install it.
 
-### Growth models and conditioning
+### Growth models
 
 The `growth_models` figure and table compare how the infection actually spread with four growth
 models, fitted by least squares to the experiment's **first infections**: one point (τ_k, k) per
@@ -172,12 +174,27 @@ R² and adjusted R² are computed on the raw infection counts:
 `R² = 1 − SS_res/SS_tot` and `adj R² = 1 − (1 − R²)(n − 1)/(n − p − 1)`. When every count is
 equal (SS_tot = 0), R² is undefined and the model is not ranked. The **best-fitting model**
 is the fitted model with the highest adjusted R². A tie goes to the model with fewer
-parameters. The figure draws it thicker and tags it "best fit".
+parameters. The figure draws it on top of the others and tags it "best fit".
 
-In the figure, a horizontal line marks N. Any part of a fitted curve above N is physically
-impossible. It is drawn faded and dotted, never clamped, and the model's legend entry says
-"exceeds N". The y-axis stops at 1.5 N, and a curve cut there is marked with ▲. Each model has
-one colour and marker, shared by all the growth figures. The observed curve is drawn in black.
+How to read the `growth_models` figure:
+
+- **Time window**: the x-axis shows only the infection window, from just before the earliest
+  seeded infection to the last first infection, with a little padding. The flat tail after
+  the last infection is left out (the `infection_curve` figure still shows the whole run).
+- **Observed data**: the black step curve, with a point at each first infection. These points
+  are what the models are fitted to.
+- **Models**: each model has one colour and one line style, shared by the growth figures:
+  linear solid, quadratic dashed, exponential dash-dot, logistic dotted. All are drawn at the
+  same width and without markers.
+- **Legend**: model names and tags only: "best fit", "not fitted" and "exceeds N". The
+  equations, adjusted R² and the reasons a model was not fitted are in the growth model table.
+- **N**: a thin grey line marks the node count N. Any part of a fitted curve above it is
+  physically impossible. It is drawn faded in the model's own line style, never clamped, and
+  the model's legend entry says "exceeds N". The y-axis stops at 1.5 N, and a curve cut there
+  is marked with ▲.
+- **Residuals**: the lower panel shows observed − predicted, in nodes, at each first infection
+  for each fitted model, with a zero line. A good fit stays close to zero with no pattern; a
+  model that is above then below then above again is the wrong shape for the data.
 
 New metrics in `summary.json` → `metrics`. A value that is undefined is `null`, never `NaN`
 or `Infinity`:

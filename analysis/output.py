@@ -76,7 +76,7 @@ def generate(library, run_id, output_root=None, force=False):
     is from an older (or no) ``ANALYSIS_VERSION`` is all rewritten, as if
     ``force``. Raises ``AnalysisError`` when matplotlib is missing, the
     experiment cannot be read, or the folder's manifest names another
-    experiment (ADR 0006: that folder is kept as it is).
+    experiment or cannot be read (ADR 0006: that folder is kept as it is).
     """
     figures = _figures()
     output_root = Path(output_root) if output_root is not None else experiment_names.default_output_root()
@@ -84,12 +84,16 @@ def generate(library, run_id, output_root=None, force=False):
     name, folder = _output_folder(library, run_id, output_root)
     history = dataclasses.replace(history, name=name)
     existing = load_analysis_manifest(folder)
+    if existing is None and (folder / MANIFEST).exists():
+        raise AnalysisError(
+            f"{folder / MANIFEST} cannot be read, so the experiment that owns {folder} "
+            "cannot be checked; delete the folder or fix the file")
     if existing is not None and existing.get("run_id") != run_id:
         raise AnalysisError(
             f"the output folder {folder} holds another experiment's analysis; "
             "rename this experiment to give it a folder of its own")
-    if (folder / MANIFEST).exists() and not is_current(existing):
-        force = True  # older, unversioned or unreadable output is not reused
+    if existing is not None and not is_current(existing):
+        force = True  # older or unversioned output is not reused
     folder.mkdir(parents=True, exist_ok=True)
 
     files = []

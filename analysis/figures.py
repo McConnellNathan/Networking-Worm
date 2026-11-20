@@ -23,15 +23,21 @@ ROUTER_COLOUR = "#495057"
 BACKGROUND_COLOUR = "#457b9d"
 INFECTION_COLOUR = HEALTH_COLOURS["infected"]
 UNKNOWN_NETWORK = "unknown network"
-# One colour and marker per growth model, shared by every growth figure. The colours are
-# a validated categorical set; the markers keep the closest pair apart for colour-blind readers.
+# One colour, line style and marker per growth model, shared by every growth figure. The
+# colours are a validated categorical set. Curves are told apart by line style as well, which
+# keeps the closest pair (exponential, logistic) apart for colour-blind readers. Curves carry
+# no markers; the markers are for scatter figures of per-model points (tickets 02 and 03).
 MODEL_COLOURS = {"linear": "#2a78d6", "quadratic": "#c98500", "exponential": "#e87ba4",
                  "logistic": "#1baf7a"}
+MODEL_LINESTYLES = {"linear": "-", "quadratic": "--", "exponential": "-.", "logistic": ":"}
 MODEL_MARKERS = {"linear": "o", "quadratic": "s", "exponential": "^", "logistic": "D"}
+MODEL_WIDTH = 2.0
 OBSERVED_COLOUR = "#212529"  # measured data in ink, models in colour
 LIMIT_COLOUR = "#6c757d"
 CURVE_SAMPLES = 400
 Y_CAP = 1.5  # the y-axis stops at 1.5 N; a curve beyond it is cut and marked
+WINDOW_PAD = 0.075  # growth_models shows the infection window plus 7.5 % of it each side
+MIN_WINDOW = 1.0  # seconds shown when every infection happened at the same moment
 
 
 def _figure(width=6.4, height=4.0):
@@ -277,55 +283,85 @@ def _near(mask):
 
 
 def _plot_model(axes, fit, x, y, nodes, cap, floor, best):
-    """One fitted curve: solid up to N, faded and dotted above it, cut and marked at ``cap``/``floor``.
+    """One fitted curve in its model's style: full up to N, faded above it, cut and marked at ``cap``/``floor``.
 
     Returns ``(lowest y, highest drawn y)``.
     """
-    colour, above = MODEL_COLOURS[fit.model], y > nodes
-    label = f"{fit.label}: {fit.equation(latex=True)}, adj. $R^2$ = " + (
-        "undefined" if fit.adj_r2 is None else f"{fit.adj_r2:.3f}")
-    if best:
-        label += "  [best fit]"
+    colour, style, above = MODEL_COLOURS[fit.model], MODEL_LINESTYLES[fit.model], y > nodes
+    tags = (["best fit"] if best else []) + (["exceeds N"] if above.any() else [])
+    label = fit.label + (f" — {', '.join(tags)}" if tags else "")
+    zorder = 5 if best else 4
+    axes.plot(x, np.where(_near(~above), y, np.nan), color=colour, linestyle=style,
+              linewidth=MODEL_WIDTH, label=label, zorder=zorder)
     if above.any():
-        label += "  [exceeds N]"
-    axes.plot(x, np.where(_near(~above), y, np.nan), color=colour, linewidth=3.2 if best else 1.6,
-              marker=MODEL_MARKERS[fit.model], markersize=4, markevery=0.1, label=label, zorder=4)
-    if above.any():
-        axes.plot(x, np.where(_near(above), y, np.nan), color=colour, linewidth=1.4,
-                  linestyle=":", alpha=0.45, zorder=2)
+        axes.plot(x, np.where(_near(above), y, np.nan), color=colour, linestyle=style,
+                  linewidth=MODEL_WIDTH, alpha=0.4, zorder=zorder - 2)
     for side, edge, marker in ((y > cap, cap, "^"), (y < floor, floor, "v")):
         beyond = np.flatnonzero(side)
         if beyond.size:
             axes.plot([x[beyond[0]]], [edge], marker=marker, markersize=9, color=colour, alpha=0.6,
-                      clip_on=False, zorder=5)
+                      clip_on=False, zorder=6)
     return float(max(np.min(y), floor)), float(min(np.max(y), cap))
 
 
-def growth_models(history):
-    """The observed cumulative infections against the four fitted growth models.
+def _window(origin, taus, end):
+    """``(left, right)`` seconds since the start: the infection window plus ``WINDOW_PAD`` each side.
 
-    Each fit is drawn over the observed span, from the earliest seeded
-    infection to the last first infection; the best fit is thicker. Values above
-    N are drawn faded and dotted, never clamped; the y-axis stops at 1.5 N.
+    The window runs from the earliest seeded infection to the last first
+    infection, never starting before 0 s, and is at least ``MIN_WINDOW`` wide
+    (all infections at one moment). No infections at all show the whole
+    experiment, ``0 … max(end, 1)``.
+    """
+    if origin is None:
+        return 0.0, max(end, 1.0)
+    first, last = origin + min(0.0, min(taus)), origin + max(taus)
+    pad = WINDOW_PAD * (last - first) if last > first else MIN_WINDOW / 2
+    left = max(0.0, first - pad)
+    return left, max(last + pad, left + MIN_WINDOW)
+
+
+def _crop_steps(times, counts, right):
+    """The step curve up to ``right``, ending exactly there at the count it had reached."""
+    kept = [index for index, moment in enumerate(times) if moment <= right]
+    return [times[index] for index in kept] + [right], [counts[index] for index in kept] + [counts[kept[-1]]]
+
+
+def growth_models(history):
+    """The observed cumulative infections against the four fitted growth models, with residuals.
+
+    The time axis shows the infection window, from the earliest seeded
+    infection to the last first infection, plus a little padding. Each fit is
+    drawn over that span in its model's colour and line style, all at one
+    width; the best fit is drawn on top. Values above N are drawn faded, never
+    clamped; the y-axis stops at 1.5 N. The legend names the models and their
+    tags only (the growth model table holds the equations and adjusted R²). The
+    lower panel shows observed − predicted at each first infection, per fitted
+    model.
     """
     times, counts = series.infection_curve(history)
-    taus, _ = series.growth_observations(history)
+    taus, ks = series.growth_observations(history)
     fits = series.growth_fits(history)
     best = growth.best_model(fits)
     origin = series.growth_origin(history)
     nodes = history.node_count
     cap = Y_CAP * max(nodes, 1)
-    figure = _figure(7.2, 5.6)
-    axes = figure.add_subplot()
-    axes.step(times, counts, where="post", color=OBSERVED_COLOUR, linewidth=2,
-              label="observed first infections", zorder=3)
-    axes.axhline(nodes, color=LIMIT_COLOUR, linestyle="--", linewidth=1, label=f"N = {nodes} nodes")
+    left, right = _window(origin, taus, times[-1])
+    times, counts = _crop_steps(times, counts, right)
+    figure = _figure(9.0, 7.0)
+    axes, residuals = figure.subplots(2, 1, sharex=True, height_ratios=[3, 1])
+    residuals.axhline(0, color=OBSERVED_COLOUR, linewidth=0.8, zorder=3)
+    [steps] = axes.step(times, counts, where="post", color=OBSERVED_COLOUR, linewidth=1.5,
+                        label="observed first infections", zorder=3)
+    [points] = axes.plot([origin + tau for tau in taus], ks, linestyle="none", marker="o",
+                         markersize=5, color=OBSERVED_COLOUR, zorder=7)
+    axes.axhline(nodes, color=LIMIT_COLOUR, linewidth=0.8, label=f"N = {nodes} nodes")
     floor = -0.5 * max(nodes, 1)  # a curve far below 0 is cut and marked too
     bottom, top, cut = 0.0, float(max(nodes, 1)), False
+    spread = 0.0  # the largest residual, for a y-range symmetric round 0
     for model, fit in fits.items():
         if not fit.fitted:
-            axes.plot([], [], color=MODEL_COLOURS[model], marker=MODEL_MARKERS[model], alpha=0.4,
-                      linewidth=1, label=f"{fit.label}: not fitted ({fit.reason})")
+            axes.plot([], [], color=MODEL_COLOURS[model], linestyle=MODEL_LINESTYLES[model],
+                      linewidth=MODEL_WIDTH, alpha=0.4, label=f"{fit.label} — not fitted")
             continue
         grid = np.linspace(0.0, max(taus), CURVE_SAMPLES)
         y = fit.predict(grid)
@@ -333,16 +369,25 @@ def growth_models(history):
         bottom = min(bottom, low)
         top = max(top, high)
         cut = cut or bool(np.any(y > cap))
+        residual = np.asarray(ks) - fit.predict(taus)
+        spread = max(spread, float(np.max(np.abs(residual))))
+        residuals.plot([origin + tau for tau in taus], residual,
+                       color=MODEL_COLOURS[model], linestyle=MODEL_LINESTYLES[model],
+                       linewidth=MODEL_WIDTH, label=fit.label, zorder=5 if model == best else 4)
     if not any(fit.fitted for fit in fits.values()):
-        axes.text(0.5, 0.55, "No growth model could be fitted (see the legend for why)",
+        axes.text(0.5, 0.55, "No growth model could be fitted (the growth model table says why)",
                   transform=axes.transAxes, ha="center", va="center", fontsize=9, color=LIMIT_COLOUR)
     axes.set_ylim(bottom * 1.05, cap if cut else min(top * 1.05, cap))
-    axes.set_xlim(0, max(times[-1], 1.0))
+    axes.set_xlim(left, right)
+    axes.xaxis.set_major_locator(MaxNLocator())
     axes.yaxis.set_major_locator(MaxNLocator(integer=True))
-    axes.set_xlabel("Time since start (s)")
     axes.set_ylabel("Infected nodes")
     axes.grid(True, alpha=0.3)
     axes.set_title("Growth models")
+    residuals.set_ylim(-(spread * 1.15 or 1.0), spread * 1.15 or 1.0)
+    residuals.set_xlabel("Time since start (s)")
+    residuals.set_ylabel("Residual (nodes)")
+    residuals.grid(True, alpha=0.3)
     note = "τ = seconds since the earliest seeded infection"
     if origin is not None:
         note += f" (at {origin:.1f} s)"
@@ -350,7 +395,9 @@ def growth_models(history):
         note += f"; ▲ marks a curve cut at {Y_CAP:g} N"
     if bottom <= floor:
         note += f"; ▼ marks a curve cut at {floor:g}"
-    legend = figure.legend(*axes.get_legend_handles_labels(), loc="outside lower center", fontsize=7,
+    handles, labels = axes.get_legend_handles_labels()
+    handles[labels.index(steps.get_label())] = (steps, points)  # the steps and their points
+    legend = figure.legend(handles, labels, loc="outside lower center", ncols=3, fontsize=7,
                            frameon=False, title=note, title_fontsize=7)
     legend.get_title().set_color(LIMIT_COLOUR)
     return figure
