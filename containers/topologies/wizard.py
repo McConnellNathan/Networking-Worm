@@ -16,8 +16,10 @@ Podman gateway on .254. The router image only filters, so the wizard writes
 each network's static ``routes``: one per subnet reachable through the
 routers, via the first router on the path. A cross-network link is accepted
 only if ``link_is_routable`` says the routers' firewall modes let one end
-open a connection. The picker in ``make experiment`` offers this wizard as
-"Create a new topology".
+open a connection. ``validate_topology`` then also traces each link's packets
+over those routes in both directions. Routers have no routes of their own, so
+a link that crosses two or more routers is rejected and nothing is written.
+The picker in ``make experiment`` offers this wizard as "Create a new topology".
 """
 
 import argparse
@@ -211,7 +213,8 @@ def static_routes(networks, routers, addresses):
     The next hop is this network's address of the first router on the
     shortest path. Firewall modes are ignored: they decide what crosses, and
     even a diode's return traffic needs the route. Networks that reach no
-    other subnet are left out.
+    other subnet are left out. These routes serve the network's nodes only:
+    a router does not follow them, so beyond the first router the path ends.
     """
     subnets = {net.name: net.subnet for net in networks}
     routes = {}

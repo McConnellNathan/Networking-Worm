@@ -230,10 +230,58 @@ def link_is_routable(topo, first, second):
     """True when at least one of two linked nodes can open a connection to the other.
 
     A link across a diode is routable: the diode's source side can dial, so
-    messages flow one way. This models the router firewall modes only, not the
-    static ``routes`` entries.
+    messages flow one way. This models the router firewall modes only;
+    ``where_packet_stops`` checks that the ``routes`` carry packets both ways, and
+    ``validate_topology`` requires both.
     """
     return can_open_connection(topo, first, second) or can_open_connection(topo, second, first)
+
+
+def _network_routes(topo, network):
+    """Return the network's ``routes`` as ``(subnet, next_hop)`` pairs.
+
+    Each entry is Podman's ``"subnet,next_hop[,metric]"``; the metric is ignored.
+    """
+    pairs = []
+    for entry in topo["networks"][network].get("routes", []):
+        parts = entry.split(",") if isinstance(entry, str) else []
+        try:
+            pairs.append((ipaddress.ip_network(parts[0].strip()),
+                          ipaddress.ip_address(parts[1].strip())))
+        except (IndexError, ValueError) as error:
+            raise ValueError(f"Network '{network}' route {entry!r} must be "
+                             "'subnet,next_hop'") from error
+    return pairs
+
+
+def where_packet_stops(topo, sender, receiver):
+    """Trace a packet from node ``sender`` to node ``receiver`` over the installed routes.
+
+    Returns None when it arrives, else where it stops and why. A node delivers
+    on its own network directly and otherwise follows its network's most
+    specific matching route. A router delivers to any network it sits on and
+    knows no other route: routes it inherits from its networks were written for
+    their nodes, and following them is what leaves multi-router paths one-way.
+    Firewall modes are not modelled here; ``link_is_routable`` covers them.
+    """
+    nodes = topo["nodes"]
+    network, goal = nodes[sender]["network"], nodes[receiver]["network"]
+    if network == goal:
+        return None
+    destination = ipaddress.ip_address(nodes[receiver]["ip"])
+    matches = [(subnet, hop) for subnet, hop in _network_routes(topo, network)
+               if destination in subnet]
+    if not matches:
+        return f"node '{sender}': network '{network}' has no route to {destination}"
+    _, next_hop = max(matches, key=lambda match: match[0].prefixlen)
+    for router in get_routers(topo):
+        for iface in router.get("interfaces", []):
+            if iface.get("network") == network and ipaddress.ip_address(iface["ip"]) == next_hop:
+                if any(other.get("network") == goal for other in router["interfaces"]):
+                    return None
+                return (f"router '{router.get('name', 'router')}': it has no route "
+                        f"to network '{goal}'")
+    return f"node '{sender}': next hop {next_hop} is not a router on network '{network}'"
 
 
 def observer_interfaces(topo):
@@ -331,6 +379,13 @@ def validate_topology(data):
                 f"Link between '{first}' and '{second}' is not routable: no router path "
                 f"lets either node open a connection on port {get_port(data)}"
             )
+        for sender, receiver in ((first, second), (second, first)):
+            stop = where_packet_stops(data, sender, receiver)
+            if stop:
+                raise ValueError(
+                    f"Link between '{first}' and '{second}' cannot carry packets "
+                    f"from '{sender}' to '{receiver}': they stop at {stop}"
+                )
     initial = _setting(data, "initial_infected", [])
     if not isinstance(initial, list):
         raise ValueError("[topology] initial_infected must be a list of node names")

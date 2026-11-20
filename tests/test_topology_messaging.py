@@ -160,6 +160,74 @@ def test_unroutable_link_is_rejected_at_load():
         validate_topology(topo)
 
 
+# --- routes: packets must arrive both ways ----------------------------------
+
+def three_network_chain(links):
+    """net-a -r1- net-b -r2- net-c, with the routes the wizard writes for each network."""
+    return {
+        "topology": {"name": "chain3", "links": links},
+        "networks": {
+            "net-a": {"subnet": "10.0.1.0/24", "internal": True,
+                      "routes": ["10.0.2.0/24,10.0.1.1", "10.0.3.0/24,10.0.1.1"]},
+            "net-b": {"subnet": "10.0.2.0/24", "internal": True,
+                      "routes": ["10.0.1.0/24,10.0.2.1", "10.0.3.0/24,10.0.2.2"]},
+            "net-c": {"subnet": "10.0.3.0/24", "internal": True,
+                      "routes": ["10.0.1.0/24,10.0.3.1", "10.0.2.0/24,10.0.3.1"]},
+        },
+        "nodes": {
+            "a": {"network": "net-a", "ip": "10.0.1.10"},
+            "b": {"network": "net-b", "ip": "10.0.2.10"},
+            "c": {"network": "net-c", "ip": "10.0.3.10"},
+        },
+        "routers": {
+            "r1": {"firewall_mode": "allow",
+                   "interfaces": [{"network": "net-a", "ip": "10.0.1.1"},
+                                  {"network": "net-b", "ip": "10.0.2.1"}]},
+            "r2": {"firewall_mode": "allow",
+                   "interfaces": [{"network": "net-b", "ip": "10.0.2.2"},
+                                  {"network": "net-c", "ip": "10.0.3.1"}]},
+        },
+    }
+
+
+def test_a_link_across_two_routers_is_rejected_because_routers_have_no_routes_of_their_own():
+    # A router only knows the networks it sits on. Routes it would inherit from a
+    # network were written for that network's nodes and are not modelled.
+    with pytest.raises(ValueError) as caught:
+        validate_topology(three_network_chain([["a", "c"]]))
+    message = str(caught.value)
+    assert "'a' and 'c'" in message
+    assert "from 'a' to 'c'" in message
+    assert "router 'r1'" in message
+    assert "net-c" in message
+
+
+def test_links_across_one_router_with_matching_network_routes_validate():
+    validate_topology(three_network_chain([["a", "b"], ["b", "c"]]))
+
+
+def test_a_node_whose_network_has_no_route_to_the_far_network_is_rejected():
+    topo = three_network_chain([["a", "b"]])
+    topo["networks"]["net-b"]["routes"] = ["10.0.3.0/24,10.0.2.2"]
+    with pytest.raises(ValueError, match=r"from 'b' to 'a': they stop at node 'b': "
+                                         r"network 'net-b' has no route to 10\.0\.1\.10"):
+        validate_topology(topo)
+
+
+def test_a_route_whose_next_hop_is_no_router_is_rejected():
+    topo = three_network_chain([["a", "b"]])
+    topo["networks"]["net-a"]["routes"] = ["10.0.2.0/24,10.0.1.254"]
+    with pytest.raises(ValueError, match=r"from 'a' to 'b'.*next hop 10\.0\.1\.254 is not a router"):
+        validate_topology(topo)
+
+
+def test_a_malformed_route_is_rejected_by_name():
+    topo = three_network_chain([["a", "b"]])
+    topo["networks"]["net-a"]["routes"] = ["10.0.2.0/24"]
+    with pytest.raises(ValueError, match="Network 'net-a' route '10.0.2.0/24'"):
+        validate_topology(topo)
+
+
 # --- addresses and observer ------------------------------------------------
 
 def test_observer_takes_host_address_250_on_every_network():

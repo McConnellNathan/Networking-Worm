@@ -257,7 +257,7 @@ The wizard asks for:
 - **Cross-network links** (only when there is a router): pairs of nodes on different networks, typed one pair per line, blank to finish. A pair is refused unless `link_is_routable` finds a router path that lets one of the two open a connection on the node port, so a link through a `drop` router, for example, is asked again.
 - **Experiment settings**: `duration`, `infection`, the initially infected nodes, and whether background messages are on (with optional min and max intervals).
 
-It fills in the rest the way the hand-written routed topologies (`segmented/`, `enterprise/`) do: router interfaces on `.1` to `.9` (in the order the routers were entered, at most nine per network), nodes from `.10` (at most 240 per network, so the observer keeps `.250`), the Podman gateway on `.254`, `experiment_id` equal to the topology name, and `internal = true` on every network, which is never asked. The router image only filters traffic, so the wizard also writes each network's static `routes`: one entry per subnet reachable through the routers, via this network's address of the first router on the shortest path, whatever that router's firewall mode. A bad answer is asked again. The finished TOML is printed, checked with `validate_topology`, and written only when you confirm.
+It fills in the rest the way the hand-written routed topologies (`segmented/`, `enterprise/`) do: router interfaces on `.1` to `.9` (in the order the routers were entered, at most nine per network), nodes from `.10` (at most 240 per network, so the observer keeps `.250`), the Podman gateway on `.254`, `experiment_id` equal to the topology name, and `internal = true` on every network, which is never asked. The router image only filters traffic, so the wizard also writes each network's static `routes`: one entry per subnet reachable through the routers, via this network's address of the first router on the shortest path, whatever that router's firewall mode. A bad answer is asked again. The finished TOML is printed, checked with `validate_topology`, and written only when you confirm. Routers do not follow these routes (they know only the networks they sit on), so a cross-network link that passes through two or more routers fails validation and nothing is written.
 
 ---
 
@@ -293,5 +293,7 @@ python3 -m containers.topologies.manager run segmented --dry-run
   ports, and its HTTP control API stays on loopback inside its container.
 - Loading a topology rejects: non-internal or non-private networks, host networking, published
   ports, addresses outside their network, anything using a `.250` address, and links that are
-  not routable.
+  not routable: either no router path lets one end open a connection on the node port, or the
+  networks' `routes` cannot carry packets both ways. The error names the link, the direction
+  that fails and the node or router where packets stop.
 

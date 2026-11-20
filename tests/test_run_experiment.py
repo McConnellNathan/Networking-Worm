@@ -122,9 +122,14 @@ def started_topology(host, monkeypatch):
     return seen
 
 
+def menu_names():
+    """The topologies the picker numbers: valid ones only, in discovery order."""
+    return [entry.name for entry in manager.discover_topologies()[0]]
+
+
 def test_without_topology_a_terminal_is_prompted_and_the_chosen_number_runs(host, monkeypatch, capsys):
     seen = started_topology(host, monkeypatch)
-    number = 1 + sorted(p.parent.name for p in TOPOLOGIES_DIR.glob("*/topology.toml")).index("segmented")
+    number = 1 + menu_names().index("segmented")
     assert run_without_topology(host, monkeypatch, f"{number}\n") == 0
     assert seen["topology"] == "segmented"
     out = capsys.readouterr().out
@@ -133,7 +138,7 @@ def test_without_topology_a_terminal_is_prompted_and_the_chosen_number_runs(host
 
 def test_invalid_answers_re_prompt_before_anything_is_reset(host, monkeypatch, capsys):
     seen = started_topology(host, monkeypatch)
-    flat = 1 + sorted(p.parent.name for p in TOPOLOGIES_DIR.glob("*/topology.toml")).index("flat")
+    flat = 1 + menu_names().index("flat")
     assert run_without_topology(host, monkeypatch, f"banana\n99\n{flat}\n") == 0
     assert seen["topology"] == "flat"
     assert capsys.readouterr().out.count("Enter a number from 1 to") == 2

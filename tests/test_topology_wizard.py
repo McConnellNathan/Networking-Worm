@@ -196,14 +196,17 @@ def test_without_routers_there_is_no_routers_section_or_routes():
 
 
 def test_routed_toml_round_trips_validates_and_starts_the_routers():
-    data = wizard.build_topology(routed_answers())
+    # Only links that cross one router: routers have no routes of their own yet.
+    answers = routed_answers()
+    answers.cross_links = [["a-2", "b-1"], ["b-2", "c-1"]]
+    data = wizard.build_topology(answers)
     text = wizard.render_toml(data)
     assert '[routers.r1]' in text
     assert text.index("[networks.") < text.index("[routers.") < text.index("[nodes.")
     loaded = tomllib.loads(text)
     assert loaded == data
     validate_topology(loaded)
-    assert link_is_routable(loaded, "a-1", "c-2")
+    assert link_is_routable(loaded, "b-2", "c-1")
     assert ["podman", "network", "connect", "--ip", "10.0.3.1", "C", "r2"] in (
         generate_start_commands(loaded))
 
@@ -491,6 +494,19 @@ def test_a_topology_the_validator_rejects_is_not_written(tmp_path, monkeypatch):
     monkeypatch.setattr(wizard, "validate_topology", reject)
     with pytest.raises(NoTopologyChosen, match="rejected for the test"):
         run(tmp_path, script())
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_link_across_two_routers_is_refused_and_nothing_is_written(tmp_path):
+    # A - router1 - B - router2 - C. Routers have no routes of their own, so
+    # A-1's packets for C-1 stop at router1 and the topology must not be written.
+    answers = ["chain3", "", "3"]
+    for network in "ABC":
+        answers += [network, "", "1", "", ""]
+    answers += ["2", "", "A, B", "allow", "", "B, C", "allow",
+                "A-1 C-1", "", "", "", "", "n"]
+    with pytest.raises(NoTopologyChosen, match="from 'A-1' to 'C-1'.*router 'router1'"):
+        run(tmp_path, answers)
     assert list(tmp_path.iterdir()) == []
 
 
