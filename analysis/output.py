@@ -24,7 +24,8 @@ MANIFEST = "manifest.json"
 INSTALL_HINT = "install it with: python3 -m pip install --user matplotlib"
 # Raise when the output's files or their contents change, so older output is rewritten.
 # 2: growth models (growth_models figure and table, best-fitting model in the summary).
-ANALYSIS_VERSION = 2
+# 3: the comparison table (comparison.tex/.json/.html) and faded, cut-marked comparison curves.
+ANALYSIS_VERSION = 3
 
 
 def is_current(manifest):
@@ -32,7 +33,7 @@ def is_current(manifest):
     return isinstance(manifest, dict) and manifest.get("analysis_version") == ANALYSIS_VERSION
 
 
-def _figures():
+def load_figures():
     """The figures module, or ``AnalysisError`` when matplotlib is not installed."""
     try:
         from analysis import figures
@@ -57,13 +58,21 @@ def write_atomic(target, write):
         partial.unlink(missing_ok=True)
 
 
-def _output_folder(library, run_id, output_root):
+def output_folder(library, run_id, output_root):
     """``(name, folder)``; gives an unnamed experiment its default name first."""
     with open_library(library) as store:
         try:
             return store.output_folder(run_id, output_root)
         except (experiment_names.UnknownExperiment, experiment_names.NameRejected) as error:
             raise AnalysisError(f"no output folder for experiment {run_id!r}: {error}") from error
+
+
+def write_manifest(folder, manifest, force=False):
+    """Write ``manifest`` (a dict) as ``folder/manifest.json`` when ``force``, missing or changed."""
+    text = json.dumps(manifest, indent=2) + "\n"
+    target = folder / MANIFEST
+    if force or not target.exists() or target.read_text(encoding="utf-8") != text:
+        write_atomic(target, lambda path: path.write_text(text, encoding="utf-8"))
 
 
 def generate(library, run_id, output_root=None, force=False):
@@ -78,10 +87,10 @@ def generate(library, run_id, output_root=None, force=False):
     experiment cannot be read, or the folder's manifest names another
     experiment or cannot be read (ADR 0006: that folder is kept as it is).
     """
-    figures = _figures()
+    figures = load_figures()
     output_root = Path(output_root) if output_root is not None else experiment_names.default_output_root()
     history = load_experiment(library, run_id)
-    name, folder = _output_folder(library, run_id, output_root)
+    name, folder = output_folder(library, run_id, output_root)
     history = dataclasses.replace(history, name=name)
     existing = load_analysis_manifest(folder)
     if existing is None and (folder / MANIFEST).exists():
@@ -114,9 +123,6 @@ def generate(library, run_id, output_root=None, force=False):
             text = render(history)
             write_atomic(target, lambda path: path.write_text(text, encoding="utf-8"))
 
-    manifest = json.dumps({"run_id": run_id, "name": name, "analysis_version": ANALYSIS_VERSION,
-                           "files": files}, indent=2) + "\n"
-    target = folder / MANIFEST
-    if force or not target.exists() or target.read_text(encoding="utf-8") != manifest:
-        write_atomic(target, lambda path: path.write_text(manifest, encoding="utf-8"))
+    write_manifest(folder, {"run_id": run_id, "name": name, "analysis_version": ANALYSIS_VERSION,
+                            "files": files}, force)
     return folder

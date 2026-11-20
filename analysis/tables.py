@@ -27,6 +27,7 @@ _LATEX_SPECIAL = {
     "τ": r"$\tau$",
 }
 _EQUATION = series.GROWTH_COLUMNS.index("Equation")
+_COMPARISON_EQUATION = series.COMPARISON_COLUMNS.index("Equation")
 
 
 def latex_escape(text):
@@ -102,3 +103,21 @@ def growth_models_json(history):
 def growth_models_html(history):
     """The growth model table as a ``<table>`` fragment; every value is HTML-escaped."""
     return _html("analysis-growth-models", series.GROWTH_COLUMNS, series.growth_rows(history))
+
+
+def comparison_tex(histories):
+    """The comparison table as a ``tabular``, one row per experiment; equations are LaTeX math."""
+    return _tex("Comparison of experiments " + latex_escape(", ".join(h.run_id for h in histories)),
+                [latex_escape(cell) for cell in series.COMPARISON_COLUMNS],
+                series.comparison_rows(histories, latex=True), "llrllrrr", raw=(_COMPARISON_EQUATION,))
+
+
+def comparison_json(histories):
+    """The comparison rows for the UI, plus each experiment's raw numbers (``metrics["experiments"]``)."""
+    return _json(series.COMPARISON_COLUMNS, series.comparison_rows(histories),
+                 {"experiments": series.comparison_metrics(histories)})
+
+
+def comparison_html(histories):
+    """The comparison table as a ``<table>`` fragment; every value is HTML-escaped."""
+    return _html("comparison-table", series.COMPARISON_COLUMNS, series.comparison_rows(histories))

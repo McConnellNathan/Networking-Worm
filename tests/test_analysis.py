@@ -154,7 +154,7 @@ def test_generate_writes_every_figure_table_and_a_manifest(library, tmp_path, mp
     assert sorted(path.name for path in folder.iterdir()) == sorted(EXPECTED_FILES + ["manifest.json"])
     manifest = json.loads((folder / "manifest.json").read_text())
     assert manifest["run_id"] == "stalled"
-    assert manifest["analysis_version"] == 2
+    assert manifest["analysis_version"] == 3
     assert manifest["name"] == "Ring: stalled experiment"
     assert sorted(manifest["files"]) == EXPECTED_FILES
     for name in EXPECTED_FILES:

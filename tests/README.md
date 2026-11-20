@@ -53,6 +53,9 @@ experiment topology. Mocked checks and loopback TLS do not prove isolation.
 | Analysis output: figures and tables (incl. `growth_models`), manifest `analysis_version`, regeneration of older output, refusal of another experiment's folder or of an unreadable manifest, growth observations without padding, growth models fitted once per `generate`; the `growth_models` figure's cropped time window, names-only legend, per-model line styles and residual panel | `test_analysis.py` |
 | Analysis routes: generate-once manifest, manifest-only file serving, regeneration of older analysis versions, traversal and symlink rejection (`analysis.generate` mocked), an unreadable manifest refused with 503 (real `analysis.generate`) | `unit/test_analysis_routes.py` |
 | Analysis panel: spinner, figures, summary and growth model tables as text, PDF/LaTeX downloads, matplotlib error | `ui/analysis_panel.test.cjs` |
+| Experiment comparisons: order-independent folder (hashed when long), 2–8 rule, PNG/PDF and manifest, reuse/`force`/version regeneration, refusal of a folder held by other experiments or of `comparisons/` held by an experiment, fits reused; the `growth_comparison` chart's best-fit curves in τ and % of nodes against hand-computed points, colours, line styles, faint points, 100 % line and legend; the reserved `comparisons` name | `test_comparison.py`, `test_experiment_names.py` |
+| Comparison route: token required, manifest returned, 400/404/409 mapping, manifest-only serving under `/output/comparisons/` (`analysis.compare` mocked) | `unit/test_comparison_routes.py` |
+| Comparison view: "Compare selected" enabled for 2–8, POST with the token, spinner, chart and downloads, names as text, errors, Back with a dropped late answer | `ui/comparison.test.cjs` |
 
 ## Fixtures and safety boundary
 

@@ -32,9 +32,16 @@ MODEL_COLOURS = {"linear": "#2a78d6", "quadratic": "#c98500", "exponential": "#e
 MODEL_LINESTYLES = {"linear": "-", "quadratic": "--", "exponential": "-.", "logistic": ":"}
 MODEL_MARKERS = {"linear": "o", "quadratic": "s", "exponential": "^", "logistic": "D"}
 MODEL_WIDTH = 2.0
+# One colour per experiment in a comparison, in this fixed order: the validated categorical
+# palette's eight light-surface slots. Eight is the most a comparison holds; the model's line
+# style is the second encoding that keeps curves apart for colour-blind readers.
+EXPERIMENT_COLOURS = ("#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6",
+                      "#e34948")
 OBSERVED_COLOUR = "#212529"  # measured data in ink, models in colour
 LIMIT_COLOUR = "#6c757d"
 CURVE_SAMPLES = 400
+# A curve exceeds its limit only beyond float noise: an exact fit that reaches N is not tagged.
+EXCEEDS_TOLERANCE = 1e-9
 Y_CAP = 1.5  # the y-axis stops at 1.5 N; a curve beyond it is cut and marked
 WINDOW_PAD = 0.075  # growth_models shows the infection window plus 7.5 % of it each side
 MIN_WINDOW = 1.0  # seconds shown when every infection happened at the same moment
@@ -282,15 +289,17 @@ def _near(mask):
     return wide
 
 
-def _plot_model(axes, fit, x, y, nodes, cap, floor, best):
-    """One fitted curve in its model's style: full up to N, faded above it, cut and marked at ``cap``/``floor``.
+def _exceeds(y, limit):
+    """Where ``y`` is above ``limit`` by more than float noise."""
+    return y > limit * (1 + EXCEEDS_TOLERANCE)
 
-    Returns ``(lowest y, highest drawn y)``.
+
+def _plot_curve(axes, x, y, limit, cap, floor, colour, style, label, zorder):
+    """A curve full up to ``limit``, faded above it in its own style, cut and marked at ``cap``/``floor``.
+
+    Never clamped: the data run on past the axis. Returns ``(lowest y, highest drawn y)``.
     """
-    colour, style, above = MODEL_COLOURS[fit.model], MODEL_LINESTYLES[fit.model], y > nodes
-    tags = (["best fit"] if best else []) + (["exceeds N"] if above.any() else [])
-    label = fit.label + (f" — {', '.join(tags)}" if tags else "")
-    zorder = 5 if best else 4
+    above = _exceeds(y, limit)
     axes.plot(x, np.where(_near(~above), y, np.nan), color=colour, linestyle=style,
               linewidth=MODEL_WIDTH, label=label, zorder=zorder)
     if above.any():
@@ -302,6 +311,17 @@ def _plot_model(axes, fit, x, y, nodes, cap, floor, best):
             axes.plot([x[beyond[0]]], [edge], marker=marker, markersize=9, color=colour, alpha=0.6,
                       clip_on=False, zorder=6)
     return float(max(np.min(y), floor)), float(min(np.max(y), cap))
+
+
+def _tagged(label, tags):
+    return label + (f" — {', '.join(tags)}" if tags else "")
+
+
+def _plot_model(axes, fit, x, y, nodes, cap, floor, best):
+    """One fitted curve in its model's colour and style (see ``_plot_curve``); the limit is N."""
+    tags = (["best fit"] if best else []) + (["exceeds N"] if np.any(_exceeds(y, nodes)) else [])
+    return _plot_curve(axes, x, y, nodes, cap, floor, MODEL_COLOURS[fit.model], MODEL_LINESTYLES[fit.model],
+                       _tagged(fit.label, tags), 5 if best else 4)
 
 
 def _window(origin, taus, end):
@@ -399,6 +419,60 @@ def growth_models(history):
     handles[labels.index(steps.get_label())] = (steps, points)  # the steps and their points
     legend = figure.legend(handles, labels, loc="outside lower center", ncols=3, fontsize=7,
                            frameon=False, title=note, title_fontsize=7)
+    legend.get_title().set_color(LIMIT_COLOUR)
+    return figure
+
+
+def growth_comparison(histories):
+    """Each experiment's best-fitting growth model on one chart, aligned at its seed.
+
+    ``histories`` are drawn in the order given, each in its own colour from
+    ``EXPERIMENT_COLOURS``; the line style is the model's, as in
+    ``growth_models``. x is τ, seconds since that experiment's earliest seeded
+    infection; y is % of that experiment's nodes. Each curve covers only its
+    experiment's observed τ span, with its observed first infections as faint
+    points behind it. The fits are each history's cached ones (``series.growth_fits``).
+    An experiment with no fitted model is its points only ("— not fitted").
+    As in ``growth_models``, a curve above 100 % is drawn faded there, never
+    clamped, and tagged "exceeds N"; the y-axis stops at 150 % and a curve cut
+    there is marked with ▲.
+    """
+    if len(histories) > len(EXPERIMENT_COLOURS):
+        raise ValueError(f"at most {len(EXPERIMENT_COLOURS)} experiments fit one comparison chart")
+    figure = _figure(9.0, 5.5)
+    axes = figure.add_subplot()
+    axes.axhline(100, color=LIMIT_COLOUR, linewidth=0.8, zorder=1)
+    cap, floor = 100.0 * Y_CAP, -0.5 * 100.0  # as growth_models: 1.5 N and −0.5 N, in % of N
+    bottom, top, cut, dipped = 0.0, 100.0, False, False
+    for colour, history in zip(EXPERIMENT_COLOURS, histories):
+        taus, ks = series.growth_observations(history)
+        nodes = history.node_count
+        fits = series.growth_fits(history)
+        best = growth.best_model(fits)
+        if taus and nodes:
+            axes.plot(taus, [100.0 * k / nodes for k in ks], linestyle="none", marker="o", markersize=5,
+                      color=colour, alpha=0.35, zorder=2)
+        if best is None or not taus or not nodes:
+            axes.plot([], [], color=colour, linewidth=MODEL_WIDTH, alpha=0.4,
+                      label=f"{history.name} — not fitted")
+            continue
+        grid = np.linspace(min(taus), max(taus), CURVE_SAMPLES)
+        y = 100.0 * fits[best].predict(grid) / nodes
+        label = _tagged(f"{history.name} — {growth.LABELS[best]}", ["exceeds N"] if np.any(_exceeds(y, 100.0)) else [])
+        low, high = _plot_curve(axes, grid, y, 100.0, cap, floor, colour, MODEL_LINESTYLES[best], label, 4)
+        bottom, top = min(bottom, low), max(top, high)
+        cut = cut or bool(np.any(y > cap))
+        dipped = dipped or bool(np.any(y < floor))
+    axes.set_ylim(bottom * 1.05, cap if cut else min(top * 1.05, cap))
+    axes.set_xlim(left=min(0.0, axes.get_xlim()[0]))
+    axes.set_xlabel("τ: seconds since the experiment's earliest seeded infection")
+    axes.set_ylabel("Infected (% of the experiment's nodes)")
+    axes.grid(True, alpha=0.3)
+    axes.set_title("Best-fitting growth model per experiment")
+    notes = ([f"▲ marks a curve cut at {cap:g} %"] if cut else []) + (
+        [f"▼ marks a curve cut at {floor:g} %"] if dipped else [])
+    legend = figure.legend(loc="outside lower center", ncols=2, fontsize=7, frameon=False,
+                           title="; ".join(notes) or None, title_fontsize=7)
     legend.get_title().set_color(LIMIT_COLOUR)
     return figure
 

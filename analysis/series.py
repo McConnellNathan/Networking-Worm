@@ -232,3 +232,80 @@ def growth_rows(history, latex=False):
         rows.append((fit.label, status, fit.equation(latex=latex) or NOT_REACHED,
                      _ratio(fit.r2), _ratio(fit.adj_r2)))
     return rows
+
+
+# --- infection gaps and comparisons -------------------------------------------
+
+def infection_gaps(history):
+    """Seconds between consecutive first infections after the seeded infections.
+
+    The first gap runs from the last seeded infection to the first propagated
+    one; gaps between seeds, and the start-up delay before them, are left out.
+    Simultaneous propagated infections give zero-length gaps. Empty without a
+    seed or without a propagated infection.
+    """
+    first = history.first_infections()
+    seeds = set(history.initially_infected)
+    seeded = [moment for moment, node in first if node in seeds]
+    propagated = [moment for moment, node in first if node not in seeds]
+    if not seeded or not propagated:
+        return []
+    moments = [max(seeded), *propagated]
+    return [later - earlier for earlier, later in zip(moments, moments[1:])]
+
+
+def average_infection_time(history):
+    """The mean infection gap in seconds, or ``None`` when there is no gap."""
+    gaps = infection_gaps(history)
+    return sum(gaps) / len(gaps) if gaps else None
+
+
+COMPARISON_COLUMNS = ("Experiment", "Topology", "Nodes", "Best-fitting model", "Equation", "Adjusted R²",
+                      "Final infected (%)", "Average infection time (s)")
+
+
+def comparison_metrics(histories):
+    """One dict of raw numbers per experiment, in order; ``None`` wherever undefined."""
+    from analysis import growth
+
+    experiments = []
+    for history in histories:
+        fits = growth_fits(history)
+        best = growth.best_model(fits)
+        fit = fits[best] if best else None
+        raw = growth.metrics({best: fit})[best] if fit else {}  # finite numbers or None
+        experiments.append({
+            "run_id": history.run_id,
+            "name": history.name,
+            "topology": history.topology,
+            "nodes": history.node_count,
+            "best_growth_model": best,
+            "not_fitted_reason": growth.no_fit_reason(fits),
+            "equation": fit.equation() if fit else None,
+            "parameters": raw.get("parameters"),
+            "adj_r2": raw.get("adj_r2"),
+            "final_infected_percent": history.final_infected_percent,
+            "average_infection_time": average_infection_time(history),
+        })
+    return experiments
+
+
+def comparison_rows(histories, latex=False):
+    """The comparison table as display strings, one row per experiment, ``COMPARISON_COLUMNS`` wide.
+
+    The equation is in nodes, as fitted; with ``latex`` it is LaTeX math (``$...$``).
+    """
+    from analysis import growth
+
+    rows = []
+    for history, metrics in zip(histories, comparison_metrics(histories)):
+        best = metrics["best_growth_model"]
+        if best is None:
+            model, equation = f"{growth.NOT_FITTED}: {metrics['not_fitted_reason']}", NOT_REACHED
+        else:
+            model, equation = growth.LABELS[best], growth_fits(history)[best].equation(latex=latex)
+        rows.append((metrics["name"] or history.run_id, metrics["topology"] or "unknown",
+                     str(metrics["nodes"]), model, equation, _ratio(metrics["adj_r2"]),
+                     f"{metrics['final_infected_percent']:.1f}",
+                     _seconds(metrics["average_infection_time"])))
+    return rows
