@@ -123,10 +123,11 @@ def test_an_unknown_experiment_or_missing_library_is_an_analysis_error(library, 
 
 # --- generate -----------------------------------------------------------------
 
-FIGURES = ("topology", "infection_curve", "traffic", "infection_heatmap")
+FIGURES = ("topology", "infection_curve", "traffic", "infection_heatmap", "growth_models")
+TABLES = ("summary", "growth_models")
 EXPECTED_FILES = sorted(
     [f"{figure}.{ext}" for figure in FIGURES for ext in ("pdf", "png")]
-    + ["summary.tex", "summary.json", "summary.html"]
+    + [f"{table}.{ext}" for table in TABLES for ext in ("tex", "json", "html")]
 )
 
 
@@ -153,6 +154,7 @@ def test_generate_writes_every_figure_table_and_a_manifest(library, tmp_path, mp
     assert sorted(path.name for path in folder.iterdir()) == sorted(EXPECTED_FILES + ["manifest.json"])
     manifest = json.loads((folder / "manifest.json").read_text())
     assert manifest["run_id"] == "stalled"
+    assert manifest["analysis_version"] == 2
     assert manifest["name"] == "Ring: stalled experiment"
     assert sorted(manifest["files"]) == EXPECTED_FILES
     for name in EXPECTED_FILES:
@@ -286,3 +288,119 @@ def test_a_missing_topology_file_is_named_not_silently_replaced(library):
     assert "since-deleted" in history.topology_problem
     assert load_experiment(library, "spread").topology_problem is None
     assert load_experiment(library, "spread").topology_config["topology"]["name"] == "segmented"
+
+
+# --- growth models ------------------------------------------------------------
+
+def test_the_infection_curve_series_is_unchanged(library):
+    from analysis import load_experiment
+    from analysis.series import infection_curve
+
+    times, counts = infection_curve(load_experiment(library, "spread"))
+
+    assert times == pytest.approx([0.0, 0.0, 2.0, 5.0, 10.0, 11.0])
+    assert counts == [0, 1, 2, 3, 4, 4]
+
+
+def test_growth_observations_are_first_infections_from_the_earliest_seed_without_padding(library):
+    import dataclasses
+    from analysis import load_experiment
+    from analysis.series import growth_observations
+
+    spread = load_experiment(library, "spread")
+    assert growth_observations(spread) == ([0.0, 2.0, 5.0, 10.0], [1, 2, 3, 4])
+
+    # Seeded at +3 s: τ counts from the seed, not from the start, and a later repeat is not a new point.
+    late = dataclasses.replace(spread, infections=[
+        {"node": "node-a", "by": None, "at": STARTED + 3.0},
+        {"node": "node-b", "by": "node-a", "at": STARTED + 4.0},
+        {"node": "node-a", "by": "node-b", "at": STARTED + 6.0},
+        {"node": "node-c", "by": "node-b", "at": STARTED + 7.5},
+    ])
+    assert growth_observations(late) == ([0.0, 1.0, 4.5], [1, 2, 3])
+    assert growth_observations(load_experiment(library, "stalled")) == ([0.0], [1])
+
+
+def test_the_growth_table_and_metrics_hold_each_models_fit(library, tmp_path, mpl):
+    import json
+    from analysis import generate
+
+    folder = generate(library, "spread", output_root=tmp_path / "output")
+    table = json.loads((folder / "growth_models.json").read_text())
+    summary = json.loads((folder / "summary.json").read_text())
+
+    assert table["columns"] == ["Model", "Status", "Equation", "R²", "Adjusted R²"]
+    assert [row[0] for row in table["rows"]] == ["Linear", "Quadratic", "Exponential", "Logistic (SI)"]
+    quadratic = table["rows"][1]
+    assert quadratic[1:] == ["not fitted: needs ≥ 5 infections", "—", "—", "—"]
+    # Least squares by hand on (0, 1), (2, 2), (5, 3), (10, 4): Sxy = 16.5, Sxx = 56.75.
+    linear = summary["metrics"]["growth"]["linear"]
+    assert linear["status"] == "fitted" and linear["reason"] is None
+    assert linear["parameters"]["a"] == pytest.approx(16.5 / 56.75)
+    assert linear["parameters"]["b"] == pytest.approx(2.5 - 16.5 / 56.75 * 4.25)
+    assert table["rows"][0][2].startswith("I = 0.2907τ + 1.264")
+    assert summary["metrics"]["growth"]["quadratic"] == {
+        "status": "not fitted", "reason": "needs ≥ 5 infections", "parameters": {},
+        "r2": None, "adj_r2": None}
+    best = summary["metrics"]["best_growth_model"]
+    assert best in ("linear", "exponential", "logistic")
+    assert ["Best-fitting growth model", table["rows"][
+        ["linear", "quadratic", "exponential", "logistic"].index(best)][0]] in summary["rows"]
+    assert "Logistic (SI)" in (folder / "growth_models.html").read_text()
+    tex = (folder / "growth_models.tex").read_text()
+    assert r"\begin{tabular}" in tex and r"$I = 0.2907\tau + 1.264$" in tex
+    assert r"needs $\geq$ 5 infections" in tex
+
+
+def test_an_experiment_with_too_few_infections_still_gets_every_file_and_null_metrics(library, tmp_path, mpl):
+    import json
+    from analysis import generate
+
+    folder = generate(library, "stalled", output_root=tmp_path / "output")
+    text = (folder / "summary.json").read_text()
+    summary = json.loads(text)
+
+    assert "NaN" not in text and "Infinity" not in text
+    assert summary["metrics"]["best_growth_model"] is None
+    assert ["Best-fitting growth model", "—"] in summary["rows"]
+    assert all(entry["status"] == "not fitted" for entry in summary["metrics"]["growth"].values())
+    assert (folder / "growth_models.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+
+
+@pytest.mark.parametrize("old_manifest", [
+    {"run_id": "spread", "name": "x", "files": ["topology.png"]},  # before versions
+    {"run_id": "spread", "name": "x", "files": ["topology.png"], "analysis_version": 1},
+])
+def test_output_from_an_older_analysis_version_is_fully_regenerated(library, tmp_path, mpl, old_manifest):
+    import json
+    import os
+    from analysis import generate
+    from analysis.output import is_current
+
+    folder = generate(library, "spread", output_root=tmp_path / "output")
+    (folder / "manifest.json").write_text(json.dumps(old_manifest))
+    for name in ("growth_models.png", "growth_models.json"):
+        (folder / name).unlink()  # as an old folder never had them
+    old = 1_000_000_000_000_000_000
+    for path in folder.iterdir():
+        os.utime(path, ns=(old, old))
+    assert not is_current(old_manifest)
+
+    generate(library, "spread", output_root=tmp_path / "output")
+
+    assert all(mtime != old for mtime in _mtimes(folder).values()), "every file is rewritten"
+    manifest = json.loads((folder / "manifest.json").read_text())
+    assert is_current(manifest) and sorted(manifest["files"]) == EXPECTED_FILES
+
+
+def test_a_folder_holding_another_experiments_output_is_refused_not_regenerated(library, tmp_path, mpl):
+    import json
+    from analysis import AnalysisError, generate
+
+    folder = generate(library, "spread", output_root=tmp_path / "output")
+    (folder / "manifest.json").write_text(json.dumps({"run_id": "deleted-run", "files": ["topology.png"]}))
+    (folder / "topology.png").write_bytes(b"the deleted experiment's figure")
+
+    with pytest.raises(AnalysisError, match="another experiment"):
+        generate(library, "spread", output_root=tmp_path / "output", force=True)
+    assert (folder / "topology.png").read_bytes() == b"the deleted experiment's figure"

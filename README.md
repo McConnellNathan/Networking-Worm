@@ -91,9 +91,11 @@ After each experiment, `make experiment` writes LaTeX-ready graphs and tables fo
 | `infection_curve.pdf` / `.png` | Cumulative infected nodes (and %) over time |
 | `traffic.pdf` / `.png` | Background and infection messages sent over time (all zero without background messages) |
 | `infection_heatmap.pdf` / `.png` | Each node's state (healthy, infected, offline) over time |
-| `summary.tex` | `tabular` table for `\input{}` (needs `\usepackage{booktabs}`): name, ID, topology, nodes, initially infected, final infected count and %, start/end, duration, end reason, time to 50% and 100% infected (`---` if never reached) |
+| `growth_models.pdf` / `.png` | The observed cumulative infections against the fitted growth models (see [Growth models and conditioning](#growth-models-and-conditioning)) |
+| `summary.tex` | `tabular` table for `\input{}` (needs `\usepackage{booktabs}`): name, ID, topology, nodes, initially infected, final infected count and %, start/end, duration, end reason, time to 50% and 100% infected, best-fitting growth model (`---` if never reached) |
 | `summary.json` / `.html` | The same table for the UI; the JSON also has the raw numbers |
-| `manifest.json` | The files above |
+| `growth_models.tex` / `.json` / `.html` | One row per growth model: status, equation with its parameters, R² and adjusted R² |
+| `manifest.json` | The files above and the `analysis_version` that wrote them |
 
 Files that already exist are kept. To make them again, or for an experiment recorded earlier, run
 from the repository root (by ID or exact name):
@@ -101,6 +103,11 @@ from the repository root (by ID or exact name):
 ```bash
 python3 -m analysis <experiment-id-or-name> [--force]   # --library PATH, --output-root PATH
 ```
+
+Output written by an older version of the analysis (an older or missing `analysis_version` in
+its `manifest.json`) is rewritten in full the next time it is opened in the replay or made with
+that command, so it gains the newer figures and tables. A folder whose manifest names another
+experiment is never written into.
 
 A failed analysis is reported with that command but does not fail the experiment: its recorded
 history is already in the library.
@@ -123,6 +130,67 @@ python3 -m pip install --user matplotlib                       # or with pip, an
 ```
 
 Without it the experiment still runs and is recorded, and the summary says how to install it.
+
+### Growth models and conditioning
+
+The `growth_models` figure and table compare how the infection actually spread with four growth
+models, fitted by least squares to the experiment's **first infections**: one point (τ_k, k) per
+node, the k-th node to be infected at τ_k. Seeded infections (the nodes the start command
+infected) are included. The step plot's (0, 0) start point and end-of-experiment padding are not.
+
+| Model | I(τ) | Differential equation | Fitted parameters (p) |
+| --- | --- | --- | --- |
+| Linear | `a·τ + b` | `dI/dτ = a` | a, b (2) |
+| Quadratic | `a·τ² + b·τ + c` | `dI/dτ = 2a·τ + b` | a, b, c (3) |
+| Exponential | `a·exp(r·τ)` | `dI/dτ = r·I` | a, r (2) |
+| Logistic (SI) | `N / (1 + exp(−r·(τ − τ₀)))` | `dI/dτ = r·I·(1 − I/N)` | r, τ₀ (2) |
+
+Assumptions:
+
+- **τ origin**: τ is seconds since the earliest seeded infection, not since the experiment
+  started, so start-up time does not count as growth. (With no seeded infection recorded, it
+  is the first infection.) The figure draws each model over the observed span, shifted back
+  onto the "time since start" axis.
+- **Fixed N**: the logistic N is the experiment's node count. It is not fitted.
+- **Minimum points**: adjusted R² needs n ≥ p + 2 infections, so 4 for the linear,
+  exponential and logistic models and 5 for the quadratic. A model with fewer is shown as
+  *not fitted (needs ≥ k infections)*. So is a model whose infections all happened at the
+  same moment, or whose fit is singular or does not converge, with the reason given. A
+  model that was not fitted is left out of the plot and the ranking. Every file is still
+  written.
+
+How the fits are made (NumPy only, no SciPy): time is normalised, `z = (τ − mean τ) / std τ`,
+and every least-squares problem is solved with `numpy.linalg.lstsq`, never by forming the
+normal equations or a matrix inverse. The linear and quadratic models are a direct fit. The
+exponential and logistic models start from a linearised guess (`ln I` against τ, or
+`logit(I/N)` against τ using only the points with 0 < I < N). They are then refined by
+Gauss–Newton on the raw counts, with step halving, an iteration cap of 100 and a relative
+step tolerance of 10⁻¹⁰. Parameters are reported in original time.
+
+R² and adjusted R² are computed on the raw infection counts:
+`R² = 1 − SS_res/SS_tot` and `adj R² = 1 − (1 − R²)(n − 1)/(n − p − 1)`. When every count is
+equal (SS_tot = 0), R² is undefined and the model is not ranked. The **best-fitting model**
+is the fitted model with the highest adjusted R². A tie goes to the model with fewer
+parameters. The figure draws it thicker and tags it "best fit".
+
+In the figure, a horizontal line marks N. Any part of a fitted curve above N is physically
+impossible. It is drawn faded and dotted, never clamped, and the model's legend entry says
+"exceeds N". The y-axis stops at 1.5 N, and a curve cut there is marked with ▲. Each model has
+one colour and marker, shared by all the growth figures. The observed curve is drawn in black.
+
+New metrics in `summary.json` → `metrics`. A value that is undefined is `null`, never `NaN`
+or `Infinity`:
+
+| Key | Meaning |
+| --- | --- |
+| `best_growth_model` | `linear`, `quadratic`, `exponential`, `logistic` or `null` |
+| `growth.<model>.status` | `fitted` or `not fitted` |
+| `growth.<model>.reason` | Why it was not fitted, or `null` |
+| `growth.<model>.parameters` | The fitted parameters in original time (`a`, `b`, `c`, `r`, `tau0`) |
+| `growth.<model>.r2`, `.adj_r2` | R² and adjusted R² on raw counts |
+
+A good fit describes the observed curve. It does not show that the model's mechanism is how
+the worm spread.
 
 ### Describing an experiment
 

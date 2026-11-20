@@ -9,15 +9,27 @@ from pathlib import Path
 import experiment_names
 from analysis import tables
 from analysis.history import AnalysisError, load_experiment, open_library
+from observer import load_analysis_manifest
 
 FIGURE_FORMATS = ("pdf", "png")  # PDF for LaTeX, PNG for the UI
 TABLES = {
     "summary.tex": tables.summary_tex,
     "summary.json": tables.summary_json,
     "summary.html": tables.summary_html,
+    "growth_models.tex": tables.growth_models_tex,
+    "growth_models.json": tables.growth_models_json,
+    "growth_models.html": tables.growth_models_html,
 }
 MANIFEST = "manifest.json"
 INSTALL_HINT = "install it with: python3 -m pip install --user matplotlib"
+# Raise when the output's files or their contents change, so older output is rewritten.
+# 2: growth models (growth_models figure and table, best-fitting model in the summary).
+ANALYSIS_VERSION = 2
+
+
+def is_current(manifest):
+    """Whether ``manifest`` was written by this ``ANALYSIS_VERSION`` of the analysis."""
+    return isinstance(manifest, dict) and manifest.get("analysis_version") == ANALYSIS_VERSION
 
 
 def _figures():
@@ -25,7 +37,8 @@ def _figures():
     try:
         from analysis import figures
     except ImportError as error:
-        if (error.name or "").split(".")[0] != "matplotlib":
+        # NumPy comes with matplotlib; the growth models need it too.
+        if (error.name or "").split(".")[0] not in ("matplotlib", "numpy"):
             raise
         raise AnalysisError(f"matplotlib is not installed; {INSTALL_HINT}") from error
     return figures
@@ -59,14 +72,24 @@ def generate(library, run_id, output_root=None, force=False):
     The folder is ``output_root/<slug of the experiment name>/`` (``output_root``
     defaults to ``./output``). Each figure is written as PDF and PNG, the summary
     table as ``.tex``, ``.json`` and ``.html``, and ``manifest.json`` lists them.
-    A file that already exists is kept unless ``force``. Raises ``AnalysisError``
-    when matplotlib is missing or the experiment cannot be read.
+    A file that already exists is kept unless ``force``; output whose manifest
+    is from an older (or no) ``ANALYSIS_VERSION`` is all rewritten, as if
+    ``force``. Raises ``AnalysisError`` when matplotlib is missing, the
+    experiment cannot be read, or the folder's manifest names another
+    experiment (ADR 0006: that folder is kept as it is).
     """
     figures = _figures()
     output_root = Path(output_root) if output_root is not None else experiment_names.default_output_root()
     history = load_experiment(library, run_id)
     name, folder = _output_folder(library, run_id, output_root)
     history = dataclasses.replace(history, name=name)
+    existing = load_analysis_manifest(folder)
+    if existing is not None and existing.get("run_id") != run_id:
+        raise AnalysisError(
+            f"the output folder {folder} holds another experiment's analysis; "
+            "rename this experiment to give it a folder of its own")
+    if (folder / MANIFEST).exists() and not is_current(existing):
+        force = True  # older, unversioned or unreadable output is not reused
     folder.mkdir(parents=True, exist_ok=True)
 
     files = []
@@ -87,7 +110,8 @@ def generate(library, run_id, output_root=None, force=False):
             text = render(history)
             write_atomic(target, lambda path: path.write_text(text, encoding="utf-8"))
 
-    manifest = json.dumps({"run_id": run_id, "name": name, "files": files}, indent=2) + "\n"
+    manifest = json.dumps({"run_id": run_id, "name": name, "analysis_version": ANALYSIS_VERSION,
+                           "files": files}, indent=2) + "\n"
     target = folder / MANIFEST
     if force or not target.exists() or target.read_text(encoding="utf-8") != manifest:
         write_atomic(target, lambda path: path.write_text(manifest, encoding="utf-8"))

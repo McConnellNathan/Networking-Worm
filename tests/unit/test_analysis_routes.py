@@ -27,7 +27,8 @@ def fake_generate(calls):
             body = PNG if filename.endswith(".png") else f"{filename} of {name}".encode()
             (folder / filename).write_bytes(body)
         (folder / "manifest.json").write_text(
-            json.dumps({"run_id": run_id, "name": name, "files": FILES}), encoding="utf-8")
+            json.dumps({"run_id": run_id, "name": name, "files": FILES,
+                        "analysis_version": analysis.ANALYSIS_VERSION}), encoding="utf-8")
         return folder
     return generate
 
@@ -112,6 +113,30 @@ def test_a_folder_holding_another_experiments_output_is_refused_not_overwritten(
     assert status == 409 and "another experiment" in body["error"]
     assert replay.generated == ["run-1"], "nothing is regenerated into it"
     assert (folder / "topology.png").read_bytes() == b"the deleted experiment's figure"
+
+
+@pytest.mark.parametrize("version", [None, analysis.ANALYSIS_VERSION - 1])
+def test_output_from_an_older_analysis_version_is_regenerated(replay, version):
+    _, first = replay.manifest()
+    path = replay.output_root / first["slug"] / "manifest.json"
+    old = {"run_id": "run-1", "name": first["name"], "files": FILES}
+    if version is not None:
+        old["analysis_version"] = version
+    path.write_text(json.dumps(old))
+
+    status, again = replay.manifest()
+
+    assert status == 200 and again["analysis_version"] == analysis.ANALYSIS_VERSION
+    assert replay.generated == ["run-1", "run-1"]
+
+
+def test_an_old_folder_of_another_experiment_is_refused_whatever_its_version(replay):
+    _, first = replay.manifest()
+    folder = replay.output_root / first["slug"]
+    (folder / "manifest.json").write_text(json.dumps({"run_id": "deleted-run", "files": FILES}))
+    status, body = replay.manifest()
+    assert status == 409 and "another experiment" in body["error"]
+    assert replay.generated == ["run-1"]
 
 
 def test_a_missing_listed_file_is_made_again(replay):

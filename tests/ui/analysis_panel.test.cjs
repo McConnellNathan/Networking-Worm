@@ -15,6 +15,13 @@ const MANIFEST = {
 const SUMMARY = {columns: ['Metric', 'Value'],
   rows: [['Experiment name', 'Ring <b>baseline</b>'], ['Nodes', '4']], metrics: {nodes: 4}};
 
+const GROWTH_MANIFEST = {...MANIFEST, files: [...MANIFEST.files,
+  'growth_models.pdf', 'growth_models.png', 'growth_models.tex', 'growth_models.json', 'growth_models.html']};
+const GROWTH = {columns: ['Model', 'Status', 'Equation', 'R²', 'Adjusted R²'],
+  rows: [['Linear', 'fitted (best fit)', 'I = 0.5τ + 1', '0.9900', '0.9850'],
+    ['Quadratic', 'not fitted: needs ≥ 5 infections', '<img src=x onerror=alert(1)>', '—', '—']],
+  metrics: {}};
+
 // A read-only observer; `analysis(id)` answers GET /api/experiments/<id>/analysis.
 function server(analysis) {
   return url => {
@@ -24,6 +31,7 @@ function server(analysis) {
     if (url.includes('/events')) return {events: [], cursor: 0, has_more: false};
     if (url.endsWith('/analysis')) return analysis(id);
     if (url === '/output/ring-baseline/summary.json') return SUMMARY;
+    if (url === '/output/ring-baseline/growth_models.json') return GROWTH;
     return null;
   };
 }
@@ -109,4 +117,36 @@ test('going back to the list empties the panel', async () => {
   await open(page, 'run1');
   await page.click(page.$('backToList'));
   assert.equal(page.$('analysis').children.length, 0);
+});
+
+test('the growth model table follows the summary table, every value as text', async () => {
+  const page = await openPage(server(() => GROWTH_MANIFEST));
+  await open(page, 'run1');
+  const panel = page.$('analysis');
+  const tables = tagged(panel, 'table');
+  assert.equal(tables.length, 2, 'the summary table, then the growth model table');
+  assert.deepEqual(panel.children.slice(0, 2), tables);
+  const growth = tables[1];
+  assert.deepEqual(tagged(growth, 'th').map(th => th.textContent),
+    ['Model', 'Status', 'Equation', 'R²', 'Adjusted R²', 'Linear', 'Quadratic']);
+  assert.deepEqual(tagged(growth, 'td').map(td => td.textContent), [
+    'fitted (best fit)', 'I = 0.5τ + 1', '0.9900', '0.9850',
+    'not fitted: needs ≥ 5 infections', '<img src=x onerror=alert(1)>', '—', '—']);
+  assert.equal(tagged(growth, 'img').length, 0, 'markup in a value stays text');
+});
+
+test('the growth models figure and its PDF and LaTeX files appear with the others', async () => {
+  const page = await openPage(server(() => GROWTH_MANIFEST));
+  await open(page, 'run1');
+  const images = tagged(page.$('analysis'), 'img');
+  assert.deepEqual(images.map(img => img.getAttribute('alt')), ['topology', 'infection curve', 'growth models']);
+  const downloads = tagged(page.$('analysis'), 'a').filter(a => a.getAttribute('download') !== null);
+  assert.deepEqual(downloads.map(a => a.textContent).slice(-2), ['growth_models.pdf', 'growth_models.tex']);
+});
+
+test('without a growth model table the panel shows only the summary table', async () => {
+  const page = await openPage(server(() => MANIFEST));
+  await open(page, 'run1');
+  assert.equal(tagged(page.$('analysis'), 'table').length, 1);
+  assert.ok(!page.requests.some(r => r.url.endsWith('growth_models.json')));
 });
