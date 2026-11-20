@@ -88,7 +88,7 @@
       <div class="menu">
         <button id="exportMenu" aria-haspopup="menu" aria-expanded="false" aria-controls="exportItems" disabled>Export ▾</button>
         <div id="exportItems" class="menu-items" role="menu" hidden>
-          <button id="exportSnapshot" role="menuitem">Snapshot (SVG + PNG)</button>
+          <button id="exportSnapshot" role="menuitem">Snapshot (PNG + PDF)</button>
         </div>
       </div>
       <button id="exit" class="danger">Exit observer</button>
@@ -530,22 +530,54 @@
         name+' · event '+at+' of '+run.event_count+' · '+moment));
       return new XMLSerializer().serializeToString(copy);
     }
-    function snapshotPng(svgText) {
+    // Drawn at twice the on-screen size so both files stay sharp when printed.
+    function snapshotCanvas(svgText) {
       return new Promise((resolve,reject)=>{
         const url=URL.createObjectURL(new Blob([svgText],{type:'image/svg+xml'}));
         const image=new Image();
         image.onload=()=>{
           const canvas=document.createElement('canvas'); canvas.width=2000; canvas.height=1000;
           canvas.getContext('2d').drawImage(image,0,0,2000,1000); URL.revokeObjectURL(url);
-          canvas.toBlob(blob=>blob?resolve(blob):reject(Error('PNG encoding failed')),'image/png');
+          resolve(canvas);
         };
-        image.onerror=()=>{ URL.revokeObjectURL(url); reject(Error('the graph could not be drawn as a PNG')); };
+        image.onerror=()=>{ URL.revokeObjectURL(url); reject(Error('the graph could not be drawn')); };
         image.src=url;
       });
     }
+    function snapshotPng(canvas) {
+      return new Promise((resolve,reject)=>
+        canvas.toBlob(blob=>blob?resolve(blob):reject(Error('PNG encoding failed')),'image/png'));
+    }
+    // A one-page PDF holding the same pixels as the PNG: the canvas as RGB, zlib-compressed
+    // (PDF's FlateDecode), placed on a 1000×500 pt page. The analysis figures are PDF + PNG too.
+    async function snapshotPdf(canvas) {
+      const {width,height}=canvas, rgba=canvas.getContext('2d').getImageData(0,0,width,height).data;
+      const rgb=new Uint8Array(width*height*3);  // the background rect makes every pixel opaque
+      for (let i=0,j=0; i<rgba.length; i+=4) { rgb[j++]=rgba[i]; rgb[j++]=rgba[i+1]; rgb[j++]=rgba[i+2]; }
+      const pixels=new Uint8Array(await new Response(
+        new Blob([rgb]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
+      const draw='q 1000 0 0 500 0 0 cm /Im0 Do Q\n';
+      const objects=[
+        '<< /Type /Catalog /Pages 2 0 R >>',
+        '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+        '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1000 500] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>',
+        ['<< /Type /XObject /Subtype /Image /Width '+width+' /Height '+height+
+          ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length '+pixels.length+' >>\nstream\n',
+          pixels, '\nendstream'],
+        '<< /Length '+draw.length+' >>\nstream\n'+draw+'endstream'];
+      const parts=['%PDF-1.4\n'], offsets=[];  // every string part is ASCII, so its length is its byte count
+      let size=parts[0].length;
+      const add=part=>{ parts.push(part); size+=part.length; };
+      objects.forEach((body,i)=>{ offsets.push(size); add((i+1)+' 0 obj\n'); [].concat(body).forEach(add); add('\nendobj\n'); });
+      const xref=size;
+      add('xref\n0 '+(objects.length+1)+'\n0000000000 65535 f \n'+
+        offsets.map(at=>String(at).padStart(10,'0')+' 00000 n \n').join('')+
+        'trailer\n<< /Size '+(objects.length+1)+' /Root 1 0 R >>\nstartxref\n'+xref+'\n%%EOF\n');
+      return new Blob(parts,{type:'application/pdf'});
+    }
     async function postSnapshot(id, at, format, body) {
       const response=await fetch('/api/experiments/'+encodeURIComponent(id)+'/snapshot?event='+at+'&format='+format,{
-        method:'POST', headers:{'X-Observer-Token':observerToken,'Content-Type':format==='svg'?'image/svg+xml':'image/png'}, body});
+        method:'POST', headers:{'X-Observer-Token':observerToken,'Content-Type':format==='pdf'?'application/pdf':'image/png'}, body});
       const result=await response.json();
       if (!response.ok) throw Error(result.error||'export failed');
       return result;
@@ -557,13 +589,15 @@
       const id=run.id, at=frame;  // the moment on screen now, even if playback moves on
       const svgText=snapshotSvg(runNames[id]||id.slice(0,12), at);
       $('status').textContent='Exporting snapshot…';
-      let saved;
-      try { saved=await postSnapshot(id, at, 'svg', svgText); }
-      catch(error) { $('status').textContent='Not exported: '+error.message; return; }
+      let canvas, saved;
       try {
-        await postSnapshot(id, at, 'png', await snapshotPng(svgText));
-        $('status').textContent='Saved output/'+saved.path.replace(/\.svg$/,'.{svg,png}');
-      } catch(error) { $('status').textContent='Saved output/'+saved.path+', but not the PNG: '+error.message; }
+        canvas=await snapshotCanvas(svgText);
+        saved=await postSnapshot(id, at, 'png', await snapshotPng(canvas));
+      } catch(error) { $('status').textContent='Not exported: '+error.message; return; }
+      try {
+        await postSnapshot(id, at, 'pdf', await snapshotPdf(canvas));
+        $('status').textContent='Saved output/'+saved.path.replace(/\.png$/,'.{png,pdf}');
+      } catch(error) { $('status').textContent='Saved output/'+saved.path+', but not the PDF: '+error.message; }
       await refresh();
     }
     async function exitObserver() {

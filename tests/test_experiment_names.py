@@ -156,7 +156,7 @@ def test_merging_again_keeps_a_renamed_experiment_name(replay, tmp_path):
 # --- One output folder per experiment ------------------------------------------------
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"synthetic"
-SVG = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle r="1"/></svg>'
+PDF = b"%PDF-1.4\n" + b"synthetic-1"
 
 
 def library_execute(tmp_path, query, params=()):
@@ -185,10 +185,10 @@ def test_default_names_never_share_a_folder(tmp_path):
 
 def test_snapshot_is_saved_in_the_experiments_own_folder(replay):
     assert replay.rename("run-1", {"name": "Ring baseline"})[0] == 200
-    status, body = replay.snapshot("run-1", 1, "svg", SVG)
+    status, body = replay.snapshot("run-1", 1, "pdf", PDF)
     assert status == 200 and body == {
-        "id": "run-1", "name": "Ring baseline", "path": "ring-baseline/snapshot-event-00001.svg"}
-    assert (replay.output / "ring-baseline" / "snapshot-event-00001.svg").read_bytes() == SVG
+        "id": "run-1", "name": "Ring baseline", "path": "ring-baseline/snapshot-event-00001.pdf"}
+    assert (replay.output / "ring-baseline" / "snapshot-event-00001.pdf").read_bytes() == PDF
     assert replay.snapshot("run-1", 1, "png", PNG)[0] == 200
     assert sorted(p.name for p in replay.output.iterdir()) == ["ring-baseline"]
 
@@ -196,36 +196,36 @@ def test_snapshot_is_saved_in_the_experiments_own_folder(replay):
 def test_the_same_moment_overwrites_and_another_moment_adds(replay):
     replay.rename("run-1", {"name": "Ring baseline"})
     folder = replay.output / "ring-baseline"
-    replay.snapshot("run-1", 1, "svg", SVG)
-    replay.snapshot("run-1", 1, "svg", SVG.replace(b"r=\"1\"", b"r=\"2\""))
-    replay.snapshot("run-1", 2, "svg", SVG)
+    replay.snapshot("run-1", 1, "pdf", PDF)
+    replay.snapshot("run-1", 1, "pdf", PDF.replace(b"-1", b"-2"))
+    replay.snapshot("run-1", 2, "pdf", PDF)
     assert sorted(p.name for p in folder.iterdir()) == [
-        "snapshot-event-00001.svg", "snapshot-event-00002.svg"]
-    assert b'r="2"' in (folder / "snapshot-event-00001.svg").read_bytes()
+        "snapshot-event-00001.pdf", "snapshot-event-00002.pdf"]
+    assert b"synthetic-2" in (folder / "snapshot-event-00001.pdf").read_bytes()
 
 
 def test_two_experiments_snapshots_never_mix(replay):
     replay.rename("run-1", {"name": "Alpha"})
     replay.rename("run-2", {"name": "Beta"})
-    replay.snapshot("run-1", 1, "svg", SVG)
+    replay.snapshot("run-1", 1, "pdf", PDF)
     replay.snapshot("run-2", 2, "png", PNG)
-    assert [p.name for p in (replay.output / "alpha").iterdir()] == ["snapshot-event-00001.svg"]
+    assert [p.name for p in (replay.output / "alpha").iterdir()] == ["snapshot-event-00001.pdf"]
     assert [p.name for p in (replay.output / "beta").iterdir()] == ["snapshot-event-00002.png"]
 
 
 def test_an_unnamed_experiment_gets_its_default_name_on_export(replay, tmp_path):
     library_execute(tmp_path, "DELETE FROM experiment_names WHERE run_id='run-1'")
     assert replay.experiments()["run-1"]["name"] is None
-    status, body = replay.snapshot("run-1", 0, "svg", SVG)
+    status, body = replay.snapshot("run-1", 0, "pdf", PDF)
     assert status == 200 and body["name"].startswith("ring ")
     assert replay.experiments()["run-1"]["name"] == body["name"]
-    assert (replay.output / body["path"]).read_bytes() == SVG
+    assert (replay.output / body["path"]).read_bytes() == PDF
 
 
 def test_export_refuses_names_that_already_share_a_folder(replay, tmp_path):
     library_execute(tmp_path, "UPDATE experiment_names SET name='Clash' WHERE run_id='run-1'")
     library_execute(tmp_path, "UPDATE experiment_names SET name='clash' WHERE run_id='run-2'")
-    status, body = replay.snapshot("run-1", 1, "svg", SVG)
+    status, body = replay.snapshot("run-1", 1, "pdf", PDF)
     assert status == 409 and "rename" in body["error"]
     assert not replay.output.exists()
 
@@ -239,18 +239,17 @@ def test_snapshots_move_with_a_rename(replay):
 
 
 @pytest.mark.parametrize("run_id, query, data, expected", [
-    ("missing", "event=0&format=svg", SVG, 404),
-    ("run-1", "event=0&format=gif", SVG, 400),
-    ("run-1", "event=x&format=svg", SVG, 400),
-    ("run-1", "event=-1&format=svg", SVG, 400),
-    ("run-1", "event=999&format=svg", SVG, 400),
+    ("missing", "event=0&format=pdf", PDF, 404),
+    ("run-1", "event=0&format=gif", PDF, 400),
+    ("run-1", "event=0&format=svg", b'<svg xmlns="http://www.w3.org/2000/svg"/>', 400),
+    ("run-1", "event=x&format=pdf", PDF, 400),
+    ("run-1", "event=-1&format=pdf", PDF, 400),
+    ("run-1", "event=999&format=pdf", PDF, 400),
     ("run-1", "event=0&format=png", b"not a png", 400),
-    ("run-1", "event=0&format=svg", b"<html/>", 400),
-    ("run-1", "event=0&format=svg", b"<svg", 400),
-    ("run-1", "event=0&format=svg",
-     b'<!DOCTYPE svg [<!ENTITY x "y">]><svg xmlns="http://www.w3.org/2000/svg">&x;</svg>', 400),
-    ("run-1", "event=0&format=svg", b"\xff\xfe<svg/>", 400),
-    ("run-1", "event=0&format=svg", b"", 400),
+    ("run-1", "event=0&format=png", PDF, 400),
+    ("run-1", "event=0&format=pdf", b"not a pdf", 400),
+    ("run-1", "event=0&format=pdf", PNG, 400),
+    ("run-1", "event=0&format=pdf", b"", 400),
 ])
 def test_snapshot_rejects_bad_requests(replay, run_id, query, data, expected):
     assert replay.snapshot_raw(run_id, query, data)[0] == expected
@@ -265,7 +264,7 @@ def test_oversized_snapshot_is_rejected(replay, monkeypatch):
 
 
 def test_snapshot_without_the_token_is_forbidden(replay):
-    assert replay.snapshot("run-1", 0, "svg", SVG, token=False)[0] == 403
+    assert replay.snapshot("run-1", 0, "pdf", PDF, token=False)[0] == 403
     assert not replay.output.exists()
 
 
