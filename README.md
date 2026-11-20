@@ -122,7 +122,7 @@ flowchart LR
         end
     end
     run -- "reset, verify isolation, boot" --> vm
-    nodes <-- "links" --> routers
+    nodes <-->|links| routers
     nodes -. "activity" .-> obs
     vm -- "power off, then read-only copy of results" --> run
     run --> lib --> replay

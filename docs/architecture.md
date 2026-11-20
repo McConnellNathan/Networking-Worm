@@ -41,8 +41,8 @@ flowchart TB
     scripts -- "reset, verify isolation, boot" --> guest
     guest --> manager
     manager --> n1 & n2 & n3 & router & obs
-    n1 <-- "link" --> n2
-    n2 <-- "link, via router" --> router
+    n1 <-->|link| n2
+    n2 <-->|"link, via router"| router
     router <--> n3
     obs --- n1 & n2 & n3
     obs --> vmdb
@@ -81,7 +81,7 @@ sequenceDiagram
     participant Guest as guest-control (in VM)
     participant Mgr as Topology manager + containers
 
-    User->>Host: make experiment [TOPOLOGY=...]
+    User->>Host: make experiment, optionally TOPOLOGY=...
     Host->>Host: require_tools(), choose_topology() or --topology
     Host->>Host: manager.load_topology() validates before the VM is touched
     Host->>VM: reset_experiment_network() restores the gold snapshot
@@ -90,7 +90,7 @@ sequenceDiagram
     Host->>VM: start_experiment_network() boots with the topology uploaded
     VM->>Guest: containment-experiment.service
     Guest->>Guest: check-experiment-mode (fail-closed isolation gate)
-    Guest->>Mgr: load image archive, then manager.py run <topology>
+    Guest->>Mgr: load image archive, then manager.py run (topology)
     Mgr->>Mgr: networks and containers up, observer starts the experiment
     Mgr->>Mgr: experiment ends (duration, or everyone infected), all removed
     Guest->>VM: power off (on every path)
@@ -98,7 +98,7 @@ sequenceDiagram
     Host->>VM: copy_out() reads the database from the stopped disk
     Host->>Host: merge_into_library(), clear the unsynced marker
     Host->>Host: report() prints the summary
-    Host->>Host: analyse() writes output/<name>/
+    Host->>Host: analyse() writes output/(experiment name)/
     Host-->>User: "Next: run 'make replays'"
 ```
 

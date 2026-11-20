@@ -1,46 +1,57 @@
-# Protocol tests
+# Tests
 
-Tests cover peer protocol v2, controller-gated artifact operations, observer
-metadata exclusion, replay, and resource lifecycle. Unit tests use synthetic bytes
-and mocked boundaries. Opt-in integration tests use real loopback sockets and TLS,
-synthetic non-executable transfer data, and mocked artifact launches. Some exercise
-the internal launch machinery using benign test-owned Python commands; received
-artifact bytes are never executed.
-
-## Commands
-
-Run from the repository root using Python 3 and pytest from the development image:
+Run every command from the **repository root**. The suite uses pytest (see `pytest.ini`) and,
+for the UI, Node's built-in test runner. CI (`.github/workflows/test.yml`) runs both on
+Python 3.14.
 
 ```bash
-python -m pytest --collect-only -q
-python -m pytest tests/unit -q
-python -m pytest tests/integration --run-local-integration -q
-node --test tests/ui/*.test.cjs
+make test                       # python3 -m pytest -q: unit tests only
+make test-local                 # also the opt-in loopback integration tests
+node --test tests/ui/*.test.cjs # UI tests, no extra packages
 ```
 
-`python -m pytest -q` runs the unit suite and skips opt-in integration bodies before
-fixtures start. `tests/conftest.py` registers `--run-local-integration`; the
-`local_integration` marker alone does not enable sockets or subprocesses. The UI
-checks (labels, dashboard, replay controls, snapshot export) use Node's built-in test runner without additional packages.
+No test starts a VM, a container, scanning, forwarding or an experiment topology. Host
+interfaces, libvirt and command runners are mocked, so the suite runs without KVM, libvirt or
+root. **A passing suite does not prove isolation.** Mocked checks and loopback TLS are not a
+real isolation check; only `containment/verify_isolation.py` on the real host is.
 
-Focused regression commands:
+The analysis tests that draw figures are skipped, with the reason shown, when matplotlib is
+not installed (`python3 -m pip install --user matplotlib`).
+
+## Layout
+
+| Folder | What is in it |
+| --- | --- |
+| `tests/*.py` | Host side, topologies, experiment runner, library, analysis, replay |
+| `tests/unit/` | Protocol, node, observer, infections, background messages, routes |
+| `tests/integration/` | Opt-in: real nodes and an observer on 127.0.0.1 only |
+| `tests/ui/` | `observer_ui.html` behaviour on a small DOM stand-in (`mini_dom.cjs`) |
+| `tests/fixtures/` | Test-only TLS credentials, libvirt XML, the wizard's expected TOML |
+
+## Selecting tests
 
 ```bash
-python -m pytest tests/unit/test_artifacts.py tests/unit/test_artifact_server.py tests/unit/test_executor.py -q
-python -m pytest tests/integration/test_artifact_transport.py --run-local-integration -q
+python3 -m pytest --collect-only -q                     # list what would run
+python3 -m pytest tests/test_topology_wizard.py -q      # one file
+python3 -m pytest tests/unit -q                         # one folder
+python3 -m pytest -q -k "router_routes"                 # by name substring
+python3 -m pytest tests/integration --run-local-integration -q
 ```
 
-The target is Fedora/Linux/POSIX. Process-group cleanup uses signals and `waitpid`;
-the inherited-pipe and high-descriptor regressions use local OS pipes. The latter
-requires a descriptor limit above 1024 and skips only where such a descriptor
-cannot be allocated. No tests start VMs, containers, scanning, forwarding, or an
-experiment topology. Mocked checks and loopback TLS do not prove isolation.
+`tests/conftest.py` registers `--run-local-integration`. Without it, tests marked
+`local_integration` are collected but skipped before their fixtures start, so a normal run
+opens no listeners and launches no workers. A run that reports zero tests has validated
+nothing; check the working directory and the selection.
+
+Run pytest from the repository root, not as `python3 tests/test_x.py`. Running a file directly
+puts `tests/` first on the import path, and `containment` and the other top-level packages may
+then fail to import (`ModuleNotFoundError`).
 
 ## Coverage
 
 | Area | Tests |
 | --- | --- |
-| Frozen records, v2 negotiation, malformed/source-frame rejection, chunk encoding and framing limits | `unit/test_messages.py`, `unit/test_framing.py`, `unit/test_artifacts.py` |
+| Frozen records, v2 negotiation, malformed/source-frame rejection, chunk encoding and framing limits | `unit/test_messages.py`, `unit/test_framing.py`, `unit/test_validation.py`, `unit/test_artifacts.py` |
 | Immutable independent policy, certificate identity, run/digest/runtime rejection, Python/ELF format checks | `unit/test_artifacts.py`, `integration/test_artifact_transport.py` |
 | Ordered transfer, absolute deadline, single-use staging, expiry, cleanup and verification failure reporting | `unit/test_artifact_server.py`, `integration/test_artifact_transport.py` |
 | Missing context, explicit transfer/execute, deferred pings, CLI/demo gating, peer failure and reconnect | `unit/test_node.py`, `unit/test_lifecycle.py`, `integration/test_connection_lifecycle.py` |
@@ -56,6 +67,40 @@ experiment topology. Mocked checks and loopback TLS do not prove isolation.
 | Experiment comparisons: order-independent folder (hashed when long), 2–8 rule, PNG/PDF and manifest, reuse/`force`/version regeneration, refusal of a folder held by other experiments or of `comparisons/` held by an experiment, fits reused; the `growth_comparison` chart's best-fit curves in τ and % of nodes against hand-computed points, colours, line styles, faint points, 100 % line and legend; the reserved `comparisons` name | `test_comparison.py`, `test_experiment_names.py` |
 | Comparison route: token required, manifest returned, 400/404/409 mapping, manifest-only serving under `/output/comparisons/` (`analysis.compare` mocked) | `unit/test_comparison_routes.py` |
 | Comparison view: "Compare selected" enabled for 2–8, POST with the token, spinner, chart and downloads, names as text, errors, Back with a dropped late answer | `ui/comparison.test.cjs` |
+
+| Topology loading, validation, routability, router routes and every shipped topology | `test_topologies.py` |
+| Topology wizard: prompts, presets, routers, cross-network links, router routes, written TOML (`fixtures/wizard_expected.toml`) | `test_topology_wizard.py` |
+| Topology picker for `make experiment`: numbered list, invalid topologies skipped, "Create a new topology", no terminal | `test_topology_picker.py` |
+| Messaging over topology links | `test_topology_messaging.py`, `integration/test_local_protocol.py` |
+| Unattended experiment: topology choice, reset, isolation gate, boot, power-off wait, copy-out, unsynced marker, analysis after sync | `test_run_experiment.py`, `test_run_experiment_analysis.py` |
+| Host setup, preflight, teardown, group activation, VM lifecycle, provisioning fingerprint | `test_setup_host.py`, `test_preflight.py`, `test_teardown_host.py`, `test_with_host_groups.py`, `test_vm.py`, `test_provision_vm.py` |
+| Isolation audit and verification; VM reset, start, stop and power-off wait | `test_isolation.py`, `test_isolation_verification.py`, `test_orchestrator.py` |
+| Guest control: isolation gate, image load, run and power-off | `test_guest_control.py` |
+| Results copy-out and library merge, experiment names, clearing the library | `test_results.py`, `test_experiment_library.py`, `test_experiment_names.py`, `test_clear_experiments.py` |
+| Replay server | `test_replay.py` |
+| Node image (Containerfile) | `test_containerfile.py` |
+| Infections and background messages | `unit/test_infection.py`, `unit/test_infections.py`, `unit/test_background.py`, `integration/test_infection_handshake.py`, `integration/test_background_messages.py` |
+| Unattended observer run on loopback | `integration/test_auto_experiment.py` |
+| Replay-only UI, play/pause, delete, snapshot export | `ui/replay_only.test.cjs`, `ui/play_pause.test.cjs`, `ui/delete_experiment.test.cjs`, `ui/export_snapshot.test.cjs` |
+
+### Host-side tests in more detail
+
+The preflight tests cover configuration parsing, KVM/libvirt error handling,
+available RAM and storage checks, existing-domain lookup, early failure,
+resource cleanup, and CLI behavior. Temporary directories exercise filesystem
+handling, and strict libvirt doubles reject unexpected VM lifecycle calls.
+
+VM manager tests exercise preflight gating, existing-domain XML policy,
+lookup error classification, offline QCOW2 validation, checksum receipts,
+publication races, lifecycle dispatch, and cleanup. Setup-script tests verify
+download integrity, private password-file handling, atomic publication, and
+refusal to trust legacy images. Their fake VM operations only record calls.
+
+The tests do not create or start VMs. Passing them does not prove that a real
+host supports KVM or that an experiment is network-isolated. See the
+[containment documentation](../containment/README.md) for host setup, preflight
+validation and the distinction from isolation verification.
+
 
 ## Fixtures and safety boundary
 
@@ -75,117 +120,44 @@ check timeout, output, and shutdown behavior while keeping transfer data inert.
 ports and finally blocks to release connections and servers. Worker tests retain
 fallback termination/reaping logic if an assertion fails.
 
-## Public contract and test-first workflow
 
-The [artifact API and build/approval workflow](../docs/artifact-messaging.md)
-describe the implemented interfaces. `send_artifact` returns verified receipt;
-`execute_artifact` explicitly consumes the staged digest and returns status. The
-old source submission and source executor APIs are removed. Observer output is
-activity data, never part of a peer execution response.
+### Protocol artifact tests
 
-For each behavior change, write the focused test, observe a behavior-related RED,
-implement minimum GREEN, refactor while passing, then run relevant regression
-checks. Missing imports or dependencies are setup failures, not RED evidence.
-The cleanup regressions reproduce filesystem-close failure and a retained pipe
-writer without executing any artifact. Documentation-only changes do not require
-a behavioral RED/GREEN cycle.
+Unit tests use synthetic bytes and mocked boundaries. Integration tests use real loopback
+sockets and TLS, synthetic non-executable transfer data, and mocked artifact launches. Received
+artifact bytes are never executed. Real `.pyc` and ELF end-to-end execution is outside this
+suite. It remains blocked on a separate trusted controller and a verified isolated runtime.
 
-Real `.pyc` and ELF end-to-end execution is outside this suite and remains blocked
-on the separate trusted controller and verified isolated runtime. Record those
-results separately when that environment exists.
-# Running the tests
+The process-group cleanup tests target Fedora/Linux/POSIX. They use signals and `waitpid`. The
+inherited-pipe and high-descriptor regressions use local OS pipes. The latter needs a
+descriptor limit above 1024 and skips only where such a descriptor cannot be allocated.
 
-Run commands from the **repository root**, the directory containing both
-`containment/` and `tests/`:
+## Test-first workflow
 
-```bash
-python3 -m unittest discover -s tests -v
-```
+For each behaviour change:
 
-The tests require Linux and Python 3.11 or newer. They use the standard-library
-`unittest` framework, so no additional test dependencies are needed. QEMU,
-KVM hardware, libvirt, psutil, and a local `vm.toml` are not required: host
-interfaces are mocked and configuration fixtures are supplied by the tests.
-Setup-script tests also require Bash. They run a copied script with inert
-privileged/network command doubles and refuse writes outside a temporary
-directory. They never execute real `sudo`, download an image, or customize a VM.
-The optional root `environment.yml` is not required to run this suite.
+1. Write the focused test.
+2. Watch it fail for a reason related to the behaviour. A missing import or dependency is a
+   setup failure, not a real failing test.
+3. Implement the minimum to make it pass.
+4. Refactor while it keeps passing.
+5. Run the relevant regression checks.
 
-## Run a smaller selection
+Documentation-only changes need no failing-test step.
 
-Run only the preflight test file:
+## Coverage measurement
 
-```bash
-python3 -m unittest discover -s tests -p 'test_preflight.py' -v
-```
-
-Select the VM manager or provisioning script in the same way:
-
-```bash
-python3 -m unittest discover -s tests -p 'test_vm.py' -v
-python3 -m unittest discover -s tests -p 'test_setup_host.py' -v
-```
-
-Run one test by matching its name with `-k`:
-
-```bash
-python3 -m unittest discover -s tests -v -k test_missing_qemu
-```
-
-The `-k` option also accepts a class-name substring, such as `ResourceTests`.
-Check the reported test count to confirm your selection found tests.
-
-## Read the results
-
-With `-v`, each test reports its name and result. A successful run ends with
-`OK` and exits with status 0. A failure ends with `FAILED`, includes a traceback,
-and exits with a nonzero status. A run reporting zero tests has not validated
-the implementation; check your working directory and selection arguments.
-
-## Fix `ModuleNotFoundError: No module named 'containment'`
-
-Running `python3 tests/test_preflight.py` directly puts `tests/` on Python's
-module search path. The sibling `containment/` package may then be unavailable.
-
-Change to the repository root and use the `python3 -m unittest discover`
-command above. This makes the repository root available for imports without
-editing `sys.path` or setting `PYTHONPATH`. If your editor's run button executes
-the file directly, use its terminal and the documented command instead.
-
-## What these tests verify
-
-The preflight tests cover configuration parsing, KVM/libvirt error handling,
-available RAM and storage checks, existing-domain lookup, early failure,
-resource cleanup, and CLI behavior. Temporary directories exercise filesystem
-handling, and strict libvirt doubles reject unexpected VM lifecycle calls.
-
-VM manager tests exercise preflight gating, existing-domain XML policy,
-lookup error classification, offline QCOW2 validation, checksum receipts,
-publication races, lifecycle dispatch, and cleanup. Setup-script tests verify
-download integrity, private password-file handling, atomic publication, and
-refusal to trust legacy images. Their fake VM operations only record calls.
-
-The tests do not create or start VMs. Passing them does not prove that a real
-host supports KVM or that an experiment is network-isolated. See the
-[containment documentation](../containment/README.md) for host setup, preflight
-validation and the distinction from isolation verification.
-
-## Coverage without additional packages
-
-Use Python's standard-library tracer from the repository root:
+Python's standard-library tracer works without extra packages:
 
 ```bash
 python3 -m trace --count --summary --missing \
   --coverdir /tmp/networking-worm-coverage --ignore-dir /usr \
-  --module unittest discover -s tests -q
+  --module pytest -q
 ```
 
-This measures Python executable-line coverage, not branch coverage. Subprocess
-doubles are checked by `test_setup_host.py`. Reports are written under
-the supplied temporary directory. If using the optional environment's
-`coverage` package, an alternative with branch measurement is:
+This measures executable lines, not branches. With the `coverage` package installed:
 
 ```bash
-python3 -m coverage run --branch --source=containment.host -m unittest discover -s tests
+python3 -m coverage run --branch -m pytest -q
 python3 -m coverage report -m
 ```
