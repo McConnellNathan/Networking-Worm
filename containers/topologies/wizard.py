@@ -16,9 +16,10 @@ Podman gateway on .254. The router image only filters, so the wizard writes
 each network's static ``routes``: one per subnet reachable through the
 routers, via the first router on the path. A cross-network link is accepted
 only if ``link_is_routable`` says the routers' firewall modes let one end
-open a connection. ``validate_topology`` then also traces each link's packets
-over those routes in both directions. Routers have no routes of their own, so
-a link that crosses two or more routers is rejected and nothing is written.
+open a connection. Routers do not follow network routes, so for a link that
+crosses two or more routers the wizard also writes router ``routes`` for the
+routers on its path (``plan_router_routes``). ``validate_topology`` then traces
+each link's packets over all those routes in both directions.
 The picker in ``make experiment`` offers this wizard as "Create a new topology".
 """
 
@@ -207,6 +208,26 @@ def router_addresses(networks, routers):
     return addresses
 
 
+def _first_hops(starts, routers):
+    """Return ``{network: (router, via)}`` for each network reachable from ``starts``.
+
+    ``router`` is the first router on a shortest path there and ``via`` the
+    start network it is reached on. ``starts`` themselves map to None.
+    """
+    first = dict.fromkeys(starts)
+    queue = deque(starts)
+    while queue:
+        network = queue.popleft()
+        for router in routers:
+            if network not in router.networks:
+                continue
+            for other in router.networks:
+                if other not in first:
+                    first[other] = first[network] or (router.name, network)
+                    queue.append(other)
+    return first
+
+
 def static_routes(networks, routers, addresses):
     """Return ``{network: ["subnet,next_hop", ...]}`` for every subnet reachable through routers.
 
@@ -214,26 +235,48 @@ def static_routes(networks, routers, addresses):
     shortest path. Firewall modes are ignored: they decide what crosses, and
     even a diode's return traffic needs the route. Networks that reach no
     other subnet are left out. These routes serve the network's nodes only:
-    a router does not follow them, so beyond the first router the path ends.
+    a router does not follow them; it follows the routes ``plan_router_routes``
+    gives it.
     """
     subnets = {net.name: net.subnet for net in networks}
     routes = {}
     for start in subnets:
-        first_router = {start: None}
-        queue = deque([start])
-        while queue:
-            network = queue.popleft()
-            for router in routers:
-                if network not in router.networks:
-                    continue
-                for other in router.networks:
-                    if other not in first_router:
-                        first_router[other] = first_router[network] or router.name
-                        queue.append(other)
-        hops = [f"{subnets[name]},{addresses[(first_router[name], start)]}"
-                for name in subnets if name != start and name in first_router]
+        first = _first_hops([start], routers)
+        hops = [f"{subnets[name]},{addresses[first[name]]}"
+                for name in subnets if name != start and name in first]
         if hops:
             routes[start] = hops
+    return routes
+
+
+def plan_router_routes(networks, routers, addresses, crossings):
+    """Return ``{router: ["subnet,next_hop", ...]}``: the routes routers need for links.
+
+    ``crossings`` are the ``(network, network)`` pairs that links join. Packets
+    leave each end through its network's first router; every router on the
+    way that is not on the far network gets a route to it, via the next
+    router's address on a network the two share (a shortest path, firewall
+    modes ignored as in ``static_routes``). Routers no link passes beyond
+    their own networks are left out, so a topology whose links cross at most
+    one router has no router routes.
+    """
+    subnets = {net.name: net.subnet for net in networks}
+    joins = {router.name: router.networks for router in routers}
+    onward = {router.name: _first_hops(router.networks, routers) for router in routers}
+    needed = set()
+    for ends in crossings:
+        for start, goal in (ends, ends[::-1]):
+            first = _first_hops([start], routers).get(goal)
+            router = first[0] if first else None  # unreachable: validation reports it
+            while router is not None and goal not in joins[router]:
+                needed.add((router, goal))
+                router = onward[router][goal][0]
+    routes = {}
+    for router in routers:
+        hops = [f"{subnets[name]},{addresses[onward[router.name][name]]}"
+                for name in subnets if (router.name, name) in needed]
+        if hops:
+            routes[router.name] = hops
     return routes
 
 
@@ -272,13 +315,15 @@ def build_topology(answers):
             }
     data = {"topology": topology, "networks": networks}
     if answers.routers:
-        data["routers"] = {router.name: _router_table(router, addresses)
+        crossings = [(nodes[a]["network"], nodes[b]["network"]) for a, b in answers.cross_links]
+        own = plan_router_routes(answers.networks, answers.routers, addresses, crossings)
+        data["routers"] = {router.name: _router_table(router, addresses, own.get(router.name))
                            for router in answers.routers}
     data["nodes"] = nodes
     return data
 
 
-def _router_table(router, addresses):
+def _router_table(router, addresses, routes=None):
     table = {"name": router.name, "image": DEFAULT_ROUTER_IMAGE,
              "firewall_mode": router.firewall_mode}
     if router.firewall_mode == "filter" and router.allowed_ports is not None:
@@ -286,6 +331,8 @@ def _router_table(router, addresses):
     table["volumes"] = [f"experiment-logs-{router.name}:/var/log/experiment:Z"]
     table["interfaces"] = [{"network": network, "ip": addresses[(router.name, network)]}
                            for network in router.networks]
+    if routes:
+        table["routes"] = list(routes)
     return table
 
 

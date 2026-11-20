@@ -46,6 +46,7 @@ interfaces = [
     { network = "A", ip = "10.0.1.1" },
     { network = "B", ip = "10.0.2.1" },
 ]
+routes = ["10.0.3.0/24,10.0.2.2"]
 
 [routers.router2]
 name = "router2"
@@ -57,6 +58,7 @@ interfaces = [
     { network = "B", ip = "10.0.2.2" },
     { network = "C", ip = "10.0.3.1" },
 ]
+routes = ["10.0.1.0/24,10.0.2.1"]
 
 [nodes.A-1]
 image = "experiment-node:latest"

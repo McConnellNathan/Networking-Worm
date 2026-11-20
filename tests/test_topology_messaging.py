@@ -202,6 +202,65 @@ def test_a_link_across_two_routers_is_rejected_because_routers_have_no_routes_of
     assert "net-c" in message
 
 
+def with_router_routes(topo):
+    """The chain with the routes the wizard writes for each router."""
+    topo["routers"]["r1"]["routes"] = ["10.0.3.0/24,10.0.2.2"]
+    topo["routers"]["r2"]["routes"] = ["10.0.1.0/24,10.0.2.1"]
+    return topo
+
+
+def test_a_link_across_two_routers_validates_once_the_routers_have_their_own_routes():
+    validate_topology(with_router_routes(three_network_chain([["a", "c"]])))
+
+
+def test_a_router_route_to_a_subnet_that_is_no_network_is_rejected():
+    topo = with_router_routes(three_network_chain([["a", "b"]]))
+    topo["routers"]["r1"]["routes"] = ["10.0.9.0/24,10.0.2.2"]
+    with pytest.raises(ValueError, match=r"Router 'r1' route '10\.0\.9\.0/24,10\.0\.2\.2': "
+                                         r"10\.0\.9\.0/24 is not a network"):
+        validate_topology(topo)
+
+
+def test_a_router_route_whose_next_hop_is_off_the_routers_networks_is_rejected():
+    topo = with_router_routes(three_network_chain([["a", "b"]]))
+    topo["routers"]["r1"]["routes"] = ["10.0.3.0/24,10.0.3.1"]
+    with pytest.raises(ValueError, match=r"Router 'r1' route .*next hop 10\.0\.3\.1 is not "
+                                         r"on any of its networks"):
+        validate_topology(topo)
+
+
+def test_a_router_route_to_one_of_its_own_networks_is_rejected():
+    # ip route replace would overwrite the router's connected route.
+    topo = with_router_routes(three_network_chain([["a", "b"]]))
+    topo["routers"]["r1"]["routes"] = ["10.0.1.0/24,10.0.2.2"]
+    with pytest.raises(ValueError, match=r"Router 'r1' route .*'net-a' is its own network"):
+        validate_topology(topo)
+
+
+def test_a_router_route_with_a_metric_is_rejected():
+    topo = with_router_routes(three_network_chain([["a", "b"]]))
+    topo["routers"]["r1"]["routes"] = ["10.0.3.0/24,10.0.2.2,100"]
+    with pytest.raises(ValueError, match=r"Router 'r1' route '10\.0\.3\.0/24,10\.0\.2\.2,100' "
+                                         r"must be 'subnet,next_hop'"):
+        validate_topology(topo)
+
+
+def test_router_routes_that_are_not_a_list_are_rejected():
+    topo = with_router_routes(three_network_chain([["a", "b"]]))
+    topo["routers"]["r1"]["routes"] = "10.0.3.0/24,10.0.2.2"
+    with pytest.raises(ValueError, match=r"Router 'r1' routes must be a list"):
+        validate_topology(topo)
+
+
+def test_router_routes_that_loop_are_rejected_by_the_trace():
+    # r1 sends packets for net-c to its own address on net-b, as the inherited route did.
+    topo = with_router_routes(three_network_chain([["a", "c"]]))
+    topo["routers"]["r1"]["routes"] = ["10.0.3.0/24,10.0.2.1"]
+    with pytest.raises(ValueError, match=r"from 'a' to 'c': they stop at router 'r1': "
+                                         r"the routes loop back to it"):
+        validate_topology(topo)
+
+
 def test_links_across_one_router_with_matching_network_routes_validate():
     validate_topology(three_network_chain([["a", "b"], ["b", "c"]]))
 
@@ -429,6 +488,50 @@ def test_run_always_issues_stop_commands_when_a_step_fails(fail_on):
         run_topology("flat", runner=runner)
     stop = generate_stop_commands(load_topology("flat"))
     assert executed[-len(stop):] == stop
+
+
+ROUTE_INSTALLS = [
+    ["podman", "exec", "r1", "ip", "route", "replace", "10.0.3.0/24", "via", "10.0.2.2"],
+    ["podman", "exec", "r2", "ip", "route", "replace", "10.0.1.0/24", "via", "10.0.2.1"],
+]
+
+
+def routed_chain_file(tmp_path):
+    from containers.topologies.wizard import render_toml
+    path = tmp_path / "chain3.toml"
+    path.write_text(render_toml(with_router_routes(three_network_chain([["a", "c"]]))))
+    return path
+
+
+def test_router_routes_are_installed_once_every_router_is_connected_and_before_the_nodes():
+    cmds = generate_start_commands(validate_topology(with_router_routes(
+        three_network_chain([["a", "c"]]))))
+    installs = [cmds.index(c) for c in ROUTE_INSTALLS]
+    last_connect = max(i for i, c in enumerate(cmds)
+                       if c[:3] == ["podman", "network", "connect"] and c[-1] in ("r1", "r2"))
+    observer = cmds.index(node_command(cmds, "observer"))
+    assert last_connect < installs[0] < installs[1] < observer
+
+
+def test_topologies_without_router_routes_install_none():
+    for name in ALL_TOPOLOGIES:
+        assert not any(c[:2] == ["podman", "exec"] for c in generate_start_commands(load_topology(name)))
+
+
+def test_dry_run_start_prints_the_route_installs(tmp_path, capsys):
+    assert manager.main(["start", str(routed_chain_file(tmp_path)), "--dry-run"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert [" ".join(c) for c in ROUTE_INSTALLS] == [line for line in out if "ip route" in line]
+
+
+def test_a_route_that_fails_to_install_stops_the_start_and_everything_is_removed(tmp_path):
+    path = routed_chain_file(tmp_path)
+    executed, runner = recording_runner(fail_on=["podman", "exec", "r1"])
+    with pytest.raises(subprocess.CalledProcessError):
+        run_topology(path, runner=runner)
+    stop = generate_stop_commands(load_topology(path))
+    assert executed == executed[:executed.index(ROUTE_INSTALLS[0]) + 1] + stop
+    assert not any("/app/agent/node.py" in c for c in executed)
 
 
 def test_cli_run_returns_nonzero_when_the_experiment_aborts(monkeypatch, capsys):

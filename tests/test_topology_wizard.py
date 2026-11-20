@@ -182,6 +182,7 @@ def test_build_topology_writes_routers_routes_and_cross_links():
         "allowed_ports": [5000],
         "volumes": ["experiment-logs-r2:/var/log/experiment:Z"],
         "interfaces": [{"network": "B", "ip": "10.0.2.2"}, {"network": "C", "ip": "10.0.3.1"}],
+        "routes": ["10.0.1.0/24,10.0.2.1"],
     }
     assert "allowed_ports" not in data["routers"]["r1"]
     assert data["networks"]["A"]["routes"] == ["10.0.2.0/24,10.0.1.1", "10.0.3.0/24,10.0.1.1"]
@@ -209,6 +210,31 @@ def test_routed_toml_round_trips_validates_and_starts_the_routers():
     assert link_is_routable(loaded, "b-2", "c-1")
     assert ["podman", "network", "connect", "--ip", "10.0.3.1", "C", "r2"] in (
         generate_start_commands(loaded))
+
+
+def test_a_link_across_two_routers_gives_each_router_on_its_path_a_route_and_validates():
+    data = wizard.build_topology(routed_answers())  # includes a-1 <-> c-2
+    assert data["routers"]["r1"]["routes"] == ["10.0.3.0/24,10.0.2.2"]
+    assert data["routers"]["r2"]["routes"] == ["10.0.1.0/24,10.0.2.1"]
+    validate_topology(tomllib.loads(wizard.render_toml(data)))
+
+
+def test_only_routers_a_link_crosses_beyond_their_networks_get_routes():
+    # A -r1- B -r2- C -r3- D. A link a-1 <-> c-1 needs r1 and r2, never r3.
+    answers = routed_answers()
+    answers.routers.append(RouterPlan("r3", ["C", "D"], "allow"))
+    answers.cross_links = [["a-1", "c-1"], ["c-2", "d-1"]]
+    data = wizard.build_topology(answers)
+    assert data["routers"]["r1"]["routes"] == ["10.0.3.0/24,10.0.2.2"]
+    assert data["routers"]["r2"]["routes"] == ["10.0.1.0/24,10.0.2.1"]
+    assert "routes" not in data["routers"]["r3"]
+    validate_topology(tomllib.loads(wizard.render_toml(data)))
+
+
+def test_links_across_at_most_one_router_write_no_router_routes():
+    answers = routed_answers()
+    answers.cross_links = [["a-2", "b-1"], ["b-2", "c-1"]]
+    assert all("routes" not in router for router in wizard.build_topology(answers)["routers"].values())
 
 
 def test_render_escapes_awkward_strings():
@@ -497,17 +523,18 @@ def test_a_topology_the_validator_rejects_is_not_written(tmp_path, monkeypatch):
     assert list(tmp_path.iterdir()) == []
 
 
-def test_a_link_across_two_routers_is_refused_and_nothing_is_written(tmp_path):
-    # A - router1 - B - router2 - C. Routers have no routes of their own, so
-    # A-1's packets for C-1 stop at router1 and the topology must not be written.
+def test_a_link_across_two_routers_is_written_with_router_routes_and_validates(tmp_path):
+    # A - router1 - B - router2 - C, as in Testing2.
     answers = ["chain3", "", "3"]
     for network in "ABC":
         answers += [network, "", "1", "", ""]
     answers += ["2", "", "A, B", "allow", "", "B, C", "allow",
-                "A-1 C-1", "", "", "", "", "n"]
-    with pytest.raises(NoTopologyChosen, match="from 'A-1' to 'C-1'.*router 'router1'"):
-        run(tmp_path, answers)
-    assert list(tmp_path.iterdir()) == []
+                "A-1 C-1", "", "", "", "", "n", ""]
+    run(tmp_path, answers)
+    loaded = tomllib.loads(written(tmp_path, "chain3"))
+    validate_topology(loaded)
+    assert loaded["routers"]["router1"]["routes"] == ["10.0.3.0/24,10.0.2.2"]
+    assert loaded["routers"]["router2"]["routes"] == ["10.0.1.0/24,10.0.2.1"]
 
 
 def test_main_returns_0_after_writing_and_1_on_end_of_input(tmp_path, monkeypatch, capsys):
