@@ -10,6 +10,7 @@ import hashlib
 from pathlib import Path
 
 import experiment_names
+from analysis import tables
 from analysis.history import AnalysisError, load_experiment, open_library
 from analysis.output import (ANALYSIS_VERSION, FIGURE_FORMATS, MANIFEST, load_figures, output_folder,
                              write_atomic, write_manifest)
@@ -22,6 +23,11 @@ MAX_SLUG = 80
 HASH_LENGTH = 8
 FIGURE = "growth_comparison"  # the chart's file stem
 KIND = "comparison"  # the manifest's "kind", telling it from an experiment's
+TABLES = {
+    "comparison.tex": tables.comparison_tex,
+    "comparison.json": tables.comparison_json,
+    "comparison.html": tables.comparison_html,
+}
 
 
 class SelectionRejected(AnalysisError):
@@ -72,7 +78,8 @@ def compare(library, run_ids, output_root=None, force=False):
     """Write a comparison of experiments ``run_ids``; return its folder.
 
     The folder is ``output_root/comparisons/<slug>/`` (see ``comparison_slug``).
-    It holds the ``growth_comparison`` chart as PDF and PNG and a
+    It holds the ``growth_comparison`` chart as PDF and PNG, the comparison
+    table (one row per experiment) as ``comparison.tex``/``.json``/``.html``, and a
     ``manifest.json`` naming each experiment's run ID and name and the
     ``ANALYSIS_VERSION``. A file already there is kept unless ``force``;
     a folder from another analysis version is all rewritten. Raises
@@ -117,14 +124,22 @@ def compare(library, run_ids, output_root=None, force=False):
             force = True  # older output, or names changed in case or punctuation only
     folder.mkdir(parents=True, exist_ok=True)
 
-    targets = [folder / f"{FIGURE}.{fmt}" for fmt in FIGURE_FORMATS]
+    figure_targets = [folder / f"{FIGURE}.{fmt}" for fmt in FIGURE_FORMATS]
+    targets = figure_targets + [folder / filename for filename in TABLES]
     stale = [target for target in targets if force or not target.exists()]
     if stale:
-        figure = figures.growth_comparison([
-            dataclasses.replace(load_experiment(library, run_id), name=name) for _, run_id, name in experiments])
+        # Loaded once, so the chart and the table share each experiment's cached fits.
+        histories = [dataclasses.replace(load_experiment(library, run_id), name=name)
+                     for _, run_id, name in experiments]
+        if any(target in figure_targets for target in stale):
+            figure = figures.growth_comparison(histories)
         for target in stale:
-            write_atomic(target, lambda path, fmt=target.suffix[1:]: figure.savefig(
-                path, format=fmt, bbox_inches="tight", dpi=150))
+            if target in figure_targets:
+                write_atomic(target, lambda path, fmt=target.suffix[1:]: figure.savefig(
+                    path, format=fmt, bbox_inches="tight", dpi=150))
+            else:
+                text = TABLES[target.name](histories)
+                write_atomic(target, lambda path: path.write_text(text, encoding="utf-8"))
 
     write_manifest(folder, {"kind": KIND, "analysis_version": ANALYSIS_VERSION, "experiments": listed,
                             "files": [target.name for target in targets]}, force)

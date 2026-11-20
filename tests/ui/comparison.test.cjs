@@ -11,16 +11,28 @@ const LISTED = Array.from({length: 9}, (_, i) => ({
 const MANIFEST = {
   kind: 'comparison', analysis_version: 2, slug: 'experiment-1--ring-baseline',
   experiments: [{run_id: 'run1', name: 'Experiment 1'}, {run_id: 'run0', name: 'Ring <b>baseline</b>'}],
-  files: ['growth_comparison.pdf', 'growth_comparison.png'],
+  files: ['growth_comparison.pdf', 'growth_comparison.png', 'comparison.tex', 'comparison.json', 'comparison.html'],
+};
+const TABLE_URL = '/output/comparisons/experiment-1--ring-baseline/comparison.json';
+// comparison.json: one row per experiment; the second could not be fitted and its name holds markup.
+const TABLE = {
+  columns: ['Experiment', 'Topology', 'Nodes', 'Best-fitting model', 'Equation', 'Adjusted R²',
+    'Final infected (%)', 'Average infection time (s)'],
+  rows: [
+    ['Experiment 1', 'star', '10', 'Linear', 'I = 1τ + 1', '1.0000', '50.0', '1.0'],
+    ['Ring <b>baseline</b>', 'ring', '6', 'not fitted: needs ≥ 4 infections', '—', '—', '50.0', '1.5'],
+  ],
+  metrics: {experiments: []},
 };
 
 const all = node => [node, ...node.children.flatMap(all)];
 const tagged = (node, tag) => all(node).filter(n => n.tagName === tag.toUpperCase());
 
 // A read-only observer, plus POST /api/comparisons answered by `compare(body)`.
-function server(compare = () => MANIFEST) {
+function server(compare = () => MANIFEST, table = () => TABLE) {
   return (url, options = {}) => {
     if (url === '/api/comparisons' && options.method === 'POST') return compare(JSON.parse(options.body));
+    if (url === TABLE_URL) return table();
     if (url === '/api/experiments') return LISTED;
     return null;
   };
@@ -88,27 +100,45 @@ test('a spinner shows until the comparison is written', async () => {
   assert.ok(!all(page.$('comparison')).some(n => n.className.split(' ').includes('spinner')));
 });
 
-test('the view shows the chart and offers its PNG and PDF as downloads', async () => {
+test('the view shows the table, then the chart, then every file as a download', async () => {
   const page = await openPage(server());
   await compareTwo(page);
   const view = page.$('comparison');
+  const order = view.children.map(child => child.tagName === 'TABLE' ? 'table'
+    : tagged(child, 'img').length ? 'chart' : tagged(child, 'a').length ? 'downloads' : child.tagName);
+  assert.deepEqual(order, ['table', 'chart', 'downloads']);
   const images = tagged(view, 'img');
   assert.deepEqual(images.map(img => img.getAttribute('src')),
     ['/output/comparisons/experiment-1--ring-baseline/growth_comparison.png']);
   assert.equal(images[0].getAttribute('alt'), 'growth comparison');
   const downloads = tagged(view, 'a').filter(a => a.getAttribute('download') !== null);
-  assert.deepEqual(downloads.map(a => a.textContent), ['growth_comparison.pdf', 'growth_comparison.png']);
-  assert.deepEqual(downloads.map(a => a.getAttribute('href')), [
-    '/output/comparisons/experiment-1--ring-baseline/growth_comparison.pdf',
-    '/output/comparisons/experiment-1--ring-baseline/growth_comparison.png']);
+  assert.deepEqual(downloads.map(a => a.textContent), MANIFEST.files);
+  assert.deepEqual(downloads.map(a => a.getAttribute('href')),
+    MANIFEST.files.map(file => '/output/comparisons/experiment-1--ring-baseline/' + file));
 });
 
-test('the compared experiments are named as text, never parsed as markup', async () => {
+test('the table is built as text, one row per experiment, with the reason a fit is missing', async () => {
   const page = await openPage(server());
   await compareTwo(page);
-  const names = tagged(page.$('comparison'), 'li').filter(li => !tagged(li, 'a').length).map(li => li.textContent);
-  assert.deepEqual(names, ['Experiment 1', 'Ring <b>baseline</b>']);
-  assert.equal(tagged(page.$('comparison'), 'b').length, 0);
+  const [table] = tagged(page.$('comparison'), 'table');
+  assert.ok(table.className.split(' ').includes('comparison-table'));
+  assert.deepEqual(tagged(table, 'th').slice(0, 8).map(th => th.textContent), TABLE.columns);
+  const rows = tagged(table, 'tbody')[0].children.map(tr => tr.children.map(cell => cell.textContent));
+  assert.deepEqual(rows, TABLE.rows);
+  assert.equal(tagged(table, 'b').length, 0, 'the name is text, never parsed as markup');
+  assert.equal(page.requests.filter(r => r.url.endsWith('.html')).length, 0, 'no HTML fragment is fetched');
+});
+
+test('a table that cannot be read is reported in its place, and the chart still shows', async () => {
+  const page = await openPage(server(undefined, () => ({httpStatus: 500, body: {error: 'gone'}})));
+  await compareTwo(page);
+  const view = page.$('comparison');
+  const alert = all(view).find(n => n.getAttribute('role') === 'alert');
+  assert.ok(alert);
+  assert.equal(alert.textContent, 'No comparison table: the comparison table could not be read');
+  assert.equal(view.children[0], alert, 'where the table would be');
+  assert.equal(tagged(view, 'img').length, 1);
+  assert.equal(tagged(view, 'a').length, MANIFEST.files.length);
 });
 
 test('a refused comparison says why', async () => {

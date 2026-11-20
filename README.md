@@ -210,6 +210,51 @@ or `Infinity`:
 A good fit describes the observed curve. It does not show that the model's mechanism is how
 the worm spread.
 
+### Experiment comparisons
+
+A comparison shows how propagation grew across two to eight experiments. In `make replays`,
+tick the experiments on the dashboard and press **Compare selected**. The button is enabled
+only with 2–8 ticked; eight is about as many colours as stay distinguishable. The comparison
+view shows a table, then the chart, then every file as a download. **Back** returns to the
+dashboard with the selection kept.
+
+The `growth_comparison` chart draws each experiment's own **best-fitting model** (the one its
+growth model table ranks first; nothing is fitted again):
+
+- **Aligned at the seed**: x is τ, seconds since that experiment's earliest seeded infection.
+- **% of nodes**: y is the percentage of that experiment's node count, with a grey line at 100 %.
+- **Colour** is the experiment. **Line style** is the model, as in `growth_models`.
+- Each curve covers only its experiment's observed span, with no extrapolation, and its
+  observed first infections are faint points behind it.
+- An experiment with no fitted model is drawn as points only, labelled "<name> — not fitted".
+  The table says why.
+- A curve above 100 % is drawn faded there, never clamped, and its legend entry says
+  "exceeds N". The y-axis stops at 150 %, and a curve cut there is marked with ▲.
+
+The `comparison` table has one row per experiment: name, topology, nodes, best-fitting model
+(or "not fitted: <reason>"), its equation in nodes as fitted, adjusted R², final % infected,
+and the **average infection time** (the mean gap between first infections, from the last
+seeded infection on). An undefined value is `---` in LaTeX, `—` in the UI and `null` in the
+JSON's `metrics`, never `NaN` or `Infinity`.
+
+There is **no common observation time**: each experiment is compared over its whole observed
+span.
+
+Files go to `./output/comparisons/<slug>/`, where the slug is built from the sorted experiment
+names, so the same selection in any order gives the same folder:
+
+| File | What it holds |
+| --- | --- |
+| `growth_comparison.pdf` / `.png` | The chart |
+| `comparison.tex` | The table as a `tabular` (needs `\usepackage{booktabs}`) |
+| `comparison.json` / `.html` | The same table for the UI; the JSON's `metrics.experiments` has the raw numbers |
+| `manifest.json` | Each experiment's run ID and name, the files above and the `analysis_version` |
+
+A folder is reused while its experiments and `analysis_version` match. Output from an older
+version is rewritten. A folder held by another set of experiments is refused and left as it
+is. Renaming an experiment gives its later comparisons a new folder and leaves the old one
+alone.
+
 ### Describing an experiment
 
 Experiment settings live under `[topology]` in `containers/topologies/<name>/topology.toml`:

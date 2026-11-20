@@ -300,6 +300,17 @@ def best_model(fits):
     return min(tied, key=lambda fit: (len(PARAMETERS[fit.model]), MODELS.index(fit.model))).model
 
 
+def no_fit_reason(fits):
+    """Why no model was fitted: the linear model's reason, or ``None`` when one was.
+
+    The linear model needs the fewest infections and, with distinct times, cannot
+    be singular, so when it is not fitted its reason holds for every model.
+    """
+    if any(fit.fitted for fit in fits.values()):
+        return None
+    return fits["linear"].reason
+
+
 def metrics(fits):
     """The raw numbers for ``summary.json``; ``None`` (JSON ``null``) wherever undefined."""
     return {

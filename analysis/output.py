@@ -24,7 +24,8 @@ MANIFEST = "manifest.json"
 INSTALL_HINT = "install it with: python3 -m pip install --user matplotlib"
 # Raise when the output's files or their contents change, so older output is rewritten.
 # 2: growth models (growth_models figure and table, best-fitting model in the summary).
-ANALYSIS_VERSION = 2
+# 3: the comparison table (comparison.tex/.json/.html) and faded, cut-marked comparison curves.
+ANALYSIS_VERSION = 3
 
 
 def is_current(manifest):

@@ -68,7 +68,6 @@
     .empty { color:var(--muted); padding:18px 12px; }
     #analysis, #comparison { display:grid; gap:16px; }
     .compare-actions { align-items:center; }
-    .comparison-experiments { margin:0; padding-left:20px; color:var(--muted); font-size:13px; }
     .analysis-status { display:flex; align-items:center; gap:10px; color:var(--muted); margin:0; }
     .spinner { width:18px; height:18px; border:3px solid var(--border); border-top-color:var(--cyan); border-radius:50%; animation:spin .8s linear infinite; }
     @keyframes spin { to { transform:rotate(360deg); } }
@@ -80,6 +79,7 @@
     .analysis-summary { border-collapse:collapse; font-size:13px; max-width:640px; }
     .analysis-summary th, .analysis-summary td { text-align:left; padding:5px 12px; border-bottom:1px solid #243a52; overflow-wrap:anywhere; }
     .analysis-growth-models { max-width:none; margin-top:14px; }
+    .comparison-table { display:block; max-width:none; overflow-x:auto; }
     .analysis-summary thead th { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.08em; }
     .analysis-downloads { display:flex; flex-wrap:wrap; gap:8px 16px; margin:0; padding:0; list-style:none; font-size:13px; }
     .analysis-downloads a { color:var(--cyan); }
@@ -606,16 +606,28 @@
           body:JSON.stringify({experiments:ids})});
         const manifest=await response.json();
         if (!response.ok) throw Error((manifest && manifest.error)||'the comparison could not be made');
-        if (request===comparisonRequest) panel.replaceChildren(...comparisonParts(manifest));
+        const parts=await comparisonParts(manifest);
+        if (request===comparisonRequest) panel.replaceChildren(...parts);
       } catch(error) {
         if (request===comparisonRequest) panel.replaceChildren(problem('No comparison: '+error.message));
       }
     }
-    function comparisonParts(manifest) {
-      const {slug, files}=manifest, url=file=>comparisonUrl(slug,file);
-      const names=makeElement('ul','comparison-experiments');
-      (manifest.experiments||[]).forEach(item=>names.append(makeElement('li','',item.name)));
-      return [names, figureGrid(files, url), downloadList(files, url)];
+    // The table (comparison.json, the summary's columns/rows shape, built as text), then the chart, then downloads.
+    // A table that cannot be read is reported in its place; the chart and files are still shown.
+    async function comparisonParts(manifest) {
+      const {slug, files}=manifest, url=file=>comparisonUrl(slug,file), parts=[];
+      if (files.includes('comparison.json')) {
+        try {
+          const response=await fetch(url('comparison.json'));
+          if (!response.ok) throw Error('the comparison table could not be read');
+          const table=summaryTable(await response.json());
+          table.className+=' comparison-table';
+          parts.push(table);
+        } catch(error) {
+          parts.push(problem('No comparison table: '+error.message));
+        }
+      }
+      return [...parts, figureGrid(files, url), downloadList(files, url)];
     }
     function closeComparison() {
       comparisonRequest++;
