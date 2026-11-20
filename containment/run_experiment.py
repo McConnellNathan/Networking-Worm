@@ -10,7 +10,8 @@ The experiments directory defaults to ./experiments in the directory you run
 the command from, which is where replay.py looks by default.
 
 Without --topology, a terminal is shown a numbered list of the topologies
-under containers/topologies/ to choose from; anything else (a pipe, CI) gets
+under containers/topologies/ to choose from, plus "Create a new topology",
+which runs the topology wizard; anything else (a pipe, CI) gets
 the list and an error, so nothing runs on a guess.
 
 Usage:
@@ -32,7 +33,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 import analysis  # noqa: E402
 import experiment_names  # noqa: E402
-from containers.topologies import manager, picker  # noqa: E402
+from containers.topologies import manager, picker, wizard  # noqa: E402
 from containment.host import orchestrator, results  # noqa: E402
 from containment.verify_isolation import verify_isolation  # noqa: E402
 
@@ -121,8 +122,10 @@ def sync_report_and_analyse(experiments_dir, disk):
 def choose_topology():
     """Ask a terminal which topology to run. Returns its name, or None.
 
-    None means nothing was chosen: input is not a terminal, input ended, or no
-    valid topology exists. The reason and the choices are printed to stderr.
+    The menu ends with "Create a new topology", which runs the topology wizard
+    and returns the name it wrote. None means nothing was chosen: input is not
+    a terminal, input ended, or the wizard was cancelled. The reason and the
+    choices are printed to stderr.
     """
     topologies, invalid = manager.discover_topologies()
     for problem in invalid:
@@ -138,7 +141,10 @@ def choose_topology():
               "  make experiment TOPOLOGY=NAME_OR_PATH", file=sys.stderr)
         return None
     try:
-        return picker.prompt_for_topology(topologies)
+        return picker.prompt_for_topology(
+            topologies,
+            actions=[picker.TopologyAction("Create a new topology", wizard.run_wizard)],
+        )
     except picker.NoTopologyChosen as error:
         print(f"\n{error}", file=sys.stderr)
         return None

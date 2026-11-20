@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from containers.topologies import manager, picker, wizard
 from containment import run_experiment as cli
 from containment.host import orchestrator, results
 
@@ -141,6 +142,30 @@ def test_invalid_answers_re_prompt_before_anything_is_reset(host, monkeypatch, c
 def test_ending_input_at_the_prompt_touches_nothing(host, monkeypatch):
     assert run_without_topology(host, monkeypatch, "") != 0
     assert host.calls == ["require_tools"]
+
+
+def test_a_terminal_can_create_a_new_topology_and_its_name_is_chosen(monkeypatch, capsys):
+    entries = [
+        manager.TopologyEntry("flat", "Baseline", Path("/t/flat/topology.toml")),
+        manager.TopologyEntry("star", "Hub", Path("/t/star/topology.toml")),
+    ]
+    monkeypatch.setattr(manager, "discover_topologies", lambda: (entries, []))
+    monkeypatch.setattr(wizard, "run_wizard", lambda: "made-by-wizard")
+    monkeypatch.setattr("sys.stdin", FakeStdin("3\n", tty=True))
+    assert cli.choose_topology() == "made-by-wizard"
+    menu = [line for line in capsys.readouterr().out.splitlines() if line.startswith("  ")]
+    assert menu[-1] == "  3) Create a new topology"
+
+
+def test_a_cancelled_wizard_chooses_nothing(monkeypatch, capsys):
+    def cancel():
+        raise picker.NoTopologyChosen("The topology wizard was cancelled; nothing was written.")
+
+    monkeypatch.setattr(manager, "discover_topologies", lambda: ([], []))
+    monkeypatch.setattr(wizard, "run_wizard", cancel)
+    monkeypatch.setattr("sys.stdin", FakeStdin("1\n", tty=True))
+    assert cli.choose_topology() is None
+    assert "cancelled" in capsys.readouterr().err
 
 
 def test_without_topology_and_no_terminal_it_fails_listing_the_choices(host, monkeypatch, capsys):

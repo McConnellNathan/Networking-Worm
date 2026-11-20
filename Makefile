@@ -1,6 +1,7 @@
 # Thin wrapper. All logic lives in the Python scripts.
 # TOPOLOGY: a folder name under containers/topologies/ or a path to a topology
-# TOML. Leave it unset and `make experiment` asks you to pick one.
+# TOML. Leave it unset and `make experiment` asks you to pick one, or to create
+# a new one with the topology wizard (python3 -m containers.topologies.wizard).
 PYTHON ?= python3
 
 # Run recipes in bash on every distro (Ubuntu's /bin/sh is dash, Fedora's is bash).

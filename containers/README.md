@@ -139,6 +139,8 @@ All topologies execute under **rootless Podman** inside the Fedora Server guest 
 containers/topologies/
 ├── __init__.py                     # Package exports
 ├── manager.py                      # Declarative runner, validator, and CLI
+├── picker.py                       # Numbered topology menu for `make experiment`
+├── wizard.py                       # Interactive "create a new topology" wizard
 │
 ├── flat/
 │   └── topology.toml               # 4 nodes on a single internal subnet (10.0.1.0/24)
@@ -232,6 +234,30 @@ Simulates an organically evolved campus or autonomous system topology (20 nodes,
 - **Chokepoint Firewall**: `router-gateway` protects high-value enclave Echo from Charlie.
 - **Dead-End / Leaf Cul-de-Sac**: `router-edge` connects isolated remote branch Foxtrot to Delta.
 - **20 Nodes**: Uneven node densities (4 in Alpha and Charlie, 3 in Bravo, Delta, Echo, and Foxtrot) providing rich multipath worm propagation graphs.
+
+---
+
+## Creating a Topology with the Wizard
+
+Instead of writing `topology.toml` by hand, answer a few questions:
+
+```bash
+python3 -m containers.topologies.wizard               # writes containers/topologies/<name>/
+python3 -m containers.topologies.wizard --root /tmp/t # writes /tmp/t/<name>/ instead
+```
+
+`make experiment` without `TOPOLOGY=` offers the same wizard as the last menu entry, **Create a new topology**, and runs the topology it writes straight away.
+
+The wizard asks for:
+
+- **Topology name**: the folder name. If the folder already exists, it asks before overwriting (default: no).
+- **Description** and the **number of networks**.
+- **For each network**: a name, a subnet (it suggests the next free `10.0.N.0/24`; any private IPv4 subnet of /24 or bigger that does not overlap an earlier one is accepted), the number of nodes, a node-name prefix (nodes are `<prefix>-1 … <prefix>-N`), and a link preset: `chain`, `ring`, `star` (first node is the hub), `mesh` or `full mesh`, `random` (each pair kept with probability *p*) or `manual` pairs.
+- **Experiment settings**: `duration`, `infection`, the initially infected nodes, and whether background messages are on (with optional min and max intervals).
+
+It fills in the rest the way `flat/` does: gateway on `.1`, nodes from `.10` (at most 240 per network, so the observer keeps `.250`), `experiment_id` equal to the topology name, and `internal = true` on every network, which is never asked. A bad answer is asked again. The finished TOML is printed, checked with `validate_topology`, and written only when you confirm.
+
+This version has **no routers**, so links join nodes on the same network only. A link across networks is never routable without a router. Router and firewall-mode support is planned for a later version; until then, add routers by hand (see `segmented/`).
 
 ---
 
