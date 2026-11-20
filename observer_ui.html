@@ -66,7 +66,9 @@
     .exp-row .detail { overflow-wrap:anywhere; }
     .exp-row .pick input { width:17px; height:17px; accent-color:var(--cyan); }
     .empty { color:var(--muted); padding:18px 12px; }
-    #analysis { display:grid; gap:16px; }
+    #analysis, #comparison { display:grid; gap:16px; }
+    .compare-actions { align-items:center; }
+    .comparison-experiments { margin:0; padding-left:20px; color:var(--muted); font-size:13px; }
     .analysis-status { display:flex; align-items:center; gap:10px; color:var(--muted); margin:0; }
     .spinner { width:18px; height:18px; border:3px solid var(--border); border-top-color:var(--cyan); border-radius:50%; animation:spin .8s linear infinite; }
     @keyframes spin { to { transform:rotate(360deg); } }
@@ -113,7 +115,10 @@
     <section class="panel wide">
       <div class="panel-heading">
         <h2>Experiments</h2>
-        <span id="compareCount" class="small">None selected for comparison</span>
+        <div class="actions compare-actions">
+          <span id="compareCount" class="small">None selected for comparison</span>
+          <button id="compareSelected" type="button" class="primary" disabled>Compare selected</button>
+        </div>
       </div>
       <div class="exp-columns" aria-hidden="true">
         <span></span><span>Name</span><span>Topology</span><span>Started</span><span>Duration</span><span>Status</span>
@@ -166,6 +171,13 @@
       <div id="analysis" aria-live="polite"></div>
     </section>
   </main>
+  <main id="comparisonView" hidden>
+    <div class="back wide"><button id="backFromComparison" type="button">← Back to experiments</button></div>
+    <section class="panel wide">
+      <div class="panel-heading"><h2>Comparison</h2><span class="small">Best-fitting growth per experiment, also in output/comparisons/</span></div>
+      <div id="comparison" class="analysis" aria-live="polite"></div>
+    </section>
+  </main>
   <script>
     'use strict';
     const $ = id => document.getElementById(id);
@@ -175,7 +187,8 @@
     let selected = '', run = null, frame = 0, playing = null;
     let replayNodes = {}, experimentCount = 0, exiting = false, listProblem = '';
     const rowsById = new Map();  // experiment ID → {row, cells, box}: the dashboard's rows, kept across polls
-    const compareSelection = new Set();  // experiment IDs ticked for a comparison (the Compare button comes later)
+    const compareSelection = new Set();  // experiment IDs ticked for a comparison, in the order ticked
+    const COMPARE_MIN = 2, COMPARE_MAX = 8;  // as analysis.compare accepts
     const playButtons = ['headerPlay', 'play'];  // header and replay panel: one replay state
     function elem(tag, attrs, text) {
       const e = document.createElementNS(NS, tag);
@@ -320,24 +333,28 @@
     }
     function showCompareCount() {
       const count=compareSelection.size;
-      $('compareCount').textContent=count?count+' selected for comparison':'None selected for comparison';
+      $('compareCount').textContent=!count?'None selected for comparison'
+        :count>COMPARE_MAX?count+' selected; compare at most '+COMPARE_MAX
+        :count+' selected for comparison';
+      $('compareSelected').disabled=count<COMPARE_MIN || count>COMPARE_MAX;
     }
     // A hidden (display:none) list reports no scroll, so its position is kept here while a replay is open.
     let listScroll = 0;
-    function showView(replay) {
-      if (replay && !$('dashboard').hidden) listScroll=$('experimentList').scrollTop;
-      $('dashboard').hidden=replay; $('replayView').hidden=!replay;
-      if (!replay) $('experimentList').scrollTop=listScroll;
+    function showView(view) {  // 'dashboard', 'replay' or 'comparison'
+      if (view!=='dashboard' && !$('dashboard').hidden) listScroll=$('experimentList').scrollTop;
+      $('dashboard').hidden=view!=='dashboard'; $('replayView').hidden=view!=='replay';
+      $('comparisonView').hidden=view!=='comparison';
+      if (view==='dashboard') $('experimentList').scrollTop=listScroll;
     }
     function openExperiment(id) {
-      selected=id; renamedFor=''; syncRenameBox(); showView(true);
+      selected=id; renamedFor=''; syncRenameBox(); showView('replay');
       $('listStatus').textContent='';  // an earlier delete message is old news once you move on
       loadAnalysis(id);  // not awaited: the replay need not wait for the graphs to be drawn
       return loadRun(id).catch(error=>{ $('status').textContent=error.message; });
     }
     function showDashboard() {
       const from=rowsById.get(selected);
-      showView(false); renamedFor=''; loadAnalysis('');
+      showView('dashboard'); renamedFor=''; loadAnalysis('');
       if (from) from.row.focus();  // keyboard users land back on the row they opened
       return loadRun('').then(syncRenameBox);
     }
@@ -502,14 +519,44 @@
     let analysisFor='';  // the experiment whose analysis was last asked for; a late answer for another is dropped
     const DOWNLOAD_SUFFIXES=['.pdf','.tex'];
     function outputUrl(slug, file) { return '/output/'+encodeURIComponent(slug)+'/'+encodeURIComponent(file); }
+    function comparisonUrl(slug, file) { return '/output/comparisons/'+encodeURIComponent(slug)+'/'+encodeURIComponent(file); }
+    function busy(text) {
+      const waiting=makeElement('p','analysis-status'), spinner=makeElement('span','spinner');
+      spinner.setAttribute('aria-hidden','true');
+      waiting.append(spinner, makeElement('span','',text));
+      return waiting;
+    }
+    function problem(text) {
+      const alert=makeElement('p','analysis-error',text);
+      alert.setAttribute('role','alert');
+      return alert;
+    }
+    // One captioned image per PNG in `files`; `url(file)` is where it is served.
+    function figureGrid(files, url) {
+      const figures=makeElement('div','analysis-figures');
+      files.filter(file=>file.endsWith('.png')).forEach(file=>{
+        const figure=makeElement('figure','analysis-figure'), image=document.createElement('img');
+        const label=file.slice(0,-4).replace(/_/g,' ');
+        image.setAttribute('src',url(file)); image.setAttribute('alt',label); image.setAttribute('loading','lazy');
+        figure.append(image, makeElement('figcaption','small',label));
+        figures.append(figure);
+      });
+      return figures;
+    }
+    function downloadList(files, url) {
+      const downloads=makeElement('ul','analysis-downloads');
+      files.forEach(file=>{
+        const item=makeElement('li',''), link=makeElement('a','',file);
+        link.setAttribute('href',url(file)); link.setAttribute('download',file);
+        item.append(link); downloads.append(item);
+      });
+      return downloads;
+    }
     async function loadAnalysis(id) {
       analysisFor=id;
       const panel=$('analysis');
       if (!id) { panel.replaceChildren(); return; }
-      const waiting=makeElement('p','analysis-status'), spinner=makeElement('span','spinner');
-      spinner.setAttribute('aria-hidden','true');
-      waiting.append(spinner, makeElement('span','','Generating analysis…'));
-      panel.replaceChildren(waiting);
+      panel.replaceChildren(busy('Generating analysis…'));
       try {
         const response=await fetch('/api/experiments/'+encodeURIComponent(id)+'/analysis');
         const manifest=await response.json();
@@ -518,9 +565,7 @@
         if (analysisFor===id) panel.replaceChildren(...parts);
       } catch(error) {
         if (analysisFor!==id) return;
-        const alert=makeElement('p','analysis-error','No analysis: '+error.message);
-        alert.setAttribute('role','alert');
-        panel.replaceChildren(alert);
+        panel.replaceChildren(problem('No analysis: '+error.message));
       }
     }
     async function analysisParts(manifest) {
@@ -538,24 +583,45 @@
         table.className+=' analysis-growth-models';
         parts.push(table);
       }
-      const figures=makeElement('div','analysis-figures');
-      files.filter(file=>file.endsWith('.png')).forEach(file=>{
-        const figure=makeElement('figure','analysis-figure'), image=document.createElement('img');
-        const label=file.slice(0,-4).replace(/_/g,' ');
-        image.setAttribute('src',outputUrl(slug,file)); image.setAttribute('alt',label); image.setAttribute('loading','lazy');
-        figure.append(image, makeElement('figcaption','small',label));
-        figures.append(figure);
-      });
+      const url=file=>outputUrl(slug,file);
+      const figures=figureGrid(files, url);
       if (figures.children.length) parts.push(figures);
-      const downloads=makeElement('ul','analysis-downloads');
-      files.filter(file=>DOWNLOAD_SUFFIXES.some(suffix=>file.endsWith(suffix))).forEach(file=>{
-        const item=makeElement('li',''), link=makeElement('a','',file);
-        link.setAttribute('href',outputUrl(slug,file)); link.setAttribute('download',file);
-        item.append(link); downloads.append(item);
-      });
+      const downloads=downloadList(files.filter(file=>DOWNLOAD_SUFFIXES.some(suffix=>file.endsWith(suffix))), url);
       if (downloads.children.length) parts.push(downloads);
       if (!parts.length) parts.push(makeElement('p','small','This experiment\'s analysis has no graphs or tables.'));
       return parts;
+    }
+    // The comparison view: POST the ticked IDs (the observer writes or reuses output/comparisons/<slug>/),
+    // then show the experiments, the chart and every file as a download. Names go in through textContent.
+    let comparisonRequest=0;  // bumped by each open and by Back, so a late answer for a closed view is dropped
+    async function openComparison() {
+      const ids=[...compareSelection];
+      if (ids.length<COMPARE_MIN || ids.length>COMPARE_MAX) return;
+      const request=++comparisonRequest, panel=$('comparison');
+      showView('comparison');
+      panel.replaceChildren(busy('Comparing experiments…'));
+      try {
+        const response=await fetch('/api/comparisons',{method:'POST',
+          headers:{'X-Observer-Token':observerToken,'Content-Type':'application/json'},
+          body:JSON.stringify({experiments:ids})});
+        const manifest=await response.json();
+        if (!response.ok) throw Error((manifest && manifest.error)||'the comparison could not be made');
+        if (request===comparisonRequest) panel.replaceChildren(...comparisonParts(manifest));
+      } catch(error) {
+        if (request===comparisonRequest) panel.replaceChildren(problem('No comparison: '+error.message));
+      }
+    }
+    function comparisonParts(manifest) {
+      const {slug, files}=manifest, url=file=>comparisonUrl(slug,file);
+      const names=makeElement('ul','comparison-experiments');
+      (manifest.experiments||[]).forEach(item=>names.append(makeElement('li','',item.name)));
+      return [names, figureGrid(files, url), downloadList(files, url)];
+    }
+    function closeComparison() {
+      comparisonRequest++;
+      $('comparison').replaceChildren();
+      showView('dashboard');
+      $('compareSelected').focus();
     }
     // summary.json holds the same rows as summary.html, built here as text so no file markup reaches the page.
     function summaryTable(summary) {
@@ -720,6 +786,8 @@
       if (menu && !menu.contains(event.target)) showExportMenu(false);
     });
     $('backToList').addEventListener('click',()=>{ showDashboard(); });
+    $('compareSelected').addEventListener('click',()=>{ openComparison(); });
+    $('backFromComparison').addEventListener('click',closeComparison);
     $('scrub').addEventListener('input',async event=>{
       stopPlayback(); frame=Number(event.target.value);
       if (!run) return;
@@ -743,7 +811,7 @@
     });
     document.addEventListener('keyup',event=>{ if (claimsSpace(event)) event.preventDefault(); });
     $('speed').addEventListener('change',()=>{if(playing!==null){stopPlayback();play();}});
-    showView(false); refresh(); setInterval(refresh,1000);
+    showView('dashboard'); refresh(); setInterval(refresh,1000);
   </script>
 </body>
 </html>

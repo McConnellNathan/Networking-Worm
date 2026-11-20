@@ -32,6 +32,11 @@ MODEL_COLOURS = {"linear": "#2a78d6", "quadratic": "#c98500", "exponential": "#e
 MODEL_LINESTYLES = {"linear": "-", "quadratic": "--", "exponential": "-.", "logistic": ":"}
 MODEL_MARKERS = {"linear": "o", "quadratic": "s", "exponential": "^", "logistic": "D"}
 MODEL_WIDTH = 2.0
+# One colour per experiment in a comparison, in this fixed order: the validated categorical
+# palette's eight light-surface slots. Eight is the most a comparison holds; the model's line
+# style is the second encoding that keeps curves apart for colour-blind readers.
+EXPERIMENT_COLOURS = ("#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6",
+                      "#e34948")
 OBSERVED_COLOUR = "#212529"  # measured data in ink, models in colour
 LIMIT_COLOUR = "#6c757d"
 CURVE_SAMPLES = 400
@@ -400,6 +405,49 @@ def growth_models(history):
     legend = figure.legend(handles, labels, loc="outside lower center", ncols=3, fontsize=7,
                            frameon=False, title=note, title_fontsize=7)
     legend.get_title().set_color(LIMIT_COLOUR)
+    return figure
+
+
+def growth_comparison(histories):
+    """Each experiment's best-fitting growth model on one chart, aligned at its seed.
+
+    ``histories`` are drawn in the order given, each in its own colour from
+    ``EXPERIMENT_COLOURS``; the line style is the model's, as in
+    ``growth_models``. x is τ, seconds since that experiment's earliest seeded
+    infection; y is % of that experiment's nodes. Each curve covers only its
+    experiment's observed τ span, with its observed first infections as faint
+    points behind it. The fits are each history's cached ones (``series.growth_fits``).
+    """
+    if len(histories) > len(EXPERIMENT_COLOURS):
+        raise ValueError(f"at most {len(EXPERIMENT_COLOURS)} experiments fit one comparison chart")
+    figure = _figure(9.0, 5.5)
+    axes = figure.add_subplot()
+    axes.axhline(100, color=LIMIT_COLOUR, linewidth=0.8, zorder=1)
+    top = 100.0
+    for colour, history in zip(EXPERIMENT_COLOURS, histories):
+        taus, ks = series.growth_observations(history)
+        nodes = history.node_count
+        fits = series.growth_fits(history)
+        best = growth.best_model(fits)
+        label = f"{history.name} — {growth.LABELS[best] if best else 'not fitted'}"
+        if taus and nodes:
+            axes.plot(taus, [100.0 * k / nodes for k in ks], linestyle="none", marker="o", markersize=5,
+                      color=colour, alpha=0.35, zorder=2)
+        if best is None or not taus or not nodes:
+            axes.plot([], [], color=colour, linewidth=MODEL_WIDTH, alpha=0.4, label=label)
+            continue
+        grid = np.linspace(min(taus), max(taus), CURVE_SAMPLES)
+        y = 100.0 * fits[best].predict(grid) / nodes
+        axes.plot(grid, y, color=colour, linestyle=MODEL_LINESTYLES[best], linewidth=MODEL_WIDTH,
+                  label=label, zorder=4)
+        top = max(top, float(np.max(y)))
+    axes.set_ylim(0, min(top * 1.05, 100 * Y_CAP))
+    axes.set_xlim(left=min(0.0, axes.get_xlim()[0]))
+    axes.set_xlabel("τ: seconds since the experiment's earliest seeded infection")
+    axes.set_ylabel("Infected (% of the experiment's nodes)")
+    axes.grid(True, alpha=0.3)
+    axes.set_title("Best-fitting growth model per experiment")
+    figure.legend(loc="outside lower center", ncols=2, fontsize=7, frameon=False)
     return figure
 
 

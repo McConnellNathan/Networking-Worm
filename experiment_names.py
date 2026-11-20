@@ -12,6 +12,8 @@ from datetime import datetime
 from pathlib import Path
 
 MAX_NAME_LENGTH = 120
+# The output root's folder for experiment comparisons; no experiment's name may give that folder.
+COMPARISONS_FOLDER = "comparisons"
 
 
 class NameRejected(Exception):
@@ -67,7 +69,7 @@ def _unused(db, base, output_root=None):
     name, number = base, 1
     while db.execute(
         "SELECT 1 FROM experiment_names WHERE name=?", (name,)
-    ).fetchone() or _slug_holders(db, slugify(name)) or (
+    ).fetchone() or _slug_holders(db, slugify(name)) or slugify(name) == COMPARISONS_FOLDER or (
         output_root is not None and os.path.lexists(Path(output_root) / slugify(name))
     ):
         number += 1
@@ -109,7 +111,7 @@ def rename(db, run_id, name, output_root):
     ``name`` is stripped of surrounding whitespace. Raises ``TypeError`` for a
     name that is not a string, ``UnknownExperiment`` for an unknown ID,
     ``NameRejected`` for an empty, over-long or taken name (or one whose
-    output folder belongs to another name), and ``OutputFolderError`` when the
+    output folder belongs to another name or is ``COMPARISONS_FOLDER``), and ``OutputFolderError`` when the
     folder cannot be moved. On any error the name and the folder are both left
     as they were. Returns the stored name.
     """
@@ -120,6 +122,8 @@ def rename(db, run_id, name, output_root):
         raise NameRejected("the name is empty")
     if len(name) > MAX_NAME_LENGTH:
         raise NameRejected(f"the name is longer than {MAX_NAME_LENGTH} characters")
+    if slugify(name) == COMPARISONS_FOLDER:
+        raise NameRejected(f"the output folder {COMPARISONS_FOLDER!r} is kept for experiment comparisons")
     if db.execute("SELECT 1 FROM runs WHERE id=?", (run_id,)).fetchone() is None:
         raise UnknownExperiment(run_id)
     holder = db.execute("SELECT run_id FROM experiment_names WHERE name=?", (name,)).fetchone()

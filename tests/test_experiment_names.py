@@ -172,6 +172,12 @@ def test_rename_rejects_a_name_sharing_another_experiments_folder_before_it_exis
     assert not replay.output.exists()
 
 
+@pytest.mark.parametrize("name", ["comparisons", "Comparisons!"])
+def test_rename_rejects_a_name_whose_folder_is_where_comparisons_go(replay, name):
+    status, body = replay.rename("run-1", {"name": name})
+    assert status == 409 and "comparisons" in body["error"]
+
+
 def test_default_names_never_share_a_folder(tmp_path):
     import sqlite3
     db = sqlite3.connect(":memory:")

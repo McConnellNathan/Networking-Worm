@@ -23,6 +23,7 @@ from protocol.validation import allow_addresses, endpoint, identity
 logger = logging.getLogger(__name__)
 MAX_REPORT_BYTES = 64 * 1024
 MAX_RENAME_BYTES = 4096
+MAX_COMPARISON_BYTES = 4096  # {"experiments": [...]}: up to 8 IDs
 MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 PDF_HEADER = b"%PDF-"
@@ -46,7 +47,8 @@ def snapshot_is_valid(fmt, data):
 
 
 ANALYSIS_MANIFEST = "manifest.json"  # as analysis.output writes it
-# What GET /output/<slug>/<file> serves, by suffix; .pdf and .tex are downloads.
+COMPARISONS_FOLDER = experiment_names.COMPARISONS_FOLDER  # output/comparisons/<slug>/, as analysis.compare writes it
+# What GET /output/<slug>/<file> and /output/comparisons/<slug>/<file> serve, by suffix; .pdf and .tex are downloads.
 OUTPUT_TYPES = {
     ".png": "image/png",
     ".html": "text/html; charset=utf-8",
@@ -486,8 +488,10 @@ class ExperimentAborted(RuntimeError):
 class ObserverService:
     """Report listener, unattended experiment runner, and loopback HTTP replay API.
 
-    The HTTP API reads saved experiments and offers four controls, each needing
-    the control token: Exit (``POST /api/shutdown``), rename
+    The HTTP API reads saved experiments and offers five controls, each needing
+    the control token: Exit (``POST /api/shutdown``), comparison
+    (``POST /api/comparisons`` with ``{"experiments": [<id>, ...]}``), which
+    writes ``output/comparisons/<slug>/``, rename
     (``POST /api/experiments/<id>/name``), snapshot export
     (``POST /api/experiments/<id>/snapshot?event=<n>&format=svg|png``), which
     writes into that experiment's own output folder, and delete
@@ -1276,11 +1280,28 @@ class ObserverService:
                     raise analysis.AnalysisError(f"no complete analysis output in {folder}")
         return {**manifest, "slug": folder.name}
 
-    def analysis_file(self, slug, filename):
+    def comparison_manifest(self, run_ids):
+        """Compare experiments ``run_ids`` (``analysis.compare``); its manifest plus the ``slug`` of its folder.
+
+        The comparison is written, or its existing folder reused, under the
+        analysis lock, so a rename cannot move an experiment's folder meanwhile.
+        Raises what ``analysis.compare`` raises.
+        """
+        import analysis  # imported here: analysis.history imports this module
+
+        with self._analysis_lock:
+            folder = analysis.compare(self.db_path, run_ids, output_root=self.output_root)
+            manifest = load_analysis_manifest(folder)
+            if manifest is None or not is_complete(manifest, folder):
+                raise analysis.AnalysisError(f"no complete comparison in {folder}")
+        return {**manifest, "slug": folder.name}
+
+    def analysis_file(self, slug, filename, *, comparison=False):
         """The bytes of ``filename`` in the output folder ``slug``, or ``None``.
 
-        ``None`` unless that folder sits directly in the output root once symlinks
-        are resolved, its manifest lists ``filename``, the file has a servable
+        With ``comparison`` the folder is ``comparisons/<slug>`` instead.
+        ``None`` unless that folder sits directly in the output root (or its
+        comparisons folder) once symlinks are resolved, its manifest lists ``filename``, the file has a servable
         suffix, and the file itself also resolves inside that folder. Raises
         ``ValueError`` when ``slug`` or ``filename`` is not one plain path segment.
         """
@@ -1289,6 +1310,10 @@ class ObserverService:
         if Path(filename).suffix not in OUTPUT_TYPES:
             return None
         root = self.output_root.resolve()
+        if comparison:
+            root = (root / COMPARISONS_FOLDER).resolve()
+            if root.parent != self.output_root.resolve():
+                return None
         folder = (root / slug).resolve()
         if folder.parent != root:
             return None
@@ -1390,13 +1415,15 @@ class ObserverService:
             def output_file(self, rest):
                 # Split before decoding, so an encoded "/" (%2f) cannot add a segment.
                 segments = [unquote(segment) for segment in rest.split("/")]
+                comparison = len(segments) == 3 and segments[0] == COMPARISONS_FOLDER
                 try:
-                    if len(segments) != 2:
+                    if len(segments) != 2 and not comparison:
                         raise ValueError("expected /output/<slug>/<file>")
-                    slug, filename = segments
-                    body = service.analysis_file(slug, filename)
+                    slug, filename = segments[-2:]
+                    body = service.analysis_file(slug, filename, comparison=comparison)
                 except ValueError:
-                    return self.respond(400, {"error": "expected /output/<folder>/<file>"})
+                    return self.respond(400, {"error": "expected /output/<folder>/<file> or "
+                                                       "/output/comparisons/<folder>/<file>"})
                 if body is None:
                     return self.respond(404, {"error": "not found"})
                 suffix = Path(filename).suffix
@@ -1429,6 +1456,8 @@ class ObserverService:
                 path = urlparse(self.path).path
                 if self.headers.get("X-Observer-Token") != service.control_token:
                     return self.respond(403, {"error": "invalid observer token"})
+                if path == "/api/comparisons":
+                    return self.compare()
                 parts = path.strip("/").split("/")
                 if len(parts) == 4 and parts[:2] == ["api", "experiments"] and parts[3] == "name":
                     return self.rename(parts[2])
@@ -1443,6 +1472,34 @@ class ObserverService:
                 self.wfile.flush()
                 service.shutdown_requested.set()
                 threading.Thread(target=service.close, daemon=True).start()
+
+            def compare(self):
+                from analysis import AnalysisError  # see ObserverService.analysis_manifest
+                from analysis.comparison import ComparisonFolderHeld, SelectionRejected
+
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < length <= MAX_COMPARISON_BYTES:
+                        raise ValueError("body size")
+                    body = json.loads(self.rfile.read(length))
+                    run_ids = body.get("experiments") if isinstance(body, dict) else None
+                    if not isinstance(run_ids, list) or not all(isinstance(i, str) for i in run_ids):
+                        raise ValueError("experiments")
+                except ValueError:
+                    return self.respond(400, {"error": 'expected a JSON body {"experiments": ["<id>", ...]}'})
+                try:
+                    manifest = service.comparison_manifest(run_ids)
+                except SelectionRejected as error:
+                    return self.respond(400, {"error": str(error)})
+                except experiment_names.UnknownExperiment as error:
+                    return self.respond(404, {"error": f"experiment not found: {error}"})
+                except ComparisonFolderHeld as error:
+                    return self.respond(409, {"error": str(error)})
+                except AnalysisError as error:
+                    return self.respond(503, {"error": str(error)})
+                except OSError as error:
+                    return self.respond(500, {"error": f"comparison not written: {error}"})
+                self.respond(200, manifest)
 
             def rename(self, run_id):
                 try:
