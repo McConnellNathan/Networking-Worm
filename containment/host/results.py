@@ -167,7 +167,12 @@ def merge_into_library(run_db, library_db, output_root=None):
 
 
 def summarize(database, run_ids):
-    """Describe experiments for the command-line summary, without changing the file."""
+    """Describe experiments for the command-line summary, without changing the file.
+
+    Each summary's ``infections`` lists who infected whom in the order the observer
+    saved it, each with ``at``, the time it was recorded (the start time for a node
+    already infected at the start). ``health`` maps every node to its last health.
+    """
     try:
         connection = sqlite3.connect(_read_only_uri(database), uri=True)
     except sqlite3.Error as error:
@@ -175,25 +180,26 @@ def summarize(database, run_ids):
     try:
         summaries = []
         for run_id in run_ids:
-            status, initial = connection.execute(
-                "SELECT status,initial FROM runs WHERE id=?", (run_id,)
+            status, initial, started = connection.execute(
+                "SELECT status,initial,started FROM runs WHERE id=?", (run_id,)
             ).fetchone()
             health = {name: state.get("health") for name, state in json.loads(initial).items()}
             # Who infected whom: nodes already infected at the start, then each
             # later infection in the order the observer saved it.
             infections = [
-                {"node": name, "by": state.get("infected_by")}
+                {"node": name, "by": state.get("infected_by"), "at": started}
                 for name, state in json.loads(initial).items()
                 if state.get("health") == "infected"
             ]
             reason = None
-            for kind, node_id, data in connection.execute(
-                "SELECT kind,node_id,data FROM events WHERE run_id=? ORDER BY id", (run_id,)
+            for at, kind, node_id, data in connection.execute(
+                "SELECT at,kind,node_id,data FROM events WHERE run_id=? ORDER BY id", (run_id,)
             ):
                 if kind in ("state", "join", "online"):
                     state = json.loads(data)
                     if state.get("health") == "infected" and health.get(node_id) != "infected":
-                        infections.append({"node": node_id, "by": state.get("infected_by")})
+                        infections.append(
+                            {"node": node_id, "by": state.get("infected_by"), "at": at})
                     health[node_id] = state.get("health")
                 elif kind == "ended":
                     reason = json.loads(data).get("reason")
@@ -204,6 +210,7 @@ def summarize(database, run_ids):
                 "nodes": len(health),
                 "infected": sum(1 for value in health.values() if value == "infected"),
                 "infections": infections,
+                "health": health,
             })
         return summaries
     except (sqlite3.Error, TypeError, ValueError) as error:

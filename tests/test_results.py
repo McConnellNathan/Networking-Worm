@@ -179,9 +179,11 @@ def test_merging_again_adds_no_second_name(tmp_path):
 
 def test_summary_reports_status_reason_and_infected_count(tmp_path):
     run_db = make_run_db(tmp_path / "run.sqlite", "run-1")
-    assert results.summarize(run_db, ["run-1"]) == [
-        {"id": "run-1", "status": "completed", "reason": "all_infected", "nodes": 1, "infected": 1,
-         "infections": [{"node": "a", "by": None}]}]
+    [summary] = results.summarize(run_db, ["run-1"])
+    infections = summary.pop("infections")
+    assert summary == {"id": "run-1", "status": "completed", "reason": "all_infected",
+                       "nodes": 1, "infected": 1, "health": {"a": "infected"}}
+    assert [(i["node"], i["by"]) for i in infections] == [("a", None)]
 
 
 def test_summary_lists_who_infected_whom_in_the_order_it_happened(tmp_path):
@@ -191,17 +193,21 @@ def test_summary_lists_who_infected_whom_in_the_order_it_happened(tmp_path):
     healthy = {"health": "healthy", "peers": [], "online": True}
     store.start({name: dict(healthy) for name in "abcd"},
                 [(name, f"inst-{name}") for name in "abcd"], run_id="run-1")
-    store.record("run-1", "state", "a", {**healthy, "health": "infected"})
-    store.record("run-1", "state", "b", {**healthy, "health": "infected", "infected_by": "a"})
-    store.record("run-1", "state", "a", {**healthy, "health": "infected", "peers": ["b"]})
-    store.record("run-1", "state", "c", {**healthy, "health": "infected", "infected_by": "b"})
-    store.record("run-1", "offline", "c", {})
+    store.record("run-1", "state", "a", {**healthy, "health": "infected"}, at=10.0)
+    store.record("run-1", "state", "b", {**healthy, "health": "infected", "infected_by": "a"},
+                 at=12.0)
+    store.record("run-1", "state", "a", {**healthy, "health": "infected", "peers": ["b"]}, at=13.0)
+    store.record("run-1", "state", "c", {**healthy, "health": "infected", "infected_by": "b"},
+                 at=15.0)
+    store.record("run-1", "offline", "c", {}, at=16.0)
     store.end("run-1")
     store.close()
     [summary] = results.summarize(path, ["run-1"])
     assert summary["infections"] == [
-        {"node": "a", "by": None}, {"node": "b", "by": "a"}, {"node": "c", "by": "b"}]
+        {"node": "a", "by": None, "at": 10.0}, {"node": "b", "by": "a", "at": 12.0},
+        {"node": "c", "by": "b", "at": 15.0}]
     assert summary["infected"] == 3 and summary["nodes"] == 4
+    assert summary["health"] == {"a": "infected", "b": "infected", "c": "infected", "d": "healthy"}
 
 
 # --- copy_out ---------------------------------------------------------------

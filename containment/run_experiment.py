@@ -4,6 +4,7 @@
   reset the VM to the gold snapshot -> verify isolation -> start the VM
   -> the guest runs the experiment and powers off -> copy the results out
   -> merge them into ./experiments/library.sqlite
+  -> write each new experiment's analysis output into ./output/<name>/
 
 The experiments directory defaults to ./experiments in the directory you run
 the command from, which is where replay.py looks by default.
@@ -20,6 +21,7 @@ Usage:
 import argparse
 import json
 import sys
+import traceback
 from datetime import datetime
 from pathlib import Path
 
@@ -28,6 +30,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+import analysis  # noqa: E402
 import experiment_names  # noqa: E402
 from containers.topologies import manager, picker  # noqa: E402
 from containment.host import orchestrator, results  # noqa: E402
@@ -81,6 +84,38 @@ def report(folder, database, new_runs, library):
     # The exact command, so it reads this library from whatever directory it is run in.
     print(f"View:     python3 {_REPO_ROOT / 'replay.py'} --library {library}")
     return 0
+
+
+def analyse(new_runs, library):
+    """Write each new experiment's analysis output and print where it went.
+
+    A failure, of any kind, is reported with the command that retries it and
+    never raised: the experiment already succeeded and its recorded history is
+    safe in the library, so the exit code must not change.
+    """
+    output_root = experiment_names.default_output_root()
+    for run_id in new_runs:
+        try:
+            folder = analysis.generate(library, run_id, output_root=output_root)
+        except Exception as error:  # noqa: BLE001 - reported below; the data is safe in the library
+            if not isinstance(error, analysis.AnalysisError):
+                # An unexpected error is a bug: show where it happened, not just its message.
+                traceback.print_exc()
+            print(
+                f"Analysis of experiment {run_id} failed ({type(error).__name__}: {error}).\n"
+                f"  The experiment is in the library. Retry: python3 -m analysis {run_id}",
+                file=sys.stderr,
+            )
+            continue
+        print(f"Analysis: {folder}")
+
+
+def sync_report_and_analyse(experiments_dir, disk):
+    """Sync, print the summary, then write the analysis output. Returns report()'s code."""
+    folder, database, new_runs, library = sync_results(experiments_dir, disk)
+    code = report(folder, database, new_runs, library)
+    analyse(new_runs, library)
+    return code
 
 
 def choose_topology():
@@ -147,7 +182,7 @@ def main(argv=None):
             if not marker.is_file():
                 print("Nothing to sync: no experiment is waiting on the VM disk.")
                 return 0
-            return report(*sync_results(experiments_dir, json.loads(marker.read_text())["disk"]))
+            return sync_report_and_analyse(experiments_dir, json.loads(marker.read_text())["disk"])
 
         if marker.is_file() and not args.discard_unsynced:
             print(
@@ -207,7 +242,7 @@ def main(argv=None):
             print(f"The VM did not power off within {limit:g} s; stopping it.", file=sys.stderr)
             orchestrator.stop_experiment_network(config_path=args.config)
 
-        code = report(*sync_results(experiments_dir, reset["target_disk"]))
+        code = sync_report_and_analyse(experiments_dir, reset["target_disk"])
         return code if powered_off else 1
 
     except Exception as exc:  # noqa: BLE001

@@ -291,6 +291,11 @@ class ExperimentStore:
         with self._lock:
             return experiment_library.delete_experiment(self._db, run_id, experiments_dir)
 
+    def output_folder(self, run_id, output_root):
+        """``(name, folder)`` for the experiment's analysis output; see ``experiment_names.output_folder``."""
+        with self._lock:
+            return experiment_names.output_folder(self._db, run_id, output_root)
+
     def save_snapshot(self, run_id, event, fmt, data, output_root):
         """Write one snapshot into the experiment's output folder; return ``(name, path)``.
 

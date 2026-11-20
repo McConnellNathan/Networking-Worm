@@ -76,6 +76,41 @@ The host needs the libguestfs tools (`virt-copy-out`, `virt-customize`) and Podm
 (`make provision`), because the code is baked into the node image and every experiment
 starts from the gold snapshot.
 
+### Analysis output
+
+After each experiment, `make experiment` writes LaTeX-ready graphs and tables for it into
+`./output/<experiment name>/` (the name made folder-safe) and prints that folder:
+
+| File | What it shows |
+| --- | --- |
+| `topology.pdf` / `.png` | Nodes clustered by network, routers between clusters, links as lines; colour is final health, initially infected nodes are outlined |
+| `infection_curve.pdf` / `.png` | Cumulative infected nodes (and %) over time |
+| `traffic.pdf` / `.png` | Background and infection messages sent over time (all zero without background messages) |
+| `infection_heatmap.pdf` / `.png` | Each node's state (healthy, infected, offline) over time |
+| `summary.tex` | `tabular` table for `\input{}` (needs `\usepackage{booktabs}`): name, ID, topology, nodes, initially infected, final infected count and %, start/end, duration, end reason, time to 50% and 100% infected (`---` if never reached) |
+| `summary.json` / `.html` | The same table for the UI; the JSON also has the raw numbers |
+| `manifest.json` | The files above |
+
+Files that already exist are kept. To make them again, or for an experiment recorded earlier, run
+from the repository root (by ID or exact name):
+
+```bash
+python3 -m analysis <experiment-id-or-name> [--force]   # --library PATH, --output-root PATH
+```
+
+A failed analysis is reported with that command but does not fail the experiment: its recorded
+history is already in the library.
+
+The analysis needs **matplotlib**, the project's only third-party Python package. Install it on
+the host once:
+
+```bash
+sudo dnf install python3-matplotlib                            # Fedora
+python3 -m pip install --user -r requirements-analysis.txt     # or with pip, anywhere
+```
+
+Without it the experiment still runs and is recorded, and the summary says how to install it.
+
 ### Describing an experiment
 
 Experiment settings live under `[topology]` in `containers/topologies/<name>/topology.toml`:
@@ -176,6 +211,7 @@ Networking-Worm/
 ├── protocol/               # Node-to-node and node-to-observer messaging
 ├── infections/             # Swappable infections (Python classes and C programs)
 ├── replay.py               # Replay every past experiment in the observer UI
+├── analysis/               # Per-experiment graphs and tables: python3 -m analysis ID_OR_NAME
 ├── Makefile                # Thin wrapper: make experiment | replays | test | clean
 │
 ├── tests/                  # Unit and integration test suite
@@ -195,6 +231,9 @@ make test-local    # also the loopback tests: real nodes and an observer on 127.
 ```
 
 All host virtualization, libvirt connections, and command runners are safely mocked, so tests can run in any environment without KVM access or privileged permissions.
+
+The analysis-output tests that draw figures are skipped, with the reason shown, when matplotlib
+is not installed (`python3 -m pip install --user -r requirements-analysis.txt`).
 
 ---
 
