@@ -11,6 +11,7 @@ links = [
     ["lab-1", "lab-4"],
     ["lab-2", "lab-3"],
     ["lab-3", "lab-4"],
+    ["office-1", "lab-1"],
 ]
 infection = "flood"
 initial_infected = ["office-1", "lab-2"]
@@ -22,13 +23,26 @@ max_interval = 0.4
 
 [networks.office]
 subnet = "10.0.1.0/24"
-gateway = "10.0.1.1"
+gateway = "10.0.1.254"
+routes = ["192.168.50.0/24,10.0.1.1"]
 internal = true
 
 [networks.lab]
 subnet = "192.168.50.0/24"
-gateway = "192.168.50.1"
+gateway = "192.168.50.254"
+routes = ["10.0.1.0/24,192.168.50.1"]
 internal = true
+
+[routers.router1]
+name = "router1"
+image = "boundary-router:latest"
+firewall_mode = "filter"
+allowed_ports = [8080, 5000]
+volumes = ["experiment-logs-router1:/var/log/experiment:Z"]
+interfaces = [
+    { network = "office", ip = "10.0.1.1" },
+    { network = "lab", ip = "192.168.50.1" },
+]
 
 [nodes.office-1]
 image = "experiment-node:latest"

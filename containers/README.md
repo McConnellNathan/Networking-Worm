@@ -253,11 +253,11 @@ The wizard asks for:
 - **Topology name**: the folder name. If the folder already exists, it asks before overwriting (default: no).
 - **Description** and the **number of networks**.
 - **For each network**: a name, a subnet (it suggests the next free `10.0.N.0/24`; any private IPv4 subnet of /24 or bigger that does not overlap an earlier one is accepted), the number of nodes, a node-name prefix (nodes are `<prefix>-1 … <prefix>-N`), and a link preset: `chain`, `ring`, `star` (first node is the hub), `mesh` or `full mesh`, `random` (each pair kept with probability *p*) or `manual` pairs.
+- **Routers** (only with two or more networks; default none): how many, then for each one a name, the networks it joins (comma-separated, at least two), a firewall mode (`filter`, `allow`, `diode` or `drop`) and, for `filter`, the ports it lets through (default `8080, 5000`). A `diode` lets only the **first network listed** open connections.
+- **Cross-network links** (only when there is a router): pairs of nodes on different networks, typed one pair per line, blank to finish. A pair is refused unless `link_is_routable` finds a router path that lets one of the two open a connection on the node port, so a link through a `drop` router, for example, is asked again.
 - **Experiment settings**: `duration`, `infection`, the initially infected nodes, and whether background messages are on (with optional min and max intervals).
 
-It fills in the rest the way `flat/` does: gateway on `.1`, nodes from `.10` (at most 240 per network, so the observer keeps `.250`), `experiment_id` equal to the topology name, and `internal = true` on every network, which is never asked. A bad answer is asked again. The finished TOML is printed, checked with `validate_topology`, and written only when you confirm.
-
-This version has **no routers**, so links join nodes on the same network only. A link across networks is never routable without a router. Router and firewall-mode support is planned for a later version; until then, add routers by hand (see `segmented/`).
+It fills in the rest the way the hand-written routed topologies (`segmented/`, `enterprise/`) do: router interfaces on `.1` to `.9` (in the order the routers were entered, at most nine per network), nodes from `.10` (at most 240 per network, so the observer keeps `.250`), the Podman gateway on `.254`, `experiment_id` equal to the topology name, and `internal = true` on every network, which is never asked. The router image only filters traffic, so the wizard also writes each network's static `routes`: one entry per subnet reachable through the routers, via this network's address of the first router on the shortest path, whatever that router's firewall mode. A bad answer is asked again. The finished TOML is printed, checked with `validate_topology`, and written only when you confirm.
 
 ---
 

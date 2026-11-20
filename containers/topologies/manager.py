@@ -31,6 +31,7 @@ OBSERVER_VOLUME = "experiment-observer-db"
 OBSERVER_DB = "/data/experiments.sqlite"
 AGENT_DIR = "/app/agent"
 DEFAULT_IMAGE = "experiment-node:latest"
+DEFAULT_ROUTER_IMAGE = "boundary-router:latest"
 DEFAULT_NODE_PORT = 5000
 DEFAULT_ROUTER_PORTS = (8080, 5000)
 DEFAULT_DURATION = 60
@@ -481,7 +482,7 @@ def generate_start_commands(topo):
             r_cmd.extend(["-e", f"DIODE_DIRECTION={r['diode_direction']}"])
         for v in r.get("volumes", []):
             r_cmd.extend(["-v", v])
-        r_cmd.append(r.get("image", "boundary-router:latest"))
+        r_cmd.append(r.get("image", DEFAULT_ROUTER_IMAGE))
         cmds.append(r_cmd)
 
         for secondary in ifaces[1:]:

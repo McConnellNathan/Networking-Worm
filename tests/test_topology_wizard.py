@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 
 from containers.topologies import wizard
-from containers.topologies.manager import validate_topology
+from containers.topologies.manager import generate_start_commands, link_is_routable, validate_topology
 from containers.topologies.picker import NoTopologyChosen
-from containers.topologies.wizard import NetworkPlan, WizardAnswers
+from containers.topologies.wizard import NetworkPlan, RouterPlan, WizardAnswers
 
 NAMES = ["a", "b", "c", "d"]
 
@@ -24,12 +24,13 @@ def test_suggest_subnet_starts_at_10_0_1_and_skips_used_ranges():
     assert wizard.suggest_subnet([ip_network("10.0.0.0/22")]) == ip_network("10.0.4.0/24")
 
 
-def test_assign_addresses_puts_the_gateway_on_1_and_nodes_from_10():
+def test_assign_addresses_puts_the_gateway_on_254_and_nodes_from_10():
+    # .1 to .9 are left for router interfaces, as in the hand-written topologies.
     assert wizard.assign_addresses(ip_network("10.0.5.0/24"), 3) == (
-        "10.0.5.1", ["10.0.5.10", "10.0.5.11", "10.0.5.12"],
+        "10.0.5.254", ["10.0.5.10", "10.0.5.11", "10.0.5.12"],
     )
     assert wizard.assign_addresses(ip_network("10.1.0.0/16"), 2) == (
-        "10.1.0.1", ["10.1.0.10", "10.1.0.11"],
+        "10.1.0.254", ["10.1.0.10", "10.1.0.11"],
     )
 
 
@@ -96,7 +97,7 @@ def test_build_topology_writes_flat_style_node_blocks():
         "environment": {"NODE_NAME": "lab.x-2", "EXPERIMENT_ID": "demo"},
     }
     assert data["networks"]["office"] == {
-        "subnet": "10.0.1.0/24", "gateway": "10.0.1.1", "internal": True,
+        "subnet": "10.0.1.0/24", "gateway": "10.0.1.254", "internal": True,
     }
     assert data["topology"]["experiment_id"] == "demo"
     assert data["topology"]["links"] == [
@@ -112,6 +113,99 @@ def test_rendered_toml_round_trips_and_passes_validation():
     assert loaded == data
     validate_topology(loaded)
     assert all(net["internal"] is True for net in loaded["networks"].values())
+
+
+# --- Routers ---------------------------------------------------------------
+
+
+def chain_networks():
+    """Four networks: A, B and C in a chain through two routers; D joins nothing."""
+    networks = [
+        NetworkPlan(name, f"10.0.{third}.0/24", name.lower(), 2,
+                    [[f"{name.lower()}-1", f"{name.lower()}-2"]])
+        for third, name in enumerate("ABCD", start=1)
+    ]
+    routers = [RouterPlan("r1", ["A", "B"], "allow"), RouterPlan("r2", ["B", "C"], "allow")]
+    return networks, routers
+
+
+def test_router_addresses_count_up_from_1_on_each_network():
+    networks, routers = chain_networks()
+    assert wizard.router_addresses(networks, routers) == {
+        ("r1", "A"): "10.0.1.1", ("r1", "B"): "10.0.2.1",
+        ("r2", "B"): "10.0.2.2", ("r2", "C"): "10.0.3.1",
+    }
+
+
+def test_a_tenth_router_on_one_network_does_not_fit_below_the_nodes():
+    networks, _ = chain_networks()
+    nine = [RouterPlan(f"r{n}", ["A", "B"], "allow") for n in range(1, 10)]
+    assert wizard.router_addresses(networks, nine)[("r9", "A")] == "10.0.1.9"
+    with pytest.raises(ValueError, match="routers"):
+        wizard.router_addresses(networks, [*nine, RouterPlan("r10", ["A", "C"], "allow")])
+
+
+def test_static_routes_point_each_network_at_its_first_router_towards_every_reachable_subnet():
+    networks, routers = chain_networks()
+    routes = wizard.static_routes(networks, routers, wizard.router_addresses(networks, routers))
+    assert routes == {
+        "A": ["10.0.2.0/24,10.0.1.1", "10.0.3.0/24,10.0.1.1"],
+        "B": ["10.0.1.0/24,10.0.2.1", "10.0.3.0/24,10.0.2.2"],
+        "C": ["10.0.1.0/24,10.0.3.1", "10.0.2.0/24,10.0.3.1"],
+    }
+
+
+def test_static_routes_ignore_the_firewall_mode():
+    networks, _ = chain_networks()
+    for mode in ("drop", "diode", "filter"):
+        routers = [RouterPlan("r1", ["A", "B"], mode)]
+        routes = wizard.static_routes(networks, routers, wizard.router_addresses(networks, routers))
+        assert routes == {"A": ["10.0.2.0/24,10.0.1.1"], "B": ["10.0.1.0/24,10.0.2.1"]}
+
+
+def routed_answers():
+    networks, routers = chain_networks()
+    routers[1] = RouterPlan("r2", ["B", "C"], "filter", [5000])
+    return WizardAnswers(
+        name="routed", description="Three routed networks", networks=networks,
+        infection="flood", initial_infected=["a-1"], duration=30,
+        routers=routers, cross_links=[["a-2", "b-1"], ["b-2", "c-1"], ["a-1", "c-2"]],
+    )
+
+
+def test_build_topology_writes_routers_routes_and_cross_links():
+    data = wizard.build_topology(routed_answers())
+    assert data["routers"]["r2"] == {
+        "name": "r2",
+        "image": "boundary-router:latest",
+        "firewall_mode": "filter",
+        "allowed_ports": [5000],
+        "volumes": ["experiment-logs-r2:/var/log/experiment:Z"],
+        "interfaces": [{"network": "B", "ip": "10.0.2.2"}, {"network": "C", "ip": "10.0.3.1"}],
+    }
+    assert "allowed_ports" not in data["routers"]["r1"]
+    assert data["networks"]["A"]["routes"] == ["10.0.2.0/24,10.0.1.1", "10.0.3.0/24,10.0.1.1"]
+    assert "routes" not in data["networks"]["D"]
+    assert data["topology"]["links"][-3:] == [["a-2", "b-1"], ["b-2", "c-1"], ["a-1", "c-2"]]
+
+
+def test_without_routers_there_is_no_routers_section_or_routes():
+    data = wizard.build_topology(two_network_answers())
+    assert "routers" not in data
+    assert all("routes" not in net for net in data["networks"].values())
+
+
+def test_routed_toml_round_trips_validates_and_starts_the_routers():
+    data = wizard.build_topology(routed_answers())
+    text = wizard.render_toml(data)
+    assert '[routers.r1]' in text
+    assert text.index("[networks.") < text.index("[routers.") < text.index("[nodes.")
+    loaded = tomllib.loads(text)
+    assert loaded == data
+    validate_topology(loaded)
+    assert link_is_routable(loaded, "a-1", "c-2")
+    assert ["podman", "network", "connect", "--ip", "10.0.3.1", "C", "r2"] in (
+        generate_start_commands(loaded))
 
 
 def test_render_escapes_awkward_strings():
@@ -171,6 +265,13 @@ GOOD = [
     ("net2 prefix", "lab"),
     ("net2 links", "random"),
     ("net2 p", "0.5"),
+    ("routers", "1"),
+    ("r1 name", ""),  # take router1
+    ("r1 networks", ""),  # take both networks
+    ("r1 mode", ""),  # take filter
+    ("r1 ports", ""),  # take 8080,5000
+    ("cross", "office-1 lab-1"),
+    ("cross end", ""),
     ("duration", "90"),
     ("infection", "flood"),
     ("initial", "office-1, lab-2"),
@@ -264,6 +365,22 @@ def test_an_existing_folder_is_replaced_when_overwrite_is_confirmed(tmp_path):
     ("net2 prefix", "office"),  # office-1.. already exist on the first network
     ("net1 links", "hub"),
     ("net2 p", "1.5"),
+    ("routers", "-1"),
+    ("routers", "lots"),
+    ("routers", "10"),  # at most 9 routers fit on two networks
+    ("r1 name", "office-1"),  # a node already has this name
+    ("r1 name", "observer"),
+    ("r1 name", "bad name"),
+    ("r1 networks", "office"),
+    ("r1 networks", "office, office"),
+    ("r1 networks", "office, ghost"),
+    ("r1 mode", "open"),
+    ("r1 ports", "70000"),
+    ("r1 ports", "http"),
+    ("cross", "office-1 office-2"),  # both on one network
+    ("cross", "office-1 ghost"),
+    ("cross", "office-1"),
+    ("cross end", "lab-1 office-1"),  # already linked
     ("duration", "0"),
     ("duration", "soon"),
     ("max", "0.05"),  # below min 0.1
@@ -300,6 +417,43 @@ def test_full_mesh_may_be_typed_as_named_in_the_menu(tmp_path):
     run(tmp_path, script(swap={"net2 links": ["full mesh"], "net2 p": []}))
     links = tomllib.loads(written(tmp_path))["topology"]["links"]
     assert len([link for link in links if link[0].startswith("lab")]) == 6
+
+
+def test_a_cross_link_a_drop_router_blocks_is_asked_again(tmp_path):
+    printed = []
+    run(tmp_path, script(swap={"r1 mode": ["drop"], "r1 ports": [],
+                               "cross": ["office-1 lab-1"], "cross end": [""]}), printed)
+    data = tomllib.loads(written(tmp_path))
+    assert data["routers"]["router1"]["firewall_mode"] == "drop"
+    assert ["office-1", "lab-1"] not in data["topology"]["links"]
+    assert "not routable" in "\n".join(printed)
+
+
+def test_a_diode_router_crosses_from_its_first_listed_network(tmp_path):
+    printed = []
+    run(tmp_path, script(swap={"r1 networks": ["lab, office"], "r1 mode": ["diode"],
+                               "r1 ports": []}), printed)
+    data = tomllib.loads(written(tmp_path))
+    assert [i["network"] for i in data["routers"]["router1"]["interfaces"]] == ["lab", "office"]
+    assert ["office-1", "lab-1"] in data["topology"]["links"]
+
+
+def test_no_routers_skips_the_cross_link_questions(tmp_path):
+    _, read = run(tmp_path, script(swap={"routers": [""], "r1 name": [], "r1 networks": [],
+                                         "r1 mode": [], "r1 ports": [], "cross": [],
+                                         "cross end": []}))
+    assert not any("link (two" in prompt.lower() and "cross" in prompt.lower()
+                   for prompt in read.prompts)
+    data = tomllib.loads(written(tmp_path))
+    assert "routers" not in data
+    assert all(link[0].split("-")[0] == link[1].split("-")[0] for link in data["topology"]["links"])
+
+
+def test_a_single_network_never_asks_about_routers(tmp_path):
+    answers = ["solo", "", "1", "office", "", "3", "", "ring", "90", "flood", "office-1", "n", ""]
+    name, read = run(tmp_path, answers)
+    assert not any("router" in prompt.lower() for prompt in read.prompts)
+    assert "routers" not in tomllib.loads(written(tmp_path, name))
 
 
 def test_no_prompt_offers_internal(tmp_path):

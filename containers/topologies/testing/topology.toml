@@ -1,0 +1,142 @@
+# Topology: This is me a branching toplogy
+
+[topology]
+name = "testing"
+description = "This is me a branching toplogy"
+experiment_id = "testing"
+links = [
+    ["Apple-1", "Apple-2"],
+    ["Apple-1", "Apple-3"],
+    ["Apple-2", "Apple-4"],
+    ["Apple-2", "Apple-5"],
+    ["Apple-3", "Apple-6"],
+    ["Google-1", "Google-2"],
+    ["Google-1", "Google-3"],
+    ["Google-4", "Google-2"],
+    ["Google-6", "Google-2"],
+    ["Google-2", "Google-5"],
+    ["Google-3", "Google-5"],
+    ["Apple-5", "Google-5"],
+]
+infection = "flood"
+initial_infected = ["Apple-1"]
+duration = 720
+
+[networks.Apple]
+subnet = "10.0.1.0/24"
+gateway = "10.0.1.254"
+routes = ["10.0.2.0/24,10.0.1.1"]
+internal = true
+
+[networks.Google]
+subnet = "10.0.2.0/24"
+gateway = "10.0.2.254"
+routes = ["10.0.1.0/24,10.0.2.1"]
+internal = true
+
+[router]
+name = "boundary-router"
+image = "boundary-router:latest"
+firewall_mode = "filter"
+allowed_ports = [8080, 5000]
+volumes = ["experiment-logs-router:/var/log/experiment:Z"]
+interfaces = [
+    { network = "Apple", ip = "10.0.1.1" },
+    { network = "Google", ip = "10.0.2.1" },
+]
+
+[nodes.Apple-1]
+image = "experiment-node:latest"
+network = "Apple"
+ip = "10.0.1.10"
+hostname = "Apple-1"
+volumes = ["experiment-logs-Apple-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "Apple-1", EXPERIMENT_ID = "testing" }
+
+[nodes.Apple-2]
+image = "experiment-node:latest"
+network = "Apple"
+ip = "10.0.1.11"
+hostname = "Apple-2"
+volumes = ["experiment-logs-Apple-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "Apple-2", EXPERIMENT_ID = "testing" }
+
+[nodes.Apple-3]
+image = "experiment-node:latest"
+network = "Apple"
+ip = "10.0.1.12"
+hostname = "Apple-3"
+volumes = ["experiment-logs-Apple-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "Apple-3", EXPERIMENT_ID = "testing" }
+
+[nodes.Apple-4]
+image = "experiment-node:latest"
+network = "Apple"
+ip = "10.0.1.13"
+hostname = "Apple-4"
+volumes = ["experiment-logs-Apple-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "Apple-4", EXPERIMENT_ID = "testing" }
+
+[nodes.Apple-5]
+image = "experiment-node:latest"
+network = "Apple"
+ip = "10.0.1.14"
+hostname = "Apple-5"
+volumes = ["experiment-logs-Apple-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "Apple-5", EXPERIMENT_ID = "testing" }
+
+[nodes.Apple-6]
+image = "experiment-node:latest"
+network = "Apple"
+ip = "10.0.1.15"
+hostname = "Apple-6"
+volumes = ["experiment-logs-Apple-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "Apple-6", EXPERIMENT_ID = "testing" }
+
+[nodes.Google-1]
+image = "experiment-node:latest"
+network = "Google"
+ip = "10.0.2.10"
+hostname = "Google-1"
+volumes = ["experiment-logs-Google-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "Google-1", EXPERIMENT_ID = "testing" }
+
+[nodes.Google-2]
+image = "experiment-node:latest"
+network = "Google"
+ip = "10.0.2.11"
+hostname = "Google-2"
+volumes = ["experiment-logs-Google-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "Google-2", EXPERIMENT_ID = "testing" }
+
+[nodes.Google-3]
+image = "experiment-node:latest"
+network = "Google"
+ip = "10.0.2.12"
+hostname = "Google-3"
+volumes = ["experiment-logs-Google-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "Google-3", EXPERIMENT_ID = "testing" }
+
+[nodes.Google-4]
+image = "experiment-node:latest"
+network = "Google"
+ip = "10.0.2.13"
+hostname = "Google-4"
+volumes = ["experiment-logs-Google-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "Google-4", EXPERIMENT_ID = "testing" }
+
+[nodes.Google-5]
+image = "experiment-node:latest"
+network = "Google"
+ip = "10.0.2.14"
+hostname = "Google-5"
+volumes = ["experiment-logs-Google-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "Google-5", EXPERIMENT_ID = "testing" }
+
+[nodes.Google-6]
+image = "experiment-node:latest"
+network = "Google"
+ip = "10.0.2.15"
+hostname = "Google-6"
+volumes = ["experiment-logs-Google-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "Google-6", EXPERIMENT_ID = "testing" }

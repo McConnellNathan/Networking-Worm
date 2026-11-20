@@ -4,13 +4,19 @@
   python -m containers.topologies.wizard [--root DIR]
 
 The wizard asks for the topology name, then for each network its subnet, node
-count, node-name prefix and a link preset, then the experiment settings. It
-prints the generated TOML and writes it only after ``validate_topology``
-accepts it and you confirm.
+count, node-name prefix and a link preset. With two or more networks it then
+asks for routers (the networks each joins and its firewall mode) and for links
+between nodes on different networks, then the experiment settings. It prints
+the generated TOML and writes it only after ``validate_topology`` accepts it
+and you confirm.
 
-Every network is internal and every link joins two nodes on the same network:
-there are no routers in this version, and a link between networks is never
-routable without one. The picker in ``make experiment`` offers this wizard as
+Every network is internal. Addresses follow the hand-written topologies:
+router interfaces on .1 to .9, nodes from .10, the observer on .250 and the
+Podman gateway on .254. The router image only filters, so the wizard writes
+each network's static ``routes``: one per subnet reachable through the
+routers, via the first router on the path. A cross-network link is accepted
+only if ``link_is_routable`` says the routers' firewall modes let one end
+open a connection. The picker in ``make experiment`` offers this wizard as
 "Create a new topology".
 """
 
@@ -20,6 +26,7 @@ import math
 import random
 import re
 import sys
+from collections import deque
 from dataclasses import dataclass, field
 from itertools import combinations
 from pathlib import Path
@@ -35,8 +42,12 @@ from containers.topologies.manager import (  # noqa: E402
     _PRIVATE_NETWORKS,
     DEFAULT_DURATION,
     DEFAULT_IMAGE,
+    DEFAULT_ROUTER_IMAGE,
+    DEFAULT_ROUTER_PORTS,
     OBSERVER_HOST_NUMBER,
     OBSERVER_NAME,
+    get_port,
+    link_is_routable,
     tomllib,
     validate_topology,
 )
@@ -44,9 +55,18 @@ from infections import NAMES as INFECTION_NAMES  # noqa: E402
 from protocol import background as _background  # noqa: E402
 from containers.topologies.picker import NoTopologyChosen  # noqa: E402
 
-GATEWAY_HOST_NUMBER = 1
+GATEWAY_HOST_NUMBER = 254
+FIRST_ROUTER_HOST_NUMBER = 1
 FIRST_NODE_HOST_NUMBER = 10
+MAX_ROUTERS_PER_NETWORK = FIRST_NODE_HOST_NUMBER - FIRST_ROUTER_HOST_NUMBER  # .1 to .9
 MAX_NODES_PER_NETWORK = OBSERVER_HOST_NUMBER - FIRST_NODE_HOST_NUMBER  # last node is .249
+# Router firewall modes and the hint shown beside each.
+FIREWALL_MODES = {
+    "filter": "only the allowed ports cross",
+    "allow": "everything crosses",
+    "diode": "only the first network listed may open connections",
+    "drop": "nothing crosses",
+}
 # Link presets and the hint shown beside each.
 PRESETS = {
     "chain": "",
@@ -74,11 +94,25 @@ class NetworkPlan:
 
 
 @dataclass
+class RouterPlan:
+    """One router's answers. ``networks`` are in interface order: a diode's first is its source.
+
+    ``allowed_ports`` is written only for ``filter``; None leaves the router default.
+    """
+
+    name: str
+    networks: list
+    firewall_mode: str = "filter"
+    allowed_ports: list | None = None
+
+
+@dataclass
 class WizardAnswers:
     """Everything the wizard asks, as plain values.
 
     ``background`` is the ``[topology.background_messages]`` table to write,
-    or None to leave it out so the node defaults apply.
+    or None to leave it out so the node defaults apply. ``cross_links`` are
+    pairs of nodes on different networks, joined through ``routers``.
     """
 
     name: str
@@ -88,6 +122,8 @@ class WizardAnswers:
     initial_infected: list = field(default_factory=list)
     duration: float = DEFAULT_DURATION
     background: dict | None = None
+    routers: list = field(default_factory=list)
+    cross_links: list = field(default_factory=list)
 
 
 # --- Pure helpers ----------------------------------------------------------
@@ -103,7 +139,7 @@ def suggest_subnet(used):
 
 
 def assign_addresses(subnet, count):
-    """Return ``(gateway, node_ips)``: the gateway on .1, nodes from .10 upwards.
+    """Return ``(gateway, node_ips)``: the gateway on .254, nodes from .10 upwards.
 
     Raises ValueError unless ``count`` is between 1 and the number of nodes
     that fit below the observer's reserved host number (.250).
@@ -148,13 +184,64 @@ def preset_links(names, kind, rng=None, p=None):
     raise ValueError(f"unknown link preset {kind!r}")
 
 
+def router_addresses(networks, routers):
+    """Return ``{(router, network): ip}``, handing out .1, .2, ... on each network in router order.
+
+    Raises ValueError when more than ``MAX_ROUTERS_PER_NETWORK`` routers join
+    one network, since .10 upwards belongs to the nodes.
+    """
+    subnets = {net.name: ipaddress.ip_network(net.subnet) for net in networks}
+    used = dict.fromkeys(subnets, 0)
+    addresses = {}
+    for router in routers:
+        for network in router.networks:
+            if used[network] == MAX_ROUTERS_PER_NETWORK:
+                raise ValueError(f"network '{network}' already has {MAX_ROUTERS_PER_NETWORK} "
+                                 f"routers (.{FIRST_ROUTER_HOST_NUMBER} to "
+                                 f".{FIRST_NODE_HOST_NUMBER - 1})")
+            host = FIRST_ROUTER_HOST_NUMBER + used[network]
+            addresses[(router.name, network)] = str(subnets[network].network_address + host)
+            used[network] += 1
+    return addresses
+
+
+def static_routes(networks, routers, addresses):
+    """Return ``{network: ["subnet,next_hop", ...]}`` for every subnet reachable through routers.
+
+    The next hop is this network's address of the first router on the
+    shortest path. Firewall modes are ignored: they decide what crosses, and
+    even a diode's return traffic needs the route. Networks that reach no
+    other subnet are left out.
+    """
+    subnets = {net.name: net.subnet for net in networks}
+    routes = {}
+    for start in subnets:
+        first_router = {start: None}
+        queue = deque([start])
+        while queue:
+            network = queue.popleft()
+            for router in routers:
+                if network not in router.networks:
+                    continue
+                for other in router.networks:
+                    if other not in first_router:
+                        first_router[other] = first_router[network] or router.name
+                        queue.append(other)
+        hops = [f"{subnets[name]},{addresses[(first_router[name], start)]}"
+                for name in subnets if name != start and name in first_router]
+        if hops:
+            routes[start] = hops
+    return routes
+
+
 def build_topology(answers):
     """Turn the answers into the topology dict, shaped as ``tomllib`` loads it."""
     topology = {
         "name": answers.name,
         "description": answers.description,
         "experiment_id": answers.name,
-        "links": [list(link) for net in answers.networks for link in net.links],
+        "links": [list(link) for net in answers.networks for link in net.links]
+                 + [list(link) for link in answers.cross_links],
         "infection": answers.infection,
         "initial_infected": list(answers.initial_infected),
         "duration": answers.duration,
@@ -162,10 +249,15 @@ def build_topology(answers):
     if answers.background is not None:
         topology["background_messages"] = dict(answers.background)
 
+    addresses = router_addresses(answers.networks, answers.routers)
+    routes = static_routes(answers.networks, answers.routers, addresses)
     networks, nodes = {}, {}
     for net in answers.networks:
         gateway, ips = assign_addresses(ipaddress.ip_network(net.subnet), net.count)
-        networks[net.name] = {"subnet": net.subnet, "gateway": gateway, "internal": True}
+        networks[net.name] = {"subnet": net.subnet, "gateway": gateway}
+        if net.name in routes:
+            networks[net.name]["routes"] = routes[net.name]
+        networks[net.name]["internal"] = True
         for name, ip in zip(node_names(net.prefix, net.count), ips):
             nodes[name] = {
                 "image": DEFAULT_IMAGE,
@@ -175,19 +267,35 @@ def build_topology(answers):
                 "volumes": [f"experiment-logs-{name}:/var/log/experiment:Z"],
                 "environment": {"NODE_NAME": name, "EXPERIMENT_ID": answers.name},
             }
-    return {"topology": topology, "networks": networks, "nodes": nodes}
+    data = {"topology": topology, "networks": networks}
+    if answers.routers:
+        data["routers"] = {router.name: _router_table(router, addresses)
+                           for router in answers.routers}
+    data["nodes"] = nodes
+    return data
+
+
+def _router_table(router, addresses):
+    table = {"name": router.name, "image": DEFAULT_ROUTER_IMAGE,
+             "firewall_mode": router.firewall_mode}
+    if router.firewall_mode == "filter" and router.allowed_ports is not None:
+        table["allowed_ports"] = list(router.allowed_ports)
+    table["volumes"] = [f"experiment-logs-{router.name}:/var/log/experiment:Z"]
+    table["interfaces"] = [{"network": network, "ip": addresses[(router.name, network)]}
+                           for network in router.networks]
+    return table
 
 
 def render_toml(data):
     """Write the topology dict as TOML in the layout of ``flat/topology.toml``."""
-    unknown = set(data) - {"topology", "networks", "nodes"}
+    unknown = set(data) - {"topology", "networks", "routers", "nodes"}
     if unknown:
         raise ValueError(f"cannot render section(s): {', '.join(sorted(unknown))}")
     topology = data.get("topology", {})
     heading = topology.get("description") or topology.get("name", "")
     lines = [f"# Topology: {_comment(heading)}"]
     lines += _table(["topology"], topology, subtables=True)
-    for section in ("networks", "nodes"):
+    for section in ("networks", "routers", "nodes"):
         for name, table in data.get(section, {}).items():
             lines += _table([section, name], table, subtables=False)
     return "\n".join(lines) + "\n"
@@ -239,7 +347,7 @@ def _value(value):
     if isinstance(value, dict):
         return "{ " + ", ".join(f"{_key(k)} = {_value(v)}" for k, v in value.items()) + " }"
     if isinstance(value, list):
-        if value and all(isinstance(item, list) for item in value):
+        if value and all(isinstance(item, (list, dict)) for item in value):
             return "[\n" + "".join(f"    {_value(item)},\n" for item in value) + "]"
         return "[" + ", ".join(_value(item) for item in value) + "]"
     raise TypeError(f"cannot write {type(value).__name__} as TOML")
@@ -327,6 +435,12 @@ def _run(ask, rng, root):
         net = _ask_network(ask, number, networks, used_subnets, used_nodes, rng)
         networks.append(net)
 
+    routers, cross_links = [], []
+    if len(networks) > 1:
+        routers = _ask_routers(ask, networks, used_nodes)
+        if routers:
+            cross_links = _ask_cross_links(ask, networks, routers)
+
     duration = ask.ask("Duration in seconds", _positive_number("duration"), default=DEFAULT_DURATION)
     infection = ask.ask(
         f"Infection ({', '.join(INFECTION_NAMES)})", _one_of(INFECTION_NAMES, "infection"),
@@ -335,7 +449,7 @@ def _run(ask, rng, root):
     initial = ask.ask("Initially infected nodes, comma-separated",
                       _node_list(used_nodes), default=used_nodes[0])
     answers = WizardAnswers(name, description, networks, infection, initial, duration,
-                            _ask_background(ask))
+                            _ask_background(ask), routers, cross_links)
 
     text = render_toml(build_topology(answers))
     try:
@@ -430,6 +544,98 @@ def _ask_manual_links(ask, network, names):
     return links
 
 
+def _ask_routers(ask, networks, used_nodes):
+    """Routers between the networks; none by default, which keeps every network isolated."""
+    most = MAX_ROUTERS_PER_NETWORK * len(networks) // 2
+    count = ask.ask(f"Number of routers between networks (0-{most})",
+                    _whole_number_up_to(most, "number of routers"), default=0)
+    routers = []
+    for number in range(1, count + 1):
+        routers.append(_ask_router(ask, number, networks, routers, used_nodes))
+    return routers
+
+
+def _ask_router(ask, number, networks, earlier, used_nodes):
+    # Routers and nodes are all containers, so they share one namespace.
+    taken = set(used_nodes) | {router.name for router in earlier}
+
+    def router_name(text):
+        _name("router name")(text)
+        if text == OBSERVER_NAME:
+            raise ValueError(f"'{OBSERVER_NAME}' is reserved for the observer.")
+        if text in taken:
+            raise ValueError(f"'{text}' already names a node or router in this topology.")
+        return text
+
+    name = ask.ask(f"Router {number} name", router_name, default=f"router{number}")
+
+    known = [net.name for net in networks]
+    full = {network for network in known
+            if sum(network in router.networks for router in earlier) >= MAX_ROUTERS_PER_NETWORK}
+
+    def joined(text):
+        names = [part for part in re.split(r"[\s,]+", text) if part]
+        if len(names) < 2:
+            raise ValueError("A router joins at least two networks.")
+        if len(set(names)) != len(names):
+            raise ValueError("Name each network once.")
+        for network in names:
+            if network not in known:
+                raise ValueError(f"Unknown network '{network}'; choose from: {', '.join(known)}.")
+            if network in full:
+                raise ValueError(f"Network '{network}' already has {MAX_ROUTERS_PER_NETWORK} "
+                                 "routers, all its addresses below the nodes.")
+        return names
+
+    joins = ask.ask(f"Networks '{name}' joins, comma-separated", joined,
+                    default=", ".join(known) if len(known) == 2 else None)
+    ask.write("Firewall modes: " + ", ".join(
+        f"{mode} ({hint})" for mode, hint in FIREWALL_MODES.items()))
+    mode = ask.ask(f"Firewall mode for '{name}'", _one_of(FIREWALL_MODES, "firewall mode"),
+                   default="filter")
+    ports = None
+    if mode == "filter":
+        ports = ask.ask(f"Ports '{name}' lets through, comma-separated", _ports,
+                        default=", ".join(str(port) for port in DEFAULT_ROUTER_PORTS))
+    return RouterPlan(name, joins, mode, ports)
+
+
+def _ask_cross_links(ask, networks, routers):
+    """Links between nodes on different networks; each must be routable through the routers."""
+    partial = build_topology(WizardAnswers("partial", "", networks, routers=routers))
+    nodes = partial["nodes"]
+    ask.write("Nodes by network:")
+    for net in networks:
+        ask.write(f"  {net.name}: {', '.join(node_names(net.prefix, net.count))}")
+    links, seen = [], set()
+
+    def pair(text):
+        if not text:
+            return None
+        parts = [part for part in re.split(r"[\s,]+", text) if part]
+        if len(parts) != 2:
+            raise ValueError("Give two node names, like: a b")
+        for part in parts:
+            if part not in nodes:
+                raise ValueError(f"Unknown node '{part}'.")
+        first, second = parts
+        if nodes[first]["network"] == nodes[second]["network"]:
+            raise ValueError(f"Both are on '{nodes[first]['network']}'; links inside a network "
+                             "come from its link preset.")
+        if frozenset(parts) in seen:
+            raise ValueError(f"{first} and {second} are already linked.")
+        if not link_is_routable(partial, first, second):
+            raise ValueError(f"{first} and {second} are not routable: no router path lets either "
+                             f"open a connection on port {get_port(partial)} "
+                             "(check the routers' firewall modes).")
+        return parts
+
+    while (link := ask.ask("Cross-network link (two node names, blank to finish)", pair)) is not None:
+        seen.add(frozenset(link))
+        links.append(link)
+    return links
+
+
 def _ask_background(ask):
     """The background-messages table, or None to leave the node defaults alone."""
     if not ask.yes("Background messages enabled?", default=True):
@@ -491,6 +697,21 @@ def _positive_int(what):
             raise ValueError(f"The {what} must be a whole number of at least 1.")
         return int(text)
     return parse
+
+
+def _whole_number_up_to(most, what):
+    def parse(text):
+        if not text.isdecimal() or int(text) > most:
+            raise ValueError(f"The {what} must be a whole number from 0 to {most}.")
+        return int(text)
+    return parse
+
+
+def _ports(text):
+    parts = [part for part in re.split(r"[\s,]+", text) if part]
+    if not parts or not all(part.isdecimal() and 1 <= int(part) <= 65535 for part in parts):
+        raise ValueError("Give port numbers from 1 to 65535, like: 5000, 8080")
+    return list(dict.fromkeys(int(part) for part in parts))
 
 
 def _node_count(text):
