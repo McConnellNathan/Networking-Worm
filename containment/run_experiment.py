@@ -4,6 +4,7 @@
   reset the VM to the gold snapshot -> verify isolation -> start the VM
   -> the guest runs the experiment and powers off -> copy the results out
   -> merge them into ./experiments/library.sqlite
+     (a run that recorded nothing also keeps every container's log)
   -> write each new experiment's analysis output into ./output/<name>/
 
 The experiments directory defaults to ./experiments in the directory you run
@@ -59,6 +60,12 @@ def sync_results(experiments_dir, disk):
     new_runs = results.merge_into_library(
         database, library, output_root=experiment_names.default_output_root())
     (experiments_dir / UNSYNCED_MARKER).unlink(missing_ok=True)
+    if not new_runs:
+        # Only a run that recorded nothing keeps its container logs, to show why.
+        try:
+            results.copy_logs(disk, folder)
+        except results.ResultsError as error:
+            print(f"Warning: {error}", file=sys.stderr)
     return folder, database, new_runs, library
 
 
@@ -71,6 +78,7 @@ def report(folder, database, new_runs, library):
             "for example because a node or link never came up.",
             file=sys.stderr,
         )
+        _point_at_logs(folder / results.LOGS_NAME)
         return 1
     for run in results.summarize(database, new_runs):
         print(
@@ -85,6 +93,19 @@ def report(folder, database, new_runs, library):
     # The exact command, so it reads this library from whatever directory it is run in.
     print(f"View:     python3 {_REPO_ROOT / 'replay.py'} --library {library}")
     return 0
+
+
+def _point_at_logs(logs):
+    """Say where the observer, router and node logs are, and whose are missing."""
+    if not logs.is_dir():
+        print("No container logs were copied out of the VM.", file=sys.stderr)
+        return
+    print(f"Logs:     {logs}", file=sys.stderr)
+    missing = logs / results.MISSING_LOGS
+    if missing.is_file():
+        for line in missing.read_text(encoding="utf-8", errors="replace").splitlines():
+            name, _, reason = line.partition(": ")
+            print(f"  No log for {name}: {reason}", file=sys.stderr)
 
 
 def analyse(new_runs, library):

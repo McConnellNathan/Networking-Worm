@@ -42,7 +42,18 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setattr(orchestrator, "start_experiment_network", record("start", {"vm_name": "vm"}))
     monkeypatch.setattr(orchestrator, "wait_for_vm_off", record("wait", lambda *a, **k: state.vm_powered_off))
     monkeypatch.setattr(orchestrator, "stop_experiment_network", record("stop", {"status": "stopped"}))
+    def copy_logs(disk, dest, **kwargs):
+        if state.logs is None:
+            raise results.ResultsError("Could not copy the container logs out: disk is locked")
+        logs = dest / results.LOGS_NAME
+        logs.mkdir()
+        for name, text in state.logs.items():
+            (logs / name).write_text(text)
+        return logs
+
+    state.logs = {"observer.log": "join timeout\n"}
     monkeypatch.setattr(results, "copy_out", record("copy_out", copy_out))
+    monkeypatch.setattr(results, "copy_logs", record("copy_logs", copy_logs))
     monkeypatch.setattr(results, "merge_into_library", record("merge", lambda *a, **k: state.new_runs))
     monkeypatch.setattr(results, "summarize", lambda db, ids: [
         {"id": i, "status": "completed", "reason": "all_infected", "nodes": 4, "infected": 4,
@@ -244,6 +255,33 @@ def test_no_recorded_experiment_is_a_failure(host, capsys):
     host.new_runs = []
     assert run(host) != 0
     assert "No experiment was recorded" in capsys.readouterr().err
+
+
+def test_no_recorded_experiment_points_at_the_logs_and_names_missing_ones(host, capsys):
+    host.new_runs = []
+    host.logs = {"observer.log": "join timeout\n", "r1.log": "ok\n",
+                 results.MISSING_LOGS: "a: Error: no container with name or ID \"a\" found\n"}
+    assert run(host) != 0
+    assert host.calls[-2:] == ["merge", "copy_logs"]
+    out, err = capsys.readouterr()
+    (folder,) = (host.experiments / "runs").glob("2*")
+    assert f"Logs:     {folder / results.LOGS_NAME}" in out + err
+    assert 'No log for a: Error: no container with name or ID "a" found' in err
+
+
+def test_a_recorded_experiment_leaves_the_results_folder_without_logs(host):
+    assert run(host) == 0
+    assert "copy_logs" not in host.calls
+    (folder,) = (host.experiments / "runs").glob("2*")
+    assert not (folder / results.LOGS_NAME).exists()
+
+
+def test_logs_that_cannot_be_copied_are_a_warning_not_a_new_failure(host, capsys):
+    host.new_runs, host.logs = [], None
+    assert run(host) == 1
+    err = capsys.readouterr().err
+    assert "No experiment was recorded" in err and "disk is locked" in err
+    assert not (host.experiments / cli.UNSYNCED_MARKER).exists()
 
 
 def test_start_failure_keeps_nothing_marked_unsynced(host, monkeypatch):

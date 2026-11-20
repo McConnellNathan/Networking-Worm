@@ -534,8 +534,94 @@ def test_a_route_that_fails_to_install_stops_the_start_and_everything_is_removed
     assert not any("/app/agent/node.py" in c for c in executed)
 
 
+# --- logs kept for diagnosis -------------------------------------------------
+
+def podman_double(wait_stdout="1\n", fail_on=None):
+    """A runner that tracks which containers started; ``podman logs`` only finds those."""
+    executed, started = [], set()
+
+    def runner(cmd):
+        executed.append(cmd)
+        if fail_on is not None and cmd[:len(fail_on)] == fail_on:
+            raise subprocess.CalledProcessError(125, cmd)
+        if cmd[:3] == ["podman", "run", "-d"]:
+            started.add(cmd[cmd.index("--name") + 1])
+        if cmd[:2] == ["podman", "logs"]:
+            name = cmd[-1]
+            if name not in started:
+                return subprocess.CompletedProcess(
+                    cmd, 125, stdout=f"Error: no container with name or ID \"{name}\" found\n")
+            return subprocess.CompletedProcess(cmd, 0, stdout=f"{name} says hello\n")
+        out = wait_stdout if cmd[:2] == ["podman", "wait"] else ""
+        return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+
+    return executed, runner
+
+
+def test_a_run_that_records_nothing_keeps_every_router_node_and_observer_log(tmp_path):
+    logs = tmp_path / "logs"
+    executed, runner = podman_double(wait_stdout="1\n")  # observer hit its join timeout
+    assert run_topology(routed_chain_file(tmp_path), runner=runner, log_dir=logs) == 1
+    for name in ("observer", "r1", "r2", "a", "b", "c"):
+        assert (logs / f"{name}.log").read_text() == f"{name} says hello\n"
+    assert not (logs / manager.MISSING_LOGS).exists()
+    # Collected before cleanup removes anything.
+    first_removal = executed.index(["podman", "rm", "-f", "a"])
+    assert all(executed.index(["podman", "logs", n]) < first_removal
+               for n in ("observer", "r1", "r2", "a", "b", "c"))
+
+
+def test_containers_that_never_started_are_reported_missing_and_cleanup_still_runs(tmp_path, capsys):
+    logs = tmp_path / "logs"
+    path = routed_chain_file(tmp_path)
+    executed, runner = podman_double(fail_on=["podman", "exec", "r1"])  # before observer and nodes
+    with pytest.raises(subprocess.CalledProcessError):
+        run_topology(path, runner=runner, log_dir=logs)
+    assert sorted(p.name for p in logs.glob("*.log")) == ["r1.log", "r2.log"]
+    missing = (logs / manager.MISSING_LOGS).read_text().splitlines()
+    assert [line.split(":")[0] for line in missing] == ["observer", "a", "b", "c"]
+    assert 'no container with name or ID "a" found' in missing[1]
+    assert "No log for: observer, a, b, c" in capsys.readouterr().err
+    stop = generate_stop_commands(load_topology(path))
+    assert executed[-len(stop):] == stop
+
+
+def test_cleanup_runs_even_when_logs_cannot_be_written(tmp_path, capsys):
+    blocked = tmp_path / "file"
+    blocked.write_text("not a folder")
+    executed, runner = podman_double()
+    run_topology("flat", runner=runner, log_dir=blocked)
+    stop = generate_stop_commands(load_topology("flat"))
+    assert executed[-len(stop):] == stop
+    assert "Could not save container logs" in capsys.readouterr().err
+
+
+def test_a_reader_that_raises_marks_that_log_missing(tmp_path):
+    def runner(cmd):
+        if cmd == ["podman", "logs", "a"]:
+            raise OSError("podman vanished")
+        return subprocess.CompletedProcess(cmd, 0, stdout="ok\n")
+    missing = manager.save_logs(validate_topology(two_networks()), tmp_path, runner)
+    assert missing == ["a"]
+    assert (tmp_path / manager.MISSING_LOGS).read_text() == "a: podman vanished\n"
+    assert (tmp_path / "b.log").read_text() == "ok\n"
+
+
+def test_cli_run_saves_logs_in_the_experiment_users_home(monkeypatch, tmp_path):
+    seen = {}
+
+    def fake_run(name, log_dir=None):
+        seen["log_dir"] = log_dir
+        return 0
+
+    monkeypatch.setattr(manager.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(manager, "run_topology", fake_run)
+    assert manager.main(["run", "flat"]) == 0
+    assert seen["log_dir"] == tmp_path / manager.LOG_DIR_NAME
+
+
 def test_cli_run_returns_nonzero_when_the_experiment_aborts(monkeypatch, capsys):
-    monkeypatch.setattr(manager, "run_topology", lambda name: 3)
+    monkeypatch.setattr(manager, "run_topology", lambda name, **kwargs: 3)
     assert manager.main(["run", "flat"]) == 3
 
 
@@ -582,3 +668,11 @@ def test_node_cli_defaults_and_rejects_bad_background_intervals():
     for bad in (["0", "1"], ["3", "2"], ["x", "2"]):
         with pytest.raises(SystemExit):
             node.parse_args(["--node-id", "a", "--background-interval", *bad])
+
+
+def test_a_reader_failure_without_a_message_is_still_reported_missing(tmp_path):
+    def runner(cmd):
+        raise OSError()
+    missing = manager.save_logs(validate_topology(two_networks()), tmp_path, runner)
+    assert missing == ["observer", "r1", "a", "b", "c"]
+    assert (tmp_path / manager.MISSING_LOGS).read_text().startswith("observer: OSError\n")

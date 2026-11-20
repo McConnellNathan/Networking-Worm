@@ -302,3 +302,40 @@ def test_other_copy_failures_keep_the_raw_error(tmp_path, monkeypatch):
     with pytest.raises(results.ResultsError, match="disk is locked") as caught:
         results.copy_out(tmp_path / "vm.qcow2", tmp_path / "runs" / "new", runner=runner)
     assert not isinstance(caught.value, results.ExperimentNeverStarted)
+
+
+# --- copy_logs --------------------------------------------------------------
+
+def test_copy_logs_brings_the_guest_log_folder_next_to_the_database(tmp_path, monkeypatch):
+    monkeypatch.setattr(results.shutil, "which", lambda name: f"/usr/bin/{name}")
+    calls = []
+
+    def runner(command, **kwargs):
+        calls.append(command)
+        logs = Path(command[-1]) / "experiment-logs"
+        logs.mkdir()
+        (logs / "r1.log").write_text("forwarding enabled\n")
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    dest = tmp_path / "runs" / "20261120-120000"
+    dest.mkdir(parents=True)
+    disk = tmp_path / "vm.qcow2"
+    logs = results.copy_logs(disk, dest, runner=runner)
+    assert logs == dest / "experiment-logs"
+    assert (logs / "r1.log").read_text() == "forwarding enabled\n"
+    assert calls == [["/usr/bin/virt-copy-out", "-a", str(disk),
+                      "/home/experiment/experiment-logs", str(dest)]]
+
+
+@pytest.mark.parametrize("which, stderr", [
+    (lambda name: f"/usr/bin/{name}", "libguestfs: error: copy_out: No such file or directory"),
+    (lambda name: None, None),
+])
+def test_a_failed_log_copy_is_a_results_error(tmp_path, monkeypatch, which, stderr):
+    monkeypatch.setattr(results.shutil, "which", which)
+
+    def runner(command, **kwargs):
+        raise subprocess.CalledProcessError(1, command, stderr=stderr)
+
+    with pytest.raises(results.ResultsError):
+        results.copy_logs(tmp_path / "vm.qcow2", tmp_path, runner=runner)

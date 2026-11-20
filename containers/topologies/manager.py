@@ -36,6 +36,10 @@ DEFAULT_NODE_PORT = 5000
 DEFAULT_ROUTER_PORTS = (8080, 5000)
 DEFAULT_DURATION = 60
 DEFAULT_JOIN_TIMEOUT = 60
+# Where ``run`` saves container logs in the guest; containment/host/results.py
+# copies this folder (the experiment user's home) out of the stopped VM disk.
+LOG_DIR_NAME = "experiment-logs"
+MISSING_LOGS = "missing.txt"
 _PRIVATE_NETWORKS = tuple(
     ipaddress.ip_network(block)
     for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
@@ -698,6 +702,51 @@ def stop_topology(name_or_path, dry_run=False, runner=None):
     return cmds
 
 
+def log_containers(topo):
+    """Names of every container a run starts: observer, routers, then nodes."""
+    names = [OBSERVER_NAME] if topo.get("networks") else []
+    names.extend(r.get("name", "boundary-router") for r in get_routers(topo))
+    names.extend(topo.get("nodes", {}))
+    return names
+
+
+def _read_log(command):
+    # One stream, in the order the container wrote it; undecodable bytes are
+    # replaced so a log is always plain text.
+    return subprocess.run(command, check=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, errors="replace")
+
+
+def save_logs(topo, log_dir, runner=None):
+    """Write each container's ``podman logs`` to ``<log_dir>/<name>.log``.
+
+    A container that never started, or whose log cannot be read, is listed in
+    ``<log_dir>/missing.txt`` instead of failing the collection. Returns the
+    names of the missing logs.
+    """
+    log_dir = Path(log_dir)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    for stale in [*log_dir.glob("*.log"), log_dir / MISSING_LOGS]:
+        stale.unlink(missing_ok=True)
+    missing = {}
+    for name in log_containers(topo):
+        try:
+            result = (runner or _read_log)(["podman", "logs", name])
+        except (OSError, subprocess.SubprocessError) as error:
+            missing[name] = str(error) or type(error).__name__
+            continue
+        if result.returncode != 0:
+            missing[name] = (str(result.stdout or "") + str(result.stderr or "")).strip() or (
+                f"podman logs exited with {result.returncode}")
+            continue
+        (log_dir / f"{name}.log").write_text(
+            str(result.stdout or "") + str(result.stderr or ""), encoding="utf-8")
+    if missing:
+        lines = "".join(f"{name}: {reason.strip().splitlines()[-1]}\n" for name, reason in missing.items())
+        (log_dir / MISSING_LOGS).write_text(lines, encoding="utf-8")
+    return list(missing)
+
+
 def _checked(command):
     return subprocess.run(command, check=True, capture_output=True, text=True)
 
@@ -706,11 +755,13 @@ def _unchecked(command):
     return subprocess.run(command, check=False, capture_output=True, text=True)
 
 
-def run_topology(name_or_path, runner=None):
+def run_topology(name_or_path, runner=None, log_dir=None):
     """Run one whole experiment: start, wait for the observer to finish, clean up.
 
-    Returns the observer's exit code (0 means the experiment ran). Containers
-    and networks are removed on every path, including when a step fails.
+    Returns the observer's exit code (0 means the experiment ran). With
+    ``log_dir``, every container's log is saved there first (see
+    ``save_logs``). Containers and networks are removed on every path,
+    including when a step or the log collection fails.
     """
     topo = load_topology(name_or_path)
     try:
@@ -722,11 +773,25 @@ def run_topology(name_or_path, runner=None):
         except (ValueError, IndexError):
             return 1
     finally:
-        for command in generate_stop_commands(topo):
-            try:
-                (runner or _unchecked)(command)
-            except (OSError, subprocess.SubprocessError) as error:
-                print(f"Cleanup command failed: {' '.join(command)}: {error}", file=sys.stderr)
+        try:
+            if log_dir is not None:
+                _save_logs_or_warn(topo, log_dir, runner)
+        finally:
+            for command in generate_stop_commands(topo):
+                try:
+                    (runner or _unchecked)(command)
+                except (OSError, subprocess.SubprocessError) as error:
+                    print(f"Cleanup command failed: {' '.join(command)}: {error}", file=sys.stderr)
+
+
+def _save_logs_or_warn(topo, log_dir, runner):
+    try:
+        missing = save_logs(topo, log_dir, runner)
+    except OSError as error:
+        print(f"Could not save container logs to {log_dir}: {error}", file=sys.stderr)
+        return
+    if missing:
+        print(f"No log for: {', '.join(missing)} (see {Path(log_dir) / MISSING_LOGS})", file=sys.stderr)
 
 
 def status_topology(name_or_path, runner=None):
@@ -839,11 +904,12 @@ def main(argv=None):
                 for c in (
                     generate_start_commands(topo)
                     + [["podman", "wait", OBSERVER_NAME]]
+                    + [["podman", "logs", name] for name in log_containers(topo)]
                     + generate_stop_commands(topo)
                 ):
                     print(" ".join(c))
                 return 0
-            code = run_topology(args.topology)
+            code = run_topology(args.topology, log_dir=Path.home() / LOG_DIR_NAME)
             print(f"Experiment on topology '{args.topology}' finished with observer exit code {code}.")
             return code
         elif args.action == "stop":
