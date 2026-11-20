@@ -73,7 +73,7 @@ then fail to import (`ModuleNotFoundError`).
 | Topology picker for `make experiment`: numbered list, invalid topologies skipped, "Create a new topology", no terminal | `test_topology_picker.py` |
 | Messaging over topology links | `test_topology_messaging.py`, `integration/test_local_protocol.py` |
 | Unattended experiment: topology choice, reset, isolation gate, boot, power-off wait, copy-out, unsynced marker, analysis after sync | `test_run_experiment.py`, `test_run_experiment_analysis.py` |
-| Host setup, preflight, teardown, group activation, VM lifecycle, provisioning fingerprint | `test_setup_host.py`, `test_preflight.py`, `test_teardown_host.py`, `test_with_host_groups.py`, `test_vm.py`, `test_provision_vm.py` |
+| Host setup (Fedora, Ubuntu and CachyOS/Arch package managers, provisioning network, kernel readability incl. the `/usr/lib/modules` fallback), preflight, teardown (incl. network autostart revert), group activation, VM lifecycle, provisioning fingerprint | `test_setup_host.py`, `test_preflight.py`, `test_teardown_host.py`, `test_with_host_groups.py`, `test_vm.py`, `test_provision_vm.py` |
 | Isolation audit and verification; VM reset, start, stop and power-off wait | `test_isolation.py`, `test_isolation_verification.py`, `test_orchestrator.py` |
 | Guest control: isolation gate, image load, run and power-off | `test_guest_control.py` |
 | Results copy-out and library merge, experiment names, clearing the library | `test_results.py`, `test_experiment_library.py`, `test_experiment_names.py`, `test_clear_experiments.py` |

@@ -8,7 +8,7 @@ import pytest
 
 from containers.topologies import manager, picker, wizard
 from containment import run_experiment as cli
-from containment.host import orchestrator, results
+from containment.host import orchestrator, preflight, results
 
 TOPOLOGIES_DIR = Path(__file__).resolve().parents[1] / "containers" / "topologies"
 
@@ -35,6 +35,8 @@ def host(tmp_path, monkeypatch):
         return dest / "experiments.sqlite"
 
     monkeypatch.setattr(results, "require_tools", record("require_tools"))
+    state.apply_guestfs_env = MagicMock()
+    monkeypatch.setattr(preflight, "apply_guestfs_env", state.apply_guestfs_env)
     monkeypatch.setattr(cli, "verify_isolation",
                         record("verify_isolation", lambda **k: {"overall_passed": state.isolated, "summary": ["nic found"]}))
     monkeypatch.setattr(orchestrator, "reset_experiment_network",
@@ -75,6 +77,16 @@ def test_one_command_resets_verifies_starts_waits_and_syncs(host, capsys):
     library = host.experiments / cli.LIBRARY_NAME
     replay_script = Path(__file__).resolve().parents[1] / "replay.py"
     assert f"View:     python3 {replay_script} --library {library}" in out
+
+
+def test_libguestfs_kernel_env_is_applied_once_per_run(host):
+    assert run(host) == 0
+    host.apply_guestfs_env.assert_called_once_with()
+
+
+def test_sync_only_also_applies_the_libguestfs_kernel_env(host):
+    assert run(host, "--sync-only") == 0  # nothing to sync, but copy_out would need it
+    host.apply_guestfs_env.assert_called_once_with()
 
 
 def test_wait_limit_covers_join_timeout_duration_and_boot_margin(host, monkeypatch):

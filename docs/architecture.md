@@ -9,7 +9,7 @@ choices are in [docs/adr/](adr/).
 
 ```mermaid
 flowchart TB
-    subgraph host["Host machine (Fedora / Ubuntu)"]
+    subgraph host["Host machine (Fedora / Ubuntu / CachyOS-Arch, experimental)"]
         make["make targets"]
         scripts["Host scripts<br/>containment/run_experiment.py<br/>containment/host/*"]
         images["Host Podman<br/>builds the container images"]

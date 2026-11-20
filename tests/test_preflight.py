@@ -234,10 +234,19 @@ class LibvirtTests(unittest.TestCase):
 
 
 class GuestfsKernelTests(unittest.TestCase):
-    """libguestfs runs as the user and must read the host kernel in /boot."""
+    """libguestfs runs as the user and must read a host kernel: one in /boot,
+    or Arch's copy at /usr/lib/modules/<release>/vmlinuz."""
+
+    RELEASE = "6.9.0-fixture"
 
     def setUp(self):
-        self.boot = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.boot = root / "boot"
+        self.modules = root / "modules"
+        self.boot.mkdir()
+        self.modules.mkdir()
+        # Never consult the real host's /usr/lib/modules.
+        self.where = {"boot_dir": self.boot, "modules_dir": self.modules, "release": self.RELEASE}
 
     def kernel(self, name, mode):
         path = self.boot / name
@@ -245,24 +254,73 @@ class GuestfsKernelTests(unittest.TestCase):
         path.chmod(mode)
         return path
 
+    def modules_kernel(self, mode):
+        path = self.modules / self.RELEASE / "vmlinuz"
+        path.parent.mkdir()
+        path.write_bytes(b"kernel")
+        path.chmod(mode)
+        return path
+
     def test_readable_kernels(self):
         self.kernel("vmlinuz-6.1", 0o644)
         self.kernel("vmlinuz-6.2", 0o755)
-        self.assertTrue(pf.guestfs_kernel_readable(self.boot))
-        pf.check_guestfs_kernel_access(self.boot)
+        self.assertTrue(pf.guestfs_kernel_readable(**self.where))
+        pf.check_guestfs_kernel_access(**self.where)
+        self.assertEqual(pf.guestfs_env(**self.where), {})
 
     @unittest.skipIf(__import__("os").geteuid() == 0, "root can read any file")
     def test_root_only_kernel_fails_with_setup_hint(self):
         self.kernel("vmlinuz-6.1", 0o644)
         self.kernel("vmlinuz-6.2", 0o000)  # stands in for Ubuntu's root-owned 0600
-        self.assertFalse(pf.guestfs_kernel_readable(self.boot))
-        with self.assertRaisesRegex(pf.PreflightPermissionError, "make setup"):
-            pf.check_guestfs_kernel_access(self.boot)
+        self.assertFalse(pf.guestfs_kernel_readable(**self.where))
+        with self.assertRaisesRegex(pf.PreflightPermissionError, "make setup") as caught:
+            pf.check_guestfs_kernel_access(**self.where)
+        self.assertIn(str(self.boot), str(caught.exception))
+        self.assertIn(str(self.modules), str(caught.exception))
 
     def test_no_kernel_found(self):
-        self.assertFalse(pf.guestfs_kernel_readable(self.boot))
-        with self.assertRaisesRegex(pf.DependencyError, "No host kernel"):
-            pf.check_guestfs_kernel_access(self.boot)
+        self.assertFalse(pf.guestfs_kernel_readable(**self.where))
+        with self.assertRaisesRegex(pf.DependencyError, "No host kernel") as caught:
+            pf.check_guestfs_kernel_access(**self.where)
+        self.assertIn(str(self.modules), str(caught.exception))
+
+    @unittest.skipIf(__import__("os").geteuid() == 0, "root can read any file")
+    def test_root_only_boot_with_readable_modules_kernel_passes(self):
+        # CachyOS: /boot is a FAT EFI partition mounted fmask=0077.
+        self.kernel("vmlinuz-linux-cachyos", 0o000)
+        modules_kernel = self.modules_kernel(0o644)
+        self.assertTrue(pf.guestfs_kernel_readable(**self.where))
+        pf.check_guestfs_kernel_access(**self.where)
+        self.assertEqual(pf.guestfs_env(**self.where), {
+            "SUPERMIN_KERNEL": str(modules_kernel),
+            "SUPERMIN_MODULES": str(self.modules / self.RELEASE),
+        })
+
+    def test_empty_boot_with_readable_modules_kernel_passes(self):
+        modules_kernel = self.modules_kernel(0o644)
+        self.assertTrue(pf.guestfs_kernel_readable(**self.where))
+        pf.check_guestfs_kernel_access(**self.where)
+        self.assertEqual(pf.guestfs_env(**self.where)["SUPERMIN_KERNEL"], str(modules_kernel))
+
+    @unittest.skipIf(__import__("os").geteuid() == 0, "root can read any file")
+    def test_unreadable_boot_and_modules_kernels_fail(self):
+        self.kernel("vmlinuz-linux", 0o000)
+        self.modules_kernel(0o000)
+        self.assertFalse(pf.guestfs_kernel_readable(**self.where))
+        self.assertEqual(pf.guestfs_env(**self.where), {})
+        with self.assertRaises(pf.PreflightPermissionError):
+            pf.check_guestfs_kernel_access(**self.where)
+
+    def test_release_defaults_to_the_running_kernel(self):
+        self.modules_kernel(0o644)
+        with patch.object(pf.os, "uname", return_value=SimpleNamespace(release=self.RELEASE)):
+            self.assertTrue(pf.guestfs_kernel_readable(boot_dir=self.boot, modules_dir=self.modules))
+
+    def test_apply_guestfs_env_exports_the_supermin_variables(self):
+        with patch.object(pf, "guestfs_env", return_value={"SUPERMIN_KERNEL": "/k"}), \
+                patch.dict(pf.os.environ, {}, clear=False):
+            pf.apply_guestfs_env()
+            self.assertEqual(pf.os.environ["SUPERMIN_KERNEL"], "/k")
 
 
 class ConfigurationTests(unittest.TestCase):

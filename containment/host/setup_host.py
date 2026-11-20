@@ -29,13 +29,29 @@ HOST_PACKAGES = {
         "qemu-kvm", "qemu-img", "libvirt-daemon-kvm", "libvirt-client",
         "python3-libvirt", "guestfs-tools", "curl", "podman", "python3-matplotlib",
     ),
+    # Arch/CachyOS (experimental). dnsmasq serves DHCP/DNS on libvirt's NAT
+    # provisioning network; Arch's libvirt package does not pull it in.
+    "pacman": (
+        "qemu-system-x86", "qemu-img", "libvirt", "libvirt-python", "guestfs-tools",
+        "curl", "podman", "python-matplotlib", "dnsmasq",
+    ),
 }
 # libvirt units setup enables. Debian/Ubuntu still ship the monolithic libvirtd
-# daemon; Fedora uses libvirt's modular daemons, started on demand by sockets.
+# daemon; Fedora and Arch use libvirt's modular daemons, started on demand by
+# sockets. Arch also needs virtnetworkd, which serves `virsh net-*`.
 LIBVIRT_UNITS = {
     "apt-get": ("libvirtd",),
     "dnf": ("virtqemud.socket", "virtlogd.socket", "virtlockd.socket"),
+    "pacman": ("virtqemud.socket", "virtnetworkd.socket", "virtlogd.socket", "virtlockd.socket"),
 }
+LIBVIRT_URI = "qemu:///system"
+# Written into storage_dir when setup turns on the provisioning network's
+# autostart, so `make uninstall` turns it off again only in that case.
+AUTOSTART_MARKER = ".setup-autostarted-network"
+PACMAN_STALE_HINT = (
+    "pacman could not install the host packages; the package database may be stale. "
+    "Run 'sudo pacman -Syu' first, then rerun 'make setup'."
+)
 # Host executables the setup and experiment need, whatever the distribution.
 REQUIRED_TOOLS = (
     "qemu-system-x86_64", "qemu-img", "virsh", "virt-customize", "virt-copy-out", "curl",
@@ -90,6 +106,9 @@ def parse_os_release():
         pkg_manager = "apt-get"
     elif distro == "fedora" or "fedora" in like:
         pkg_manager = "dnf"
+    elif distro in ("cachyos", "arch"):
+        # Matched on ID only: other Arch derivatives (ID_LIKE=arch) are untested.
+        pkg_manager = "pacman"
     else:
         print(f"Unsupported host distribution: {distro or 'unknown'}", file=sys.stderr)
         sys.exit(1)
@@ -110,6 +129,13 @@ def install_host_packages(pkg_manager):
     if pkg_manager == "apt-get":
         run_cmd(["sudo", "apt-get", "update"])
         run_cmd(["sudo", "apt-get", "install", "-y", *HOST_PACKAGES["apt-get"]])
+    elif pkg_manager == "pacman":
+        # -S --needed without -y: never a partial upgrade, and never a full one.
+        try:
+            run_cmd(["sudo", "pacman", "-S", "--needed", "--noconfirm", *HOST_PACKAGES["pacman"]])
+        except subprocess.CalledProcessError:
+            print(PACMAN_STALE_HINT, file=sys.stderr)
+            sys.exit(1)
     else:
         run_cmd(["sudo", "dnf", "install", "-y", *HOST_PACKAGES["dnf"]])
     units = LIBVIRT_UNITS[pkg_manager]
@@ -136,16 +162,59 @@ chmod 0644 "${2:-/boot/vmlinuz-$1}"
 """
 
 
+def kernel_dirs():
+    """/boot and /usr/lib/modules, overridable so tests never read the host's."""
+    return (
+        Path(os.environ.get("HOST_BOOT_DIR", "/boot")),
+        Path(os.environ.get("HOST_MODULES_DIR", "/usr/lib/modules")),
+    )
+
+
+def ensure_provisioning_network(network, storage_dir):
+    """Make sure the provisioning VM's libvirt NAT network is active and autostarted.
+
+    Fedora and Ubuntu ship libvirt's 'default' network already active and
+    autostarted; Arch defines it but leaves it off. Idempotent. Never defines a
+    network. When setup turns autostart on, it records that in storage_dir so
+    `make uninstall` can turn it off again. Experiment VMs have no NIC at all.
+    """
+    virsh = ["sudo", "virsh", "-c", LIBVIRT_URI]
+    info = run_cmd([*virsh, "net-info", network], check=False, capture_output=True)
+    if info.returncode != 0:
+        print(
+            f"libvirt network '{network}' (vm.provisioning_network) is not defined, so the "
+            "provisioning VM would have no network. Define it (libvirt ships 'default'), "
+            "then rerun setup; see docs/host-setup.md.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    fields = {}
+    for line in info.stdout.splitlines():
+        key, sep, value = line.partition(":")
+        if sep:
+            fields[key.strip()] = value.strip().lower()
+
+    if fields.get("Active") != "yes":
+        print(f"Starting libvirt network '{network}' for provisioning...")
+        run_cmd([*virsh, "net-start", network])
+    if fields.get("Autostart") != "yes":
+        print(f"Turning on autostart for libvirt network '{network}'...")
+        run_cmd([*virsh, "net-autostart", network])
+        (Path(storage_dir) / AUTOSTART_MARKER).write_text(network + "\n", encoding="utf-8")
+
+
 def ensure_kernel_readable(pkg_manager):
     """Let libguestfs, running as this user, read the host kernel.
 
     Debian/Ubuntu install /boot/vmlinuz-* as root-only, so there setup makes the
     current kernels readable and installs a hook for future ones. Other hosts
-    ship readable kernels; if one does not, fail before downloading anything.
+    ship readable kernels; Arch-based hosts with a root-only EFI /boot keep a
+    readable copy in /usr/lib/modules, which is never chmodded. If neither is
+    readable, fail before downloading anything.
     """
     from preflight import guestfs_kernel_readable
 
-    boot_dir = Path(os.environ.get("HOST_BOOT_DIR", "/boot"))
+    boot_dir, modules_dir = kernel_dirs()
     if pkg_manager == "apt-get":
         for kernel in sorted(boot_dir.glob("vmlinuz-*")):
             if not os.access(kernel, os.R_OK):
@@ -159,10 +228,10 @@ def ensure_kernel_readable(pkg_manager):
                 run_cmd(["sudo", "mkdir", "-p", "--", str(hook_dir)])
                 run_cmd(["sudo", "install", "-m", "0755", "--", str(staged), str(hook)])
 
-    if not guestfs_kernel_readable(boot_dir):
+    if not guestfs_kernel_readable(boot_dir, modules_dir):
         print(
-            f"Host kernel images in {boot_dir} are missing or not readable by this user; "
-            "libguestfs (virt-customize) cannot run.",
+            f"Host kernel images in {boot_dir} and {modules_dir}/{os.uname().release}/vmlinuz "
+            "are missing or not readable by this user; libguestfs (virt-customize) cannot run.",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -217,7 +286,7 @@ def main():
 
     # Validate config (preflight also provides the kernel-readability check)
     sys.path.insert(0, str(SCRIPT_DIR))
-    from preflight import load_vm_config
+    from preflight import guestfs_env, load_vm_config
     config = load_vm_config(args.config)["vm"]
     for key in ("base_image_path", "storage_dir"):
         value = config.get(key)
@@ -231,6 +300,7 @@ def main():
     base_image_path = Path(config["base_image_path"])
     storage_dir = Path(config["storage_dir"])
     receipt_path = Path(str(base_image_path) + ".sha256")
+    provisioning_network = config.get("provisioning_network", "default")
 
     if not (base_image_path.exists() or base_image_path.is_symlink()) and (
         receipt_path.exists() or receipt_path.is_symlink()
@@ -253,6 +323,7 @@ def main():
             sys.exit(1)
 
         configure_storage(storage_dir, base_image_path)
+        ensure_provisioning_network(provisioning_network, storage_dir)
         print("Verified existing base image; no image changes made.")
         sys.exit(0)
 
@@ -272,6 +343,7 @@ def main():
             sys.exit(1)
 
         configure_storage(storage_dir, base_image_path)
+        ensure_provisioning_network(provisioning_network, storage_dir)
 
         # Prompt for root password (or read from stdin in test/script mode)
         password_file = work_dir / "password"
@@ -335,6 +407,9 @@ def main():
             "--uninstall", "cloud-init",
         ])
 
+        # Point supermin at /usr/lib/modules when /boot is unreadable (Arch EFI).
+        boot_dir, modules_dir = kernel_dirs()
+        os.environ.update(guestfs_env(boot_dir, modules_dir))
         run_cmd(customize_args)
 
         if password_file.exists():

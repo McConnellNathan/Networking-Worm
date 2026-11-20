@@ -8,9 +8,11 @@ clean      Removes what setup, provisioning and experiments created for this
            The next `make experiment` rebuilds everything from scratch.
 uninstall  Runs clean, then reverts the system changes setup made: disables
            libvirt's units, removes this user from the libvirt and kvm groups,
-           removes the Debian/Ubuntu kernel hook, and removes the virtualization
-           packages. podman and curl stay installed: other tools (such as a
-           devcontainer) commonly depend on them.
+           removes the Debian/Ubuntu kernel hook, turns off autostart for the
+           provisioning network if setup turned it on (a marker in the storage
+           directory records that), and removes the virtualization packages
+           (dnf, apt-get or pacman). podman and curl stay installed: other tools
+           (such as a devcontainer) commonly depend on them.
 
 ./experiments (the results library) is never touched. Every step checks what
 exists first, so a rerun finishes a teardown that failed part-way.
@@ -36,10 +38,12 @@ else:
     from containment.host import orchestrator, preflight, setup_host
 from containment.run_experiment import UNSYNCED_MARKER, default_experiments_dir  # noqa: E402
 
-LIBVIRT_URI = "qemu:///system"
+LIBVIRT_URI = setup_host.LIBVIRT_URI
 HOST_GROUPS = ("libvirt", "kvm")
 # Installed by setup but left by uninstall: commonly needed by other tools.
 KEPT_PACKAGES = ("curl", "podman")
+# libvirt network names as setup records them in the autostart marker.
+NETWORK_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 # rm -rf of storage_dir must never reach a shared or system directory.
 MIN_STORAGE_DEPTH = 4  # e.g. /var/lib/libvirt/x
 
@@ -64,8 +68,12 @@ class Host:
         return result.returncode, result.stdout or ""
 
 
-def load_targets(config_path):
-    """Read and sanity-check the paths teardown deletes, before deleting any."""
+def load_targets(config_path, *, uninstall=False):
+    """Read and sanity-check the paths teardown deletes, before deleting any.
+
+    For an uninstall, also read the network autostart marker (see
+    read_autostart_marker); `clean` never touches the network.
+    """
     cfg = preflight.load_vm_config(config_path)["vm"]
     name = cfg.get("name", "")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name):
@@ -84,7 +92,35 @@ def load_targets(config_path):
             f"Refusing to delete vm.storage_dir '{storage}': it contains the base image directory, "
             "which other VMs may share."
         )
-    return {"name": name, "storage": storage, "base": base, "receipt": Path(f"{base}.sha256")}
+    return {"name": name, "storage": storage, "base": base, "receipt": Path(f"{base}.sha256"),
+            "autostarted_network": read_autostart_marker(storage) if uninstall else None}
+
+
+def read_autostart_marker(storage):
+    """The network whose autostart setup turned on, or None.
+
+    Read before any step runs: removing storage_dir deletes the marker.
+    """
+    marker = storage / setup_host.AUTOSTART_MARKER
+    if not marker.is_file():
+        return None
+    network = marker.read_text(encoding="utf-8").strip()
+    if not NETWORK_NAME.fullmatch(network):
+        raise TeardownError(f"Unreadable network autostart marker {marker}; inspect or delete it.")
+    return network
+
+
+def disable_network_autostart(host, network):
+    """Turn off the autostart setup turned on, if the network still exists."""
+    virsh = host.which("virsh")
+    if not virsh:
+        print(f"  virsh is not installed; no autostart to turn off for '{network}'.")
+        return
+    base = ["sudo", virsh, "-c", LIBVIRT_URI]
+    if host.query([*base, "net-info", network])[0] != 0:
+        print(f"  No libvirt network '{network}'.")
+        return
+    host.run([*base, "net-autostart", "--disable", network])
 
 
 def remove_domain(host, name):
@@ -164,19 +200,23 @@ def remove_kernel_hook(host):
 
 
 def remove_packages(host, pkg_manager, assume_yes):
-    wanted = [p for p in setup_host.HOST_PACKAGES[pkg_manager] if p not in KEPT_PACKAGES]
     if pkg_manager == "dnf":
-        installed = [p for p in wanted if host.query(["rpm", "-q", p])[0] == 0]
-        cmd = ["sudo", "dnf", "remove"]
+        query, cmd, yes = ["rpm", "-q"], ["sudo", "dnf", "remove"], "-y"
+    elif pkg_manager == "apt-get":
+        query, cmd, yes = (["dpkg-query", "-W", "-f=${Status}"],
+                           ["sudo", "apt-get", "remove", "--autoremove"], "-y")
+    elif pkg_manager == "pacman":
+        # -Rns also removes dependencies nothing else needs, and saved configs.
+        query, cmd, yes = ["pacman", "-Q"], ["sudo", "pacman", "-Rns"], "--noconfirm"
     else:
-        installed = [p for p in wanted
-                     if host.query(["dpkg-query", "-W", "-f=${Status}", p])[0] == 0]
-        cmd = ["sudo", "apt-get", "remove", "--autoremove"]
+        raise TeardownError(f"Unsupported package manager '{pkg_manager}'.")
+    wanted = [p for p in setup_host.HOST_PACKAGES[pkg_manager] if p not in KEPT_PACKAGES]
+    installed = [p for p in wanted if host.query([*query, p])[0] == 0]
     if not installed:
         print("  None of the virtualization packages are installed.")
         return
-    # Without -y the package manager shows what else it would remove and asks.
-    host.run([*cmd, *(["-y"] if assume_yes else []), *installed])
+    # Without the yes flag the package manager shows what else it would remove and asks.
+    host.run([*cmd, *([yes] if assume_yes else []), *installed])
 
 
 def build_steps(targets, *, uninstall, pkg_manager, assume_yes):
@@ -199,6 +239,10 @@ def build_steps(targets, *, uninstall, pkg_manager, assume_yes):
         ]
         if pkg_manager == "apt-get":
             steps.append((f"Delete the kernel hook {setup_host.KERNEL_HOOK_NAME}", remove_kernel_hook))
+        network = t["autostarted_network"]
+        if network:
+            steps.append((f"Turn off autostart for libvirt network '{network}' (setup turned it on)",
+                          lambda h: disable_network_autostart(h, network)))
         steps.append((f"Remove the virtualization packages (keeps {kept}); this affects every VM on this host",
                       lambda h: remove_packages(h, pkg_manager, assume_yes)))
     return steps
@@ -232,7 +276,7 @@ def main(argv=None, *, runner=subprocess.run, which=shutil.which, prompt=input,
               "and removes this user's Podman images.", file=sys.stderr)
         return 1
     try:
-        targets = load_targets(args.config)
+        targets = load_targets(args.config, uninstall=args.uninstall)
     except (TeardownError, preflight.PreflightError) as exc:
         print(f"Teardown refused: {exc}", file=sys.stderr)
         return 1

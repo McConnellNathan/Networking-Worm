@@ -102,3 +102,14 @@ def _reset_address_allowlist():
     yield
     validation._allowed.clear()
     validation._allowed.update(saved)
+
+
+@pytest.fixture(autouse=True)
+def _restore_supermin_env(monkeypatch):
+    """Entry points export SUPERMIN_* via preflight.apply_guestfs_env(); keep it per test."""
+    import os
+    for name in ("SUPERMIN_KERNEL", "SUPERMIN_MODULES"):
+        if name in os.environ:
+            monkeypatch.setenv(name, os.environ[name])
+        else:
+            monkeypatch.delenv(name, raising=False)

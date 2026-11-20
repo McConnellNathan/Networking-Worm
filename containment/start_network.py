@@ -16,7 +16,7 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from containers.topologies import manager as topology_manager
-from containment.host import orchestrator
+from containment.host import orchestrator, preflight
 from containment.host.isolation import IsolationError
 from containment.host.preflight import PreflightError
 from containment.verify_isolation import verify_isolation
@@ -69,6 +69,8 @@ def main(argv=None):
         help="Bypass multi-layer isolation verification (for development/testing only)",
     )
     args = parser.parse_args(argv)
+    # Arch hosts with a root-only EFI /boot: point libguestfs at /usr/lib/modules.
+    preflight.apply_guestfs_env()
 
     if not args.status and args.topology is None:
         topologies, invalid = topology_manager.discover_topologies()

@@ -9,7 +9,7 @@ The primary requirement is strict isolation: experimental traffic must never lea
 ## Multi-Tiered Isolation Architecture
 
 ```text
-Physical Host (Linux / Ubuntu / Fedora)
+Physical Host (Linux / Ubuntu / Fedora / CachyOS-Arch, experimental)
 │
 └── KVM/QEMU Hypervisor (libvirt)
     │

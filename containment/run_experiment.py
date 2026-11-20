@@ -35,7 +35,7 @@ if str(_REPO_ROOT) not in sys.path:
 import analysis  # noqa: E402
 import experiment_names  # noqa: E402
 from containers.topologies import manager, picker, wizard  # noqa: E402
-from containment.host import orchestrator, results  # noqa: E402
+from containment.host import orchestrator, preflight, results  # noqa: E402
 from containment.verify_isolation import verify_isolation  # noqa: E402
 
 LIBRARY_NAME = "library.sqlite"
@@ -199,6 +199,8 @@ def parse(argv=None):
 
 def main(argv=None):
     args = parse(argv)
+    # Arch hosts with a root-only EFI /boot: point libguestfs at /usr/lib/modules.
+    preflight.apply_guestfs_env()
     experiments_dir = args.experiments_dir
     marker = experiments_dir / UNSYNCED_MARKER
 
