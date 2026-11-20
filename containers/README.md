@@ -1,6 +1,7 @@
 # Experiment Node Containers
 
 This directory contains container definitions and configuration templates for the experimental nodes used in the CS 585 Network Worm study.
+To create or edit a topology, see the [topology tutorial](topologies/README.md).
 
 ---
 
@@ -17,7 +18,7 @@ The experimental nodes run within a multi-tiered containment boundary:
 
 ```
 +--------------------------------------------------------------------+
-| Host Machine (Ubuntu/Debian)                                       |
+| Host Machine (Fedora/Ubuntu)                                       |
 |                                                                    |
 |   +------------------------------------------------------------+   |
 |   | Fedora Server Guest VM (KVM / QEMU)                        |   |
@@ -44,7 +45,7 @@ The experimental nodes run within a multi-tiered containment boundary:
 To ensure experiments remain safe and contained:
 
 * **No Privileged Containers**: Never pass `--privileged`.
-* **No Host Networking**: Never pass `--network host`. Containers must communicate only over dedicated internal container networks (configured in Issue #12).
+* **No Host Networking**: Never pass `--network host`. Containers must communicate only over dedicated internal container networks.
 * **No Host Port Publishing**: Never pass `-p` or `--publish`. The guest VM should not expose container listening ports on any external interfaces.
 * **No Container Root**: Containers must execute as `USER nodeuser`. The container root user does not map to host root.
 * **Controlled Mounts**: Mounts are restricted to experiment logs (`/var/log/experiment`), agent scripts (`/app/agent`), and configuration files (`/app/config`). Always use the `:Z` SELinux relabeling flag when mounting host directories into rootless containers.
@@ -57,17 +58,17 @@ The node image is defined in `containers/node/Containerfile`:
 
 - **Base Image**: Pinned `alpine:3.20.3` (~50 MB compressed) for minimal memory and disk footprint across multi-node topologies.
 - **Installed Packages**:
-  - `python3`: Runtime for future agent scripts (Issue #15).
+  - `python3`: Runs the messaging code (`node.py`, `observer.py`).
   - `iproute2`: Provides `ip` utility for routing and interface inspection.
   - `iputils`: Provides `ping` utility for reachability tests.
   - `netcat-openbsd`: Basic TCP/UDP testing and port probing.
   - `curl`: HTTP/REST communication testing.
   - `bash`: Diagnostic shell.
 - **Directory Layout**:
-  - `/app/agent`: Working directory for worm propagation code.
+  - `/app/agent`: The messaging code (`node.py`, `observer.py`, `protocol/`, `infections/`, compiled C infections in `infections/bin/`).
   - `/app/config`: Directory for runtime configuration.
   - `/var/log/experiment`: Persistent logging location (declared as a `VOLUME`).
-- **Default Entrypoint**: `containers/node/entrypoint.py`, which initializes logging and launches `/app/agent/node_agent.py` if present, or stands by in idle mode.
+- **Default Entrypoint**: `containers/node/entrypoint.py`. The topology manager passes the command to run (`python3 /app/agent/node.py …` for a node, `python3 /app/agent/observer.py …` for the observer), and the entrypoint execs it. With no command, the container idles (`sleep infinity`).
 
 ---
 
@@ -107,7 +108,7 @@ Verify Python and networking diagnostic tools:
 
 ```bash
 podman run --rm experiment-node:latest python3 --version
-# Output: Python 3.12.x
+# Output: Python 3.x (Alpine 3.20's python3)
 
 podman run --rm experiment-node:latest ip --version
 # Output: ip utility, iproute2-ss...
@@ -137,6 +138,7 @@ All topologies execute under **rootless Podman** inside the Fedora Server guest 
 
 ```text
 containers/topologies/
+├── README.md                       # Topology tutorial: wizard, hand-written TOML, schema
 ├── __init__.py                     # Package exports
 ├── manager.py                      # Declarative runner, validator, and CLI
 ├── picker.py                       # Numbered topology menu for `make experiment`
@@ -237,48 +239,18 @@ Simulates an organically evolved campus or autonomous system topology (20 nodes,
 
 ---
 
-## Creating a Topology with the Wizard
+## Creating a Topology
 
-Instead of writing `topology.toml` by hand, answer a few questions:
-
-```bash
-python3 -m containers.topologies.wizard               # writes containers/topologies/<name>/
-python3 -m containers.topologies.wizard --root /tmp/t # writes /tmp/t/<name>/ instead
-```
-
-`make experiment` without `TOPOLOGY=` offers the same wizard as the last menu entry, **Create a new topology**, and runs the topology it writes straight away.
-
-The wizard asks for:
-
-- **Topology name**: the folder name. If the folder already exists, it asks before overwriting (default: no).
-- **Description** and the **number of networks**.
-- **For each network**: a name, a subnet (it suggests the next free `10.0.N.0/24`; any private IPv4 subnet of /24 or bigger that does not overlap an earlier one is accepted), the number of nodes, a node-name prefix (nodes are `<prefix>-1 … <prefix>-N`), and a link preset: `chain`, `ring`, `star` (first node is the hub), `mesh` or `full mesh`, `random` (each pair kept with probability *p*) or `manual` pairs.
-- **Routers** (only with two or more networks; default none): how many, then for each one a name, the networks it joins (comma-separated, at least two), a firewall mode (`filter`, `allow`, `diode` or `drop`) and, for `filter`, the ports it lets through (default `8080, 5000`). A `diode` lets only the **first network listed** open connections.
-- **Cross-network links** (only when there is a router): pairs of nodes on different networks, typed one pair per line, blank to finish. A pair is refused unless `link_is_routable` finds a router path that lets one of the two open a connection on the node port, so a link through a `drop` router, for example, is asked again.
-- **Experiment settings**: `duration`, `infection`, the initially infected nodes, and whether background messages are on (with optional min and max intervals).
-
-It fills in the rest the way the hand-written routed topologies (`segmented/`, `enterprise/`) do: router interfaces on `.1` to `.9` (in the order the routers were entered, at most nine per network), nodes from `.10` (at most 240 per network, so the observer keeps `.250`), the Podman gateway on `.254`, `experiment_id` equal to the topology name, and `internal = true` on every network, which is never asked. The router image only filters traffic, so the wizard also writes each network's static `routes`: one entry per subnet reachable through the routers, via this network's address of the first router on the shortest path, whatever that router's firewall mode. Routers do not follow these routes, so when a cross-network link passes through two or more routers, the wizard also writes router `routes` (see below) for each router the link's packets pass beyond its own networks. Topologies whose links cross at most one router get no router routes. A bad answer is asked again. The finished TOML is printed, checked with `validate_topology`, and written only when you confirm.
-
-### Router `routes`
-
-A router may list its own routes, in the same `"subnet,next_hop"` form as a network's (no metric):
-
-```toml
-[routers.router1]
-interfaces = [
-    { network = "A", ip = "10.0.1.1" },
-    { network = "B", ip = "10.0.2.1" },
-]
-routes = ["10.0.3.0/24,10.0.2.2"]   # network C, via router2's address on B
-```
-
-A network's `routes` reach every container on it, routers included, and they are written for its nodes, so on a router they can point at the router itself. Once every router has all its interfaces connected, the manager runs `podman exec <router> ip route replace <subnet> via <next_hop>` for each router route. This replaces whatever the router inherited for that subnet, and `--dry-run` shows these commands. If one fails, the start stops and `run` removes the containers and networks as usual. Each route's subnet must be another network in the topology, not one the router sits on, and its next hop must be on one of the router's own networks. See `docs/adr/0007-routers-own-their-routes.md`.
+Use the wizard (`make experiment` → **Create a new topology**, or
+`python3 -m containers.topologies.wizard`) or write `topology.toml` by hand. Both are covered,
+with the full schema, firewall modes, router `routes` and validation rules, in the
+**[topology tutorial](topologies/README.md)**.
 
 ---
 
 ## Topology Lifecycle Operations
 
-Topologies are managed automatically from the host via `containment/start_network.py` and `containment/reset_network.py`. For manual inspection inside the guest:
+Topologies are run automatically by `make experiment` (`containment/run_experiment.py`), which boots the VM; the guest then runs `manager.py run <topology>`. For manual inspection inside the guest:
 
 ```bash
 # Start a topology

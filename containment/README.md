@@ -1,6 +1,8 @@
 # Containment Architecture
 
 This directory contains the containment testbed for the CS 585 benign network worm propagation study.
+For how it fits into the whole system, see [docs/architecture.md](../docs/architecture.md); for running
+and replaying experiments, see [docs/experiments.md](../docs/experiments.md).
 
 The primary requirement is strict isolation: experimental traffic must never leak onto the physical host's network, the campus LAN, or the Internet.
 
@@ -25,7 +27,7 @@ Physical Host (Linux / Ubuntu / Fedora)
             │   ├── node-c (nodeuser)
             │   └── node-d (nodeuser)
             │
-            └── Optional Boundary Router (segmented topology)
+            └── Routers between internal networks (firewall modes: filter, allow, diode, drop)
 ```
 
 1. **Hypervisor Tier (Zero-NIC Isolation)**:
@@ -42,6 +44,7 @@ Physical Host (Linux / Ubuntu / Fedora)
 ```bash
 # Reset to gold snapshot -> verify isolation -> start VM -> guest runs the experiment and
 # powers off -> copy the database out read-only -> merge into experiments/library.sqlite
+# -> write the analysis output to ./output/<experiment name>/
 python3 containment/run_experiment.py --topology flat      # or: make experiment TOPOLOGY=flat
 # Without --topology a terminal gets a numbered list to pick from; a pipe or CI gets the
 # list and a non-zero exit. --topology also takes a path to a topology TOML.
@@ -63,21 +66,26 @@ How it works:
 - The command exits non-zero when isolation verification fails, when the VM does not power
   off in time, or when no experiment was recorded.
 
-## Testbed Commands (manual)
+## Manual Operations (advanced)
 
-Operators run all experiment lifecycle tasks through these scripts:
+`make experiment` (`run_experiment.py`) does all of this for you and is the supported way to
+run an experiment. Use these scripts to inspect or debug the testbed step by step. They run
+on the host.
 
 ### Start the Testbed
 ```bash
-# Start testbed (runs preflight, verifies 0-NIC isolation, starts VM and internal topology)
-python3 containment/start_network.py
+# Preflight, verify 0-NIC isolation, then boot the VM with this topology. The guest runs
+# the experiment unattended and powers off. --topology is required.
+python3 containment/start_network.py --topology segmented   # a folder name or a TOML path
 
-# Launch segmented topology with boundary router
-python3 containment/start_network.py --topology segmented
-
-# First-time automatic VM provisioning (offline virt-customize)
-python3 containment/start_network.py --auto-provision
+# First-time provisioning through the old path (prefer: make provision)
+python3 containment/start_network.py --topology flat --auto-provision
 ```
+
+`start_network.py` does **not** copy results out of the VM. After a manual start, run
+`python3 containment/run_experiment.py --sync-only` once the VM has powered off. It also has
+development-only flags (`--allow-unprovisioned`, `--skip-isolation-check`,
+`--mark-provisioned`). Never use them for a real experiment.
 
 Provisioning saves a fingerprint of the baked-in files next to the gold snapshot
 (`<vm>.provisioned.qcow2.inputs.json`). `python3 containment/provision_vm.py --check` reports
@@ -92,27 +100,32 @@ python3 containment/start_network.py --status
 # Output as JSON
 python3 containment/start_network.py --status --json
 
-# Run standalone multi-layer isolation verification audit
+# Run the stand-alone multi-layer isolation verification (--topology is required;
+# --json, --output PATH and --skip-leakage-check are optional)
 python3 containment/verify_isolation.py --topology flat
 
-# Verify internal container topology isolation and peer connectivity
+# Inside the guest: verify container topology isolation and peer connectivity
 python3 containers/topologies/manager.py verify flat
 ```
 
 ### Stop the Testbed
 ```bash
-# Graceful shutdown (ACPI shutdown with 5s timeout; falls back to forced stop)
+# Graceful shutdown (ACPI shutdown, 5 s timeout by default via --timeout; falls back to forced stop)
 python3 containment/stop_network.py
 
-# Immediate forced shutdown
+# Immediate forced shutdown (also -f / --force)
 python3 containment/stop_network.py --now
 ```
 
 ### Reset the Testbed
 ```bash
-# Archive previous run logs to experiments/runs/<timestamp>/ and restore clean gold overlay disk
+# Archive previous run logs to experiments/runs/<timestamp>/ and restore the clean gold overlay
 python3 containment/reset_network.py
+python3 containment/reset_network.py --no-archive              # skip archiving
+python3 containment/reset_network.py --archive-dir PATH        # archive somewhere else
 ```
+
+Every script above also takes `--config PATH` (default `containment/config/vm.toml`).
 
 ---
 
@@ -160,6 +173,11 @@ The testbed operates in two mutually exclusive modes:
 | :--- | :--- | :--- | :--- |
 | **Provisioning** | 1 NAT NIC (`default`) | Yes | Downloading packages and caching container images during setup. Experiments are locked out. |
 | **Experiment** | **0 (Zero)** | **None** | Running benign worm propagation trials. Completely isolated from external networks. |
+
+`make provision` (`containment/provision_vm.py`) does not use provisioning mode. It bakes
+everything into the disk with `virt-customize`, and only the temporary libguestfs appliance has
+outbound access; the VM itself never gets a network interface. Provisioning mode remains for
+low-level debugging.
 
 To switch modes manually (if debugging low-level VM features):
 ```bash

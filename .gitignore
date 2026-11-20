@@ -543,8 +543,6 @@ docs/agents/
 # # docs/*
 # # !docs/adr/
 # # skills-lock.json
-GLOSSARY.md
-/docs/adr/
 
 # AI agent tooling
 CLAUDE.local.md
