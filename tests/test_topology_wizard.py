@@ -524,7 +524,7 @@ def test_a_topology_the_validator_rejects_is_not_written(tmp_path, monkeypatch):
 
 
 def test_a_link_across_two_routers_is_written_with_router_routes_and_validates(tmp_path):
-    # A - router1 - B - router2 - C, as in Testing2.
+    # A - router1 - B - router2 - C, the chain in docs/adr/0007-routers-own-their-routes.md.
     answers = ["chain3", "", "3"]
     for network in "ABC":
         answers += [network, "", "1", "", ""]
