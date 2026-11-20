@@ -139,7 +139,7 @@ A link is rejected when the topology is loaded if its two nodes cannot reach eac
 share a network, or be joined by routers that each pass the node port (`diode` and `drop` routers block).
 
 While an experiment runs, each node also sends **background messages** (benign office-chat text,
-see `protocol/background.py`) to a random connected linked node every 2–8 seconds. They use the
+see `protocol/background.py`) to a random connected linked node as soon as the experiment starts, then every 0.5–2 seconds. They use the
 existing peer connections, never change health, and appear in the replay timeline as
 `sent`/`received` activity with `kind = "background"`. A topology may override the defaults:
 
