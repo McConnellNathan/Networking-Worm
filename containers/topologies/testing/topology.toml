@@ -1,8 +1,6 @@
-# Topology: This is me a branching toplogy
-
 [topology]
 name = "testing"
-description = "This is me a branching toplogy"
+description = "This is a complicated branching toplogy"
 experiment_id = "testing"
 links = [
     ["Apple-1", "Apple-2"],
