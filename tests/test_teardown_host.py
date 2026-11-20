@@ -20,10 +20,11 @@ class FakeHost:
     """Answers the read-only queries teardown makes and records every command."""
 
     def __init__(self, *, domains=(), domstate="running", images=(), units=(),
-                 groups=("wheel",), installed=(), fail=()):
+                 groups=("wheel",), installed=(), fail=(), networks=("default",)):
         self.domains, self.domstate = list(domains), domstate
         self.images, self.units = set(images), set(units)
         self.groups, self.installed, self.fail = groups, set(installed), fail
+        self.networks = set(networks)
         self.calls = []
 
     def __call__(self, cmd, check=False, capture_output=False, text=False):
@@ -34,6 +35,8 @@ class FakeHost:
         out, code = "", 0
         if tool == "virsh" and "list" in args:
             out = "\n".join(self.domains) + "\n"
+        elif tool == "virsh" and "net-info" in args:
+            code = 0 if args[-1] in self.networks else 1
         elif tool == "virsh" and "domstate" in args:
             out = self.domstate + "\n"
         elif tool == "podman" and args[:2] == ["image", "exists"]:
@@ -42,7 +45,7 @@ class FakeHost:
             out = "".join(f"{u} enabled enabled\n" for u in args if u in self.units)
         elif tool == "id":
             out = " ".join(self.groups) + "\n"
-        elif tool in ("rpm", "dpkg-query"):
+        elif tool in ("rpm", "dpkg-query") or (tool == "pacman" and args[0] == "-Q"):
             code = 0 if args[-1] in self.installed else 1
         if any(word in cmd for word in self.fail):
             code = 1
@@ -249,6 +252,81 @@ class TeardownTests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         for tool in ("gpasswd", "dnf"):
             self.assertFalse(host.ran("sudo", tool), tool)
+
+
+    # Arch / CachyOS and the provisioning network
+
+    def write_autostart_marker(self, network="default"):
+        self.storage.mkdir(parents=True, exist_ok=True)
+        (self.storage / setup_host.AUTOSTART_MARKER).write_text(network + "\n")
+
+    def test_uninstall_on_arch_removes_only_installed_packages_with_pacman(self):
+        host = FakeHost(installed=("libvirt", "dnsmasq", "curl", "podman"),
+                        units=("virtnetworkd.socket",))
+        code, out, _ = self.run_cli(host, "--uninstall", answer="uninstall", pkg_manager="pacman")
+        self.assertEqual(code, 0, out)
+        self.assertIn(["pacman", "-Q", "libvirt-python"], host.calls)
+        # pacman shows what -Rns would remove and asks; curl and podman stay.
+        self.assertIn(["sudo", "pacman", "-Rns", "libvirt", "dnsmasq"], host.calls)
+        self.assertIn(["sudo", "systemctl", "disable", "--now", "virtnetworkd.socket"], host.calls)
+
+    def test_uninstall_on_arch_with_yes_passes_noconfirm(self):
+        host = FakeHost(installed=("libvirt",))
+        code, _, _ = self.run_cli(host, "--uninstall", "--yes", tty=False, pkg_manager="pacman")
+        self.assertEqual(code, 0)
+        self.assertIn(["sudo", "pacman", "-Rns", "--noconfirm", "libvirt"], host.calls)
+
+    def test_unknown_package_manager_is_refused_not_treated_as_apt(self):
+        host = teardown_host.Host(FakeHost(), lambda tool: f"/usr/bin/{tool}", "alice")
+        with self.assertRaisesRegex(teardown_host.TeardownError, "zypper"):
+            teardown_host.remove_packages(host, "zypper", assume_yes=True)
+
+    def test_uninstall_turns_off_network_autostart_that_setup_turned_on(self):
+        self.write_autostart_marker("default")
+        host = FakeHost(installed=("libvirt",))
+        code, out, _ = self.run_cli(host, "--uninstall", answer="uninstall", pkg_manager="pacman")
+        self.assertEqual(code, 0, out)
+        self.assertIn("Turn off autostart for libvirt network 'default' (setup turned it on)", out)
+        disable = ["sudo", "virsh", "-c", "qemu:///system", "net-autostart", "--disable", "default"]
+        self.assertIn(disable, host.calls)
+        # Read before storage (and the marker in it) is deleted; run before packages go.
+        self.assertLess(host.calls.index(disable),
+                        host.calls.index(["sudo", "pacman", "-Rns", "libvirt"]))
+
+    def test_uninstall_without_marker_leaves_network_autostart_alone(self):
+        host = FakeHost()
+        code, out, _ = self.run_cli(host, "--uninstall", answer="uninstall")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("autostart", out)
+        self.assertFalse([c for c in host.calls if "net-autostart" in c])
+
+    def test_clean_never_touches_network_autostart(self):
+        self.write_autostart_marker("default")
+        host = FakeHost()
+        code, out, _ = self.run_cli(host)
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("autostart", out)
+        self.assertFalse([c for c in host.calls if "net-autostart" in c])
+
+    def test_uninstall_skips_autostart_for_a_network_that_no_longer_exists(self):
+        self.write_autostart_marker("default")
+        host = FakeHost(networks=())
+        code, out, _ = self.run_cli(host, "--uninstall", answer="uninstall")
+        self.assertEqual(code, 0, out)
+        self.assertFalse([c for c in host.calls if "net-autostart" in c])
+
+    def test_corrupt_autostart_marker_does_not_block_clean(self):
+        self.write_autostart_marker("--bad name")
+        code, out, _ = self.run_cli(FakeHost())
+        self.assertEqual(code, 0, out)
+
+    def test_corrupt_autostart_marker_is_refused(self):
+        self.write_autostart_marker("--bad name")
+        host = FakeHost()
+        code, _, err = self.run_cli(host, "--uninstall", answer="uninstall")
+        self.assertEqual(code, 1)
+        self.assertIn("autostart", err)
+        self.assertEqual(host.calls, [])
 
 
 class ImageTagTests(unittest.TestCase):

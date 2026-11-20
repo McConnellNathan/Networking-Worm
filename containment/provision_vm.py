@@ -28,7 +28,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from containment.host import orchestrator, vm  # noqa: E402
+from containment.host import orchestrator, preflight, vm  # noqa: E402
 from containment.host.preflight import PreflightError  # noqa: E402
 from containment.run_experiment import UNSYNCED_MARKER, default_experiments_dir  # noqa: E402
 
@@ -59,6 +59,8 @@ def main(argv=None):
     parser.add_argument("--experiments-dir", type=Path, default=default_experiments_dir(),
                         help="Where run_experiment.py records unsynced results (default: ./experiments)")
     args = parser.parse_args(argv)
+    # Arch hosts with a root-only EFI /boot: point libguestfs at /usr/lib/modules.
+    preflight.apply_guestfs_env()
 
     try:
         if args.check or args.if_needed:

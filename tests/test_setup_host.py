@@ -37,6 +37,28 @@ def safe(value):
     return path
 if name in ("apt-get", "dnf", "usermod", "systemctl", "chown", "restorecon"):
     pass
+elif name == "pacman":
+    if os.environ.get("PACMAN_FAIL"):
+        raise SystemExit(1)
+elif name == "virsh":
+    # Stateful libvirt networks: {"name": {"active": bool, "autostart": bool}}.
+    state_file = pathlib.Path(os.environ["NET_STATE"])
+    nets = json.loads(state_file.read_text())
+    action, net = args[2], args[-1]
+    if net not in nets:
+        print(f"error: failed to get network '{net}'", file=sys.stderr)
+        raise SystemExit(1)
+    if action == "net-info":
+        yes = lambda flag: "yes" if flag else "no"
+        print(f"Name:           {net}\nUUID:           0\nActive:         {yes(nets[net]['active'])}\n"
+              f"Persistent:     yes\nAutostart:      {yes(nets[net]['autostart'])}\nBridge:         virbr0")
+    elif action == "net-start":
+        nets[net]["active"] = True
+    elif action == "net-autostart":
+        nets[net]["autostart"] = "--disable" not in args
+    else:
+        raise SystemExit("unexpected virsh action: " + action)
+    state_file.write_text(json.dumps(nets))
 elif name == "chmod":
     safe(args[-1]).chmod(int(args[-2], 8))
 elif name == "mkdir":
@@ -52,6 +74,8 @@ elif name in ("curl", "wget"):
 elif name == "virt-customize":
     if os.environ.get("CUSTOMIZE_FAIL"):
         raise SystemExit(1)
+    with log.open("a") as stream:
+        stream.write(json.dumps({"supermin_kernel": os.environ.get("SUPERMIN_KERNEL")}) + "\n")
     password_arg = args[args.index("--root-password") + 1]
     if password_arg.startswith("file:"):
         password_file = safe(password_arg[5:])
@@ -121,6 +145,7 @@ class SetupHostTests(unittest.TestCase):
             "virt-customize",
             "apt-get",
             "dnf",
+            "pacman",
             "usermod",
             "systemctl",
             "qemu-system-x86_64",
@@ -159,6 +184,26 @@ class SetupHostTests(unittest.TestCase):
         self.env["HOST_BOOT_DIR"] = str(self.boot)
         self.hook = self.root / "postinst.d" / "zz-networking-worm-guestfs-kernel"
         self.env["HOST_KERNEL_POSTINST_DIR"] = str(self.hook.parent)
+        # An empty fixture /usr/lib/modules, so the real host's never counts.
+        self.modules = self.root / "modules"
+        self.modules.mkdir()
+        self.env["HOST_MODULES_DIR"] = str(self.modules)
+        # libvirt's NAT network as Fedora and Ubuntu ship it: active and autostarted.
+        self.net_state = self.root / "networks.json"
+        self.set_networks(default=(True, True))
+        self.env["NET_STATE"] = str(self.net_state)
+        self.marker = self.storage / ".setup-autostarted-network"
+
+    def set_networks(self, **nets):
+        self.net_state.write_text(json.dumps(
+            {name: {"active": active, "autostart": autostart} for name, (active, autostart) in nets.items()}
+        ))
+
+    def networks(self):
+        return json.loads(self.net_state.read_text())
+
+    def virsh_actions(self):
+        return [e["args"][2:] for e in self.events() if e.get("command") == "virsh"]
 
     def run_setup(self, *, sha256=None, extra_env=None, tracing=False):
         env = self.env | (extra_env or {})
@@ -407,13 +452,147 @@ class SetupHostTests(unittest.TestCase):
         self.assertFalse(any(e.get("command") == "curl" for e in self.events()))
 
     def test_unsupported_distribution_fails_before_download_or_install(self):
-        self.os_release.write_text("ID=arch\n")
+        self.os_release.write_text("ID=gentoo\n")
         result = self.run_setup()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Unsupported host distribution", result.stderr)
         self.assertFalse(
             any(e.get("command") in ("curl", "apt-get", "dnf") for e in self.events())
         )
+
+    # CachyOS / Arch (pacman)
+
+    PACMAN_PACKAGES = [
+        "qemu-system-x86", "qemu-img", "libvirt", "libvirt-python", "guestfs-tools",
+        "curl", "podman", "python-matplotlib", "dnsmasq",
+    ]
+
+    def test_cachyos_installs_with_pacman_without_upgrading(self):
+        self.os_release.write_text('ID=cachyos\nID_LIKE=arch\n')
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        pacman = [e for e in self.events() if e.get("command") == "pacman"]
+        self.assertEqual(pacman, [{
+            "command": "pacman", "via_sudo": True,
+            "args": ["-S", "--needed", "--noconfirm", *self.PACMAN_PACKAGES],
+        }])
+        # Never a partial upgrade (-Sy) or a full one (-Syu).
+        for flag in ("-y", "-Sy", "-Syu"):
+            self.assertNotIn(flag, pacman[0]["args"])
+        self.assertFalse(any(e.get("command") in ("apt-get", "dnf") for e in self.events()))
+
+    def test_arch_uses_pacman(self):
+        self.os_release.write_text("ID=arch\n")
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(any(e.get("command") == "pacman" for e in self.events()))
+
+    def test_arch_derivative_is_not_matched_on_id_like(self):
+        self.os_release.write_text('ID=endeavouros\nID_LIKE=arch\n')
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Unsupported host distribution: endeavouros", result.stderr)
+        self.assertFalse(any(e.get("command") in ("pacman", "curl") for e in self.events()))
+
+    def test_pacman_enables_modular_sockets_including_the_network_daemon(self):
+        self.os_release.write_text("ID=cachyos\n")
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn({
+            "command": "systemctl", "via_sudo": True,
+            "args": ["enable", "--now", "virtqemud.socket", "virtnetworkd.socket",
+                     "virtlogd.socket", "virtlockd.socket"],
+        }, self.events())
+
+    def test_pacman_failure_suggests_a_full_upgrade_and_stops(self):
+        self.os_release.write_text("ID=cachyos\n")
+        result = self.run_setup(extra_env={"PACMAN_FAIL": "1"})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("sudo pacman -Syu", result.stderr)
+        self.assertIn("make setup", result.stderr)
+        self.assertFalse(any(e.get("command") in ("systemctl", "curl") for e in self.events()))
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read any file")
+    def test_cachyos_root_only_efi_boot_uses_the_modules_kernel(self):
+        self.os_release.write_text("ID=cachyos\n")
+        self.kernel.chmod(0o000)  # FAT /boot mounted fmask=0077
+        modules_kernel = self.modules / os.uname().release / "vmlinuz"
+        modules_kernel.parent.mkdir()
+        modules_kernel.write_bytes(b"fixture kernel")
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # The EFI partition is never chmodded; supermin is pointed at the modules copy.
+        self.assertFalse(any(
+            e.get("command") == "chmod" and e["args"][-1] == str(self.kernel) for e in self.events()
+        ))
+        self.assertIn({"supermin_kernel": str(modules_kernel)}, self.events())
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read any file")
+    def test_unreadable_kernel_error_names_the_modules_fallback(self):
+        self.os_release.write_text("ID=cachyos\n")
+        self.kernel.chmod(0o000)
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"{self.modules}/{os.uname().release}/vmlinuz", result.stderr)
+
+    def test_readable_boot_kernel_sets_no_supermin_override(self):
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn({"supermin_kernel": None}, self.events())
+
+    # Provisioning network (every distro)
+
+    def test_active_autostarted_network_is_left_alone(self):
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.virsh_actions(), [["net-info", "default"]])
+        self.assertFalse(self.marker.exists())
+
+    def test_inactive_network_is_started_and_autostarted_with_a_marker(self):
+        self.os_release.write_text("ID=cachyos\n")
+        self.set_networks(default=(False, False))
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.virsh_actions(), [
+            ["net-info", "default"], ["net-start", "default"], ["net-autostart", "default"],
+        ])
+        self.assertTrue(all(e["via_sudo"] for e in self.events() if e.get("command") == "virsh"))
+        self.assertEqual(self.networks(), {"default": {"active": True, "autostart": True}})
+        self.assertEqual(self.marker.read_text().strip(), "default")
+
+    def test_active_network_without_autostart_only_gets_autostart(self):
+        self.set_networks(default=(True, False))
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.virsh_actions(), [["net-info", "default"], ["net-autostart", "default"]])
+        self.assertEqual(self.marker.read_text().strip(), "default")
+
+    def test_undefined_network_fails_with_its_name_and_is_never_defined(self):
+        self.set_networks(other=(True, True))
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("'default'", result.stderr)
+        self.assertIn("docs/host-setup.md", result.stderr)
+        self.assertEqual(self.virsh_actions(), [["net-info", "default"]])
+        self.assertFalse(self.base.exists())
+
+    def test_configured_provisioning_network_name_is_used(self):
+        with self.config.open("a") as stream:
+            stream.write('\nprovisioning_network = "lab-nat"\n')
+        self.set_networks(**{"lab-nat": (False, True)})
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.virsh_actions(), [["net-info", "lab-nat"], ["net-start", "lab-nat"]])
+        self.assertFalse(self.marker.exists())
+
+    def test_network_is_ensured_when_the_verified_image_already_exists(self):
+        self.base.write_bytes(b"already customized")
+        Path(str(self.base) + ".sha256").write_text(hashlib.sha256(self.base.read_bytes()).hexdigest())
+        self.set_networks(default=(False, False))
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.networks(), {"default": {"active": True, "autostart": True}})
+        self.assertTrue(self.marker.is_file())
 
     def test_checksum_mismatch_prevents_customization_and_publication(self):
         result = self.run_setup(sha256="0" * 64)

@@ -221,6 +221,15 @@ networks = [{{ name = "net1", ip = "10.0.99.10" }}]
             exit_code = start_network.main(["--topology", "flat"])
             self.assertEqual(exit_code, 3)
 
+    @patch("containment.host.preflight.apply_guestfs_env")
+    @patch("containment.start_network.verify_isolation")
+    def test_start_network_points_libguestfs_at_a_readable_kernel(self, mock_verify, mock_env):
+        mock_verify.return_value = {"overall_passed": False, "summary": []}
+        from containment import start_network
+        with patch("sys.stderr"):
+            start_network.main(["--topology", "flat"])
+        mock_env.assert_called_once_with()
+
 
 if __name__ == "__main__":
     unittest.main()

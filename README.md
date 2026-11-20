@@ -25,8 +25,9 @@ message between cooperating experiment nodes. No code is transferred and nothing
 
 ### Prerequisites
 
-- A Linux host running Fedora or Ubuntu 24.04+ (or a derivative), with hardware
-  virtualisation (`/dev/kvm`).
+- A Linux host running Fedora, Ubuntu 24.04+ (or a derivative), or CachyOS/Arch
+  (experimental), with hardware virtualisation (`/dev/kvm`). What setup changes on each, and how
+  to port it to another distribution, is in [docs/host-setup.md](docs/host-setup.md).
 - Run everything as your normal user from the repository root, **not** as root. `make setup`
   asks for `sudo` when it needs it.
 - `make setup` installs everything else:
@@ -71,7 +72,7 @@ make experiment TOPOLOGY=path/to/file.toml  # or a path to a topology TOML
 | `make provision` | Builds the container images, bakes them and the code into the VM disk, and saves the gold snapshot | only via setup |
 | `make clear-experiments` | Deletes every experiment from the library. Lists them and asks first (`YES=1` skips the prompt) | no |
 | `make clean` | Removes the VM, its disks and snapshot, the base image, and the host Podman images. Asks first (`YES=1`). Refuses while results are still on the VM disk (`FORCE=1` discards them) | yes |
-| `make uninstall` | `clean`, then the libvirt units, group membership, the Ubuntu kernel hook and the virtualisation packages | yes |
+| `make uninstall` | `clean`, then the libvirt units, group membership, the Ubuntu kernel hook, the provisioning network's autostart (only if setup turned it on) and the virtualisation packages | yes |
 | `make test` | Unit tests. No VM, containers or sockets | no |
 | `make test-local` | Also the loopback integration tests (real nodes on 127.0.0.1) | no |
 
@@ -158,6 +159,7 @@ The analysis output is described in [docs/analysis.md](docs/analysis.md). To rem
 | [containers/topologies/README.md](containers/topologies/README.md) | Create topologies with the wizard or by hand (full schema) |
 | [infections/CONTRIBUTING.md](infections/CONTRIBUTING.md) | Add a new infection in Python or C |
 | [protocol/CONTRIBUTING.md](protocol/CONTRIBUTING.md) | Add a new message type or node message handling |
+| [docs/host-setup.md](docs/host-setup.md) | See what `make setup` and `make uninstall` change on each Linux distribution, and port setup to a new one |
 | [containment/README.md](containment/README.md) | Host setup, VM configuration and modes, manual operations, troubleshooting |
 | [containers/README.md](containers/README.md) | The node and router images and their runtime security rules |
 | [tests/README.md](tests/README.md) | Run the tests and find the test for an area |

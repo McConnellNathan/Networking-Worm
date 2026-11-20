@@ -164,26 +164,72 @@ def check_kvm_support(dev_path="/dev/kvm"):
     return qemu_path
 
 
-def guestfs_kernel_readable(boot_dir=Path("/boot")):
-    """True when every host kernel image in boot_dir is readable by this user."""
-    kernels = list(Path(boot_dir).glob("vmlinuz-*"))
-    return bool(kernels) and all(os.access(kernel, os.R_OK) for kernel in kernels)
+def _kernel_locations(boot_dir, modules_dir, release):
+    """The /boot kernels and the per-release copy Arch keeps under /usr/lib/modules."""
+    release = release or os.uname().release
+    modules_kernel = Path(modules_dir) / release / "vmlinuz"
+    return sorted(Path(boot_dir).glob("vmlinuz-*")), modules_kernel
 
 
-def check_guestfs_kernel_access(boot_dir=Path("/boot")):
+def _readable_kernels(boot_dir, modules_dir, release):
+    """(every /boot kernel is readable, the readable modules kernel or None)."""
+    boot_kernels, modules_kernel = _kernel_locations(boot_dir, modules_dir, release)
+    boot_ok = bool(boot_kernels) and all(os.access(kernel, os.R_OK) for kernel in boot_kernels)
+    modules_ok = modules_kernel.is_file() and os.access(modules_kernel, os.R_OK)
+    return boot_ok, modules_kernel if modules_ok else None
+
+
+def guestfs_kernel_readable(boot_dir=Path("/boot"), modules_dir=Path("/usr/lib/modules"), release=None):
+    """True when libguestfs, as this user, can read a host kernel.
+
+    Either every kernel in boot_dir is readable, or the running kernel's copy at
+    modules_dir/<release>/vmlinuz is. Arch-based hosts (CachyOS) often mount a
+    root-only FAT EFI partition at /boot, so only the modules copy is readable.
+    """
+    boot_ok, modules_kernel = _readable_kernels(boot_dir, modules_dir, release)
+    return boot_ok or modules_kernel is not None
+
+
+def guestfs_env(boot_dir=Path("/boot"), modules_dir=Path("/usr/lib/modules"), release=None):
+    """Environment that points supermin at the readable modules kernel, or {}.
+
+    Set only when the /boot kernels are missing or unreadable but the modules
+    copy is readable: supermin might otherwise pick an unreadable /boot kernel.
+    """
+    boot_ok, modules_kernel = _readable_kernels(boot_dir, modules_dir, release)
+    if boot_ok or modules_kernel is None:
+        return {}
+    return {"SUPERMIN_KERNEL": str(modules_kernel), "SUPERMIN_MODULES": str(modules_kernel.parent)}
+
+
+def apply_guestfs_env():
+    """Export guestfs_env() into os.environ, once per process.
+
+    Called by the entry points that lead to libguestfs (setup, provisioning,
+    experiments); every child process (virt-customize, virt-copy-out, virt-ls)
+    inherits it.
+    """
+    os.environ.update(guestfs_env())
+
+
+def check_guestfs_kernel_access(boot_dir=Path("/boot"), modules_dir=Path("/usr/lib/modules"), release=None):
     """libguestfs (virt-customize, virt-copy-out) boots the host kernel as this user.
 
-    Ubuntu installs /boot/vmlinuz-* as root-only; host setup makes them readable.
+    It needs either readable /boot/vmlinuz-* kernels or a readable
+    /usr/lib/modules/<running release>/vmlinuz. Ubuntu installs the /boot kernels
+    root-only, and host setup makes them readable; Arch-based hosts may have a
+    root-only EFI /boot but keep a readable modules copy.
     """
-    boot_dir = Path(boot_dir)
-    if not list(boot_dir.glob("vmlinuz-*")):
+    boot_kernels, modules_kernel = _kernel_locations(boot_dir, modules_dir, release)
+    if not boot_kernels and not modules_kernel.is_file():
         raise DependencyError(
-            f"No host kernel (vmlinuz-*) found in '{boot_dir}'; libguestfs needs one."
+            f"No host kernel found: neither vmlinuz-* in '{boot_dir}' nor '{modules_kernel}'; "
+            "libguestfs needs one."
         )
-    if not guestfs_kernel_readable(boot_dir):
+    if not guestfs_kernel_readable(boot_dir, modules_dir, release):
         raise PreflightPermissionError(
-            f"Host kernel images in '{boot_dir}' are not readable by this user, so "
-            "libguestfs cannot provision the VM or copy results out. Run 'make setup'."
+            f"Host kernel images in '{boot_dir}' and '{modules_kernel}' are not readable by "
+            "this user, so libguestfs cannot provision the VM or copy results out. Run 'make setup'."
         )
 
 

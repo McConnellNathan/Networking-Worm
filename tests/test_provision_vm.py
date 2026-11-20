@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from containment import provision_vm
-from containment.host import orchestrator
+from containment.host import orchestrator, preflight
 
 
 class ProvisionVmCliTests(unittest.TestCase):
@@ -24,6 +24,7 @@ class ProvisionVmCliTests(unittest.TestCase):
                 return_value={"message": "Automated guest provisioning complete."},
             )
         )
+        self.guestfs_env = self.enterContext(patch.object(preflight, "apply_guestfs_env"))
 
     def run_cli(self, *args):
         out, err = io.StringIO(), io.StringIO()
@@ -56,6 +57,14 @@ class ProvisionVmCliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.provision.assert_called_once()
         self.assertIn("complete", out)
+
+    def test_points_libguestfs_at_a_readable_kernel_before_provisioning(self):
+        order = []
+        self.guestfs_env.side_effect = lambda: order.append("env")
+        self.provision.side_effect = lambda **_: order.append("provision") or {"message": "done"}
+        code, _, _ = self.run_cli()
+        self.assertEqual(code, 0)
+        self.assertEqual(order, ["env", "provision"])
 
     def test_if_needed_skips_when_gold_snapshot_is_current(self):
         self.state.return_value = ("current", [])
