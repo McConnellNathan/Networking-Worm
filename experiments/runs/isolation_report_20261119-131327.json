@@ -1,0 +1,27 @@
+{
+  "timestamp": "2026-11-19T20:13:27.249643+00:00",
+  "overall_passed": true,
+  "vm_xml": {
+    "passed": true,
+    "error": null,
+    "interface_count": 0,
+    "interfaces": [],
+    "xml_hash": "ad01808358c0d446f10058393c4ed8f307e7e43533c58890f9ab3b770f6fc74b"
+  },
+  "containers": {
+    "passed": true,
+    "error": null,
+    "topology": "flat"
+  },
+  "host_leakage": {
+    "passed": true,
+    "skipped": true,
+    "reason": "Host leakage check disabled by caller.",
+    "packets_detected": 0
+  },
+  "summary": [
+    "[PASS] Libvirt Domain: 0 virtual NICs attached (hash: ad01808358c0...)",
+    "[PASS] Container Topology 'flat': Internal subnets confirmed, 0 host ports published",
+    "[SKIP] Host Leakage Check: Host leakage check disabled by caller."
+  ]
+}

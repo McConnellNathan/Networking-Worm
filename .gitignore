@@ -251,7 +251,7 @@ hs_err_pid*
 replay_pid*
 
 # Experiment testbed runtime artifacts and logs
-experiments/
+# experiments/
 *.qcow2
 *.qcow2.sha256
 *.provisioned
