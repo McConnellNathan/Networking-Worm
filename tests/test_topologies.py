@@ -56,28 +56,28 @@ class TopologyLoadingTests(unittest.TestCase):
         net = topo["networks"]["flat-net"]
         self.assertEqual(net["subnet"], "10.0.1.0/24")
         self.assertTrue(net["internal"])
-        self.assertEqual(len(topo["nodes"]), 4)
+        self.assertEqual(len(topo["nodes"]), 50)
 
     def test_load_segmented_topology(self):
         topo = load_topology("segmented")
         self.assertEqual(topo["topology"]["name"], "segmented")
         self.assertIn("net-a", topo["networks"])
         self.assertIn("net-b", topo["networks"])
-        self.assertEqual(len(topo["nodes"]), 4)
+        self.assertEqual(len(topo["nodes"]), 50)
         self.assertIn("router", topo)
         self.assertEqual(topo["router"]["name"], "boundary-router")
         self.assertEqual(len(topo["router"]["interfaces"]), 2)
 
     def test_load_advanced_topologies(self):
         expected_counts = {
-            "dmz": {"networks": 3, "nodes": 7, "routers": 2},
-            "star": {"networks": 4, "nodes": 8, "routers": 1},
-            "chain": {"networks": 4, "nodes": 8, "routers": 3},
-            "diode": {"networks": 2, "nodes": 4, "routers": 1},
-            "ring": {"networks": 4, "nodes": 8, "routers": 4},
-            "enterprise": {"networks": 5, "nodes": 14, "routers": 2},
-            "purdue": {"networks": 4, "nodes": 10, "routers": 3},
-            "random_mesh": {"networks": 6, "nodes": 20, "routers": 5},
+            "dmz": {"networks": 3, "nodes": 54, "routers": 2},
+            "star": {"networks": 4, "nodes": 56, "routers": 1},
+            "chain": {"networks": 4, "nodes": 52, "routers": 3},
+            "diode": {"networks": 2, "nodes": 50, "routers": 1},
+            "ring": {"networks": 4, "nodes": 52, "routers": 4},
+            "enterprise": {"networks": 5, "nodes": 60, "routers": 2},
+            "purdue": {"networks": 4, "nodes": 56, "routers": 3},
+            "random_mesh": {"networks": 6, "nodes": 60, "routers": 5},
         }
         for name, expected in expected_counts.items():
             with self.subTest(topology=name):
@@ -135,7 +135,7 @@ class TopologyDiscoveryTests(unittest.TestCase):
         self.assertEqual(names, sorted(names))
         self.assertLessEqual(set(CURRENT_TOPOLOGIES), set(names))
         flat = found[names.index("flat")]
-        self.assertEqual(flat.description, "Baseline four-node unsegmented flat internal network")
+        self.assertEqual(flat.description, "Baseline unsegmented flat internal network with 50 nodes")
         self.assertEqual(flat.path, TOPOLOGIES_DIR / "flat" / "topology.toml")
 
     def test_reports_an_invalid_topology_instead_of_hiding_it(self):
@@ -161,7 +161,7 @@ class CommandGenerationTests(unittest.TestCase):
     def test_flat_start_commands(self):
         topo = load_topology("flat")
         cmds = generate_start_commands(topo)
-        self.assertEqual(len(cmds), 6)  # 1 network + 1 observer + 4 nodes
+        self.assertEqual(len(cmds), 52)  # 1 network + 1 observer + 50 nodes
 
         net_cmd = cmds[0]
         self.assertEqual(net_cmd[:3], ["podman", "network", "create"])
@@ -183,8 +183,8 @@ class CommandGenerationTests(unittest.TestCase):
     def test_segmented_start_commands_include_routes_and_router(self):
         topo = load_topology("segmented")
         cmds = generate_start_commands(topo)
-        # 2 networks + router run + router connect + observer run + observer connect + 4 nodes
-        self.assertEqual(len(cmds), 10)
+        # 2 networks + router run + router connect + observer run + observer connect + 50 nodes
+        self.assertEqual(len(cmds), 56)
 
         net_a_cmd = cmds[0]
         self.assertIn("--route", net_a_cmd)
@@ -221,10 +221,10 @@ class CommandGenerationTests(unittest.TestCase):
 
     def test_stop_commands(self):
         flat_cmds = generate_stop_commands(load_topology("flat"))
-        self.assertEqual(len(flat_cmds), 6)  # 4 rm node + 1 rm observer + 1 rm net
+        self.assertEqual(len(flat_cmds), 52)  # 50 rm node + 1 rm observer + 1 rm net
 
         seg_cmds = generate_stop_commands(load_topology("segmented"))
-        self.assertEqual(len(seg_cmds), 8)  # 4 rm node + 1 rm observer + 1 rm router + 2 rm net
+        self.assertEqual(len(seg_cmds), 54)  # 50 rm node + 1 rm observer + 1 rm router + 2 rm net
 
     def test_advanced_topologies_command_generation_invariants(self):
         advanced_topologies = ("dmz", "star", "chain", "diode", "ring", "enterprise", "purdue", "random_mesh")
@@ -254,13 +254,13 @@ class LifecycleExecutionTests(unittest.TestCase):
             return subprocess.CompletedProcess(cmd, 0, stdout="mock-ok", stderr="")
 
         cmds = start_topology("flat", runner=mock_runner)
-        self.assertEqual(len(cmds), 6)
-        self.assertEqual(len(executed), 6)
+        self.assertEqual(len(cmds), 52)
+        self.assertEqual(len(executed), 52)
 
         executed.clear()
         stop_cmds = stop_topology("flat", runner=mock_runner)
-        self.assertEqual(len(stop_cmds), 6)
-        self.assertEqual(len(executed), 6)
+        self.assertEqual(len(stop_cmds), 52)
+        self.assertEqual(len(executed), 52)
 
     def test_status_with_mock_runner(self):
         def mock_runner(cmd):
@@ -271,7 +271,7 @@ class LifecycleExecutionTests(unittest.TestCase):
         stat_res = status_topology("segmented", runner=mock_runner)
         self.assertEqual(stat_res["topology"], "segmented")
         self.assertTrue(stat_res["networks"]["net-a"])
-        self.assertEqual(stat_res["nodes"]["node-a"], "running")
+        self.assertEqual(stat_res["nodes"]["node-a-1"], "running")
         self.assertEqual(stat_res["router"], "running")
 
 

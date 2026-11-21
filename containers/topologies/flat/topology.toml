@@ -1,55 +1,481 @@
-# Topology: Flat Internal Network
-
 [topology]
 name = "flat"
-description = "Baseline four-node unsegmented flat internal network"
+description = "Baseline unsegmented flat internal network with 50 nodes"
 experiment_id = "default"
-# Messaging: every link is two-way. No link, no connection in either direction.
-links = [["node-a", "node-b"], ["node-b", "node-c"], ["node-c", "node-d"]]
 infection = "flood"
-initial_infected = ["node-a"]
+initial_infected = ["node-1"]
 duration = 60
+join_timeout = 120
+links = [
+    ["node-1", "node-2"],
+    ["node-2", "node-3"],
+    ["node-3", "node-4"],
+    ["node-4", "node-5"],
+    ["node-5", "node-6"],
+    ["node-6", "node-7"],
+    ["node-7", "node-8"],
+    ["node-8", "node-9"],
+    ["node-9", "node-10"],
+    ["node-10", "node-11"],
+    ["node-11", "node-12"],
+    ["node-12", "node-13"],
+    ["node-13", "node-14"],
+    ["node-14", "node-15"],
+    ["node-15", "node-16"],
+    ["node-16", "node-17"],
+    ["node-17", "node-18"],
+    ["node-18", "node-19"],
+    ["node-19", "node-20"],
+    ["node-20", "node-21"],
+    ["node-21", "node-22"],
+    ["node-22", "node-23"],
+    ["node-23", "node-24"],
+    ["node-24", "node-25"],
+    ["node-25", "node-26"],
+    ["node-26", "node-27"],
+    ["node-27", "node-28"],
+    ["node-28", "node-29"],
+    ["node-29", "node-30"],
+    ["node-30", "node-31"],
+    ["node-31", "node-32"],
+    ["node-32", "node-33"],
+    ["node-33", "node-34"],
+    ["node-34", "node-35"],
+    ["node-35", "node-36"],
+    ["node-36", "node-37"],
+    ["node-37", "node-38"],
+    ["node-38", "node-39"],
+    ["node-39", "node-40"],
+    ["node-40", "node-41"],
+    ["node-41", "node-42"],
+    ["node-42", "node-43"],
+    ["node-43", "node-44"],
+    ["node-44", "node-45"],
+    ["node-45", "node-46"],
+    ["node-46", "node-47"],
+    ["node-47", "node-48"],
+    ["node-48", "node-49"],
+    ["node-49", "node-50"],
+    ["node-50", "node-1"],
+    ["node-1", "node-6"],
+    ["node-6", "node-11"],
+    ["node-11", "node-16"],
+    ["node-16", "node-21"],
+    ["node-21", "node-26"],
+    ["node-26", "node-31"],
+    ["node-31", "node-36"],
+    ["node-36", "node-41"],
+    ["node-41", "node-46"],
+    ["node-46", "node-1"],
+    ["node-1", "node-25"],
+    ["node-13", "node-38"],
+]
 
-# Flood infects every node in about 0.5 s and the run ends about 1 s later, so
-# background messages must start well under a second to appear at all
-# (node default: 0.5-2 s).
 [topology.background_messages]
 min_interval = 0.1
 max_interval = 0.4
 
 [networks.flat-net]
 subnet = "10.0.1.0/24"
-gateway = "10.0.1.1"
+gateway = "10.0.1.254"
 internal = true
 
-[nodes.node-a]
+[nodes.node-1]
 image = "experiment-node:latest"
 network = "flat-net"
 ip = "10.0.1.10"
-hostname = "node-a"
-volumes = ["experiment-logs-node-a:/var/log/experiment:Z"]
-environment = { NODE_NAME = "node-a", EXPERIMENT_ID = "default" }
+hostname = "node-1"
+volumes = ["experiment-logs-node-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-1", EXPERIMENT_ID = "default" }
 
-[nodes.node-b]
+[nodes.node-2]
 image = "experiment-node:latest"
 network = "flat-net"
 ip = "10.0.1.11"
-hostname = "node-b"
-volumes = ["experiment-logs-node-b:/var/log/experiment:Z"]
-environment = { NODE_NAME = "node-b", EXPERIMENT_ID = "default" }
+hostname = "node-2"
+volumes = ["experiment-logs-node-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-2", EXPERIMENT_ID = "default" }
 
-[nodes.node-c]
+[nodes.node-3]
 image = "experiment-node:latest"
 network = "flat-net"
 ip = "10.0.1.12"
-hostname = "node-c"
-volumes = ["experiment-logs-node-c:/var/log/experiment:Z"]
-environment = { NODE_NAME = "node-c", EXPERIMENT_ID = "default" }
+hostname = "node-3"
+volumes = ["experiment-logs-node-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-3", EXPERIMENT_ID = "default" }
 
-[nodes.node-d]
+[nodes.node-4]
 image = "experiment-node:latest"
 network = "flat-net"
 ip = "10.0.1.13"
-hostname = "node-d"
-volumes = ["experiment-logs-node-d:/var/log/experiment:Z"]
-environment = { NODE_NAME = "node-d", EXPERIMENT_ID = "default" }
+hostname = "node-4"
+volumes = ["experiment-logs-node-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-4", EXPERIMENT_ID = "default" }
+
+[nodes.node-5]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.14"
+hostname = "node-5"
+volumes = ["experiment-logs-node-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-5", EXPERIMENT_ID = "default" }
+
+[nodes.node-6]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.15"
+hostname = "node-6"
+volumes = ["experiment-logs-node-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-6", EXPERIMENT_ID = "default" }
+
+[nodes.node-7]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.16"
+hostname = "node-7"
+volumes = ["experiment-logs-node-7:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-7", EXPERIMENT_ID = "default" }
+
+[nodes.node-8]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.17"
+hostname = "node-8"
+volumes = ["experiment-logs-node-8:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-8", EXPERIMENT_ID = "default" }
+
+[nodes.node-9]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.18"
+hostname = "node-9"
+volumes = ["experiment-logs-node-9:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-9", EXPERIMENT_ID = "default" }
+
+[nodes.node-10]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.19"
+hostname = "node-10"
+volumes = ["experiment-logs-node-10:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-10", EXPERIMENT_ID = "default" }
+
+[nodes.node-11]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.20"
+hostname = "node-11"
+volumes = ["experiment-logs-node-11:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-11", EXPERIMENT_ID = "default" }
+
+[nodes.node-12]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.21"
+hostname = "node-12"
+volumes = ["experiment-logs-node-12:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-12", EXPERIMENT_ID = "default" }
+
+[nodes.node-13]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.22"
+hostname = "node-13"
+volumes = ["experiment-logs-node-13:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-13", EXPERIMENT_ID = "default" }
+
+[nodes.node-14]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.23"
+hostname = "node-14"
+volumes = ["experiment-logs-node-14:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-14", EXPERIMENT_ID = "default" }
+
+[nodes.node-15]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.24"
+hostname = "node-15"
+volumes = ["experiment-logs-node-15:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-15", EXPERIMENT_ID = "default" }
+
+[nodes.node-16]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.25"
+hostname = "node-16"
+volumes = ["experiment-logs-node-16:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-16", EXPERIMENT_ID = "default" }
+
+[nodes.node-17]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.26"
+hostname = "node-17"
+volumes = ["experiment-logs-node-17:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-17", EXPERIMENT_ID = "default" }
+
+[nodes.node-18]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.27"
+hostname = "node-18"
+volumes = ["experiment-logs-node-18:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-18", EXPERIMENT_ID = "default" }
+
+[nodes.node-19]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.28"
+hostname = "node-19"
+volumes = ["experiment-logs-node-19:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-19", EXPERIMENT_ID = "default" }
+
+[nodes.node-20]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.29"
+hostname = "node-20"
+volumes = ["experiment-logs-node-20:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-20", EXPERIMENT_ID = "default" }
+
+[nodes.node-21]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.30"
+hostname = "node-21"
+volumes = ["experiment-logs-node-21:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-21", EXPERIMENT_ID = "default" }
+
+[nodes.node-22]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.31"
+hostname = "node-22"
+volumes = ["experiment-logs-node-22:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-22", EXPERIMENT_ID = "default" }
+
+[nodes.node-23]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.32"
+hostname = "node-23"
+volumes = ["experiment-logs-node-23:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-23", EXPERIMENT_ID = "default" }
+
+[nodes.node-24]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.33"
+hostname = "node-24"
+volumes = ["experiment-logs-node-24:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-24", EXPERIMENT_ID = "default" }
+
+[nodes.node-25]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.34"
+hostname = "node-25"
+volumes = ["experiment-logs-node-25:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-25", EXPERIMENT_ID = "default" }
+
+[nodes.node-26]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.35"
+hostname = "node-26"
+volumes = ["experiment-logs-node-26:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-26", EXPERIMENT_ID = "default" }
+
+[nodes.node-27]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.36"
+hostname = "node-27"
+volumes = ["experiment-logs-node-27:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-27", EXPERIMENT_ID = "default" }
+
+[nodes.node-28]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.37"
+hostname = "node-28"
+volumes = ["experiment-logs-node-28:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-28", EXPERIMENT_ID = "default" }
+
+[nodes.node-29]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.38"
+hostname = "node-29"
+volumes = ["experiment-logs-node-29:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-29", EXPERIMENT_ID = "default" }
+
+[nodes.node-30]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.39"
+hostname = "node-30"
+volumes = ["experiment-logs-node-30:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-30", EXPERIMENT_ID = "default" }
+
+[nodes.node-31]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.40"
+hostname = "node-31"
+volumes = ["experiment-logs-node-31:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-31", EXPERIMENT_ID = "default" }
+
+[nodes.node-32]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.41"
+hostname = "node-32"
+volumes = ["experiment-logs-node-32:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-32", EXPERIMENT_ID = "default" }
+
+[nodes.node-33]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.42"
+hostname = "node-33"
+volumes = ["experiment-logs-node-33:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-33", EXPERIMENT_ID = "default" }
+
+[nodes.node-34]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.43"
+hostname = "node-34"
+volumes = ["experiment-logs-node-34:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-34", EXPERIMENT_ID = "default" }
+
+[nodes.node-35]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.44"
+hostname = "node-35"
+volumes = ["experiment-logs-node-35:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-35", EXPERIMENT_ID = "default" }
+
+[nodes.node-36]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.45"
+hostname = "node-36"
+volumes = ["experiment-logs-node-36:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-36", EXPERIMENT_ID = "default" }
+
+[nodes.node-37]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.46"
+hostname = "node-37"
+volumes = ["experiment-logs-node-37:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-37", EXPERIMENT_ID = "default" }
+
+[nodes.node-38]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.47"
+hostname = "node-38"
+volumes = ["experiment-logs-node-38:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-38", EXPERIMENT_ID = "default" }
+
+[nodes.node-39]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.48"
+hostname = "node-39"
+volumes = ["experiment-logs-node-39:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-39", EXPERIMENT_ID = "default" }
+
+[nodes.node-40]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.49"
+hostname = "node-40"
+volumes = ["experiment-logs-node-40:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-40", EXPERIMENT_ID = "default" }
+
+[nodes.node-41]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.50"
+hostname = "node-41"
+volumes = ["experiment-logs-node-41:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-41", EXPERIMENT_ID = "default" }
+
+[nodes.node-42]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.51"
+hostname = "node-42"
+volumes = ["experiment-logs-node-42:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-42", EXPERIMENT_ID = "default" }
+
+[nodes.node-43]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.52"
+hostname = "node-43"
+volumes = ["experiment-logs-node-43:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-43", EXPERIMENT_ID = "default" }
+
+[nodes.node-44]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.53"
+hostname = "node-44"
+volumes = ["experiment-logs-node-44:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-44", EXPERIMENT_ID = "default" }
+
+[nodes.node-45]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.54"
+hostname = "node-45"
+volumes = ["experiment-logs-node-45:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-45", EXPERIMENT_ID = "default" }
+
+[nodes.node-46]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.55"
+hostname = "node-46"
+volumes = ["experiment-logs-node-46:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-46", EXPERIMENT_ID = "default" }
+
+[nodes.node-47]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.56"
+hostname = "node-47"
+volumes = ["experiment-logs-node-47:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-47", EXPERIMENT_ID = "default" }
+
+[nodes.node-48]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.57"
+hostname = "node-48"
+volumes = ["experiment-logs-node-48:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-48", EXPERIMENT_ID = "default" }
+
+[nodes.node-49]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.58"
+hostname = "node-49"
+volumes = ["experiment-logs-node-49:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-49", EXPERIMENT_ID = "default" }
+
+[nodes.node-50]
+image = "experiment-node:latest"
+network = "flat-net"
+ip = "10.0.1.59"
+hostname = "node-50"
+volumes = ["experiment-logs-node-50:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-50", EXPERIMENT_ID = "default" }

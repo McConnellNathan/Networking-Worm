@@ -1,23 +1,73 @@
-# Topology: Unidirectional Data Diode Architecture
-# Simulates industrial SCADA / ICS monitoring perimeters:
-# Outbound telemetry from Subnet A (SCADA core) to Subnet B (Enterprise monitor) is permitted,
-# while all inbound connection attempts from Subnet B into Subnet A are strictly blocked.
-
 [topology]
 name = "diode"
 description = "Industrial unidirectional data diode separating protected SCADA core from monitoring network"
 experiment_id = "diode-experiment"
-# Messaging: links across the diode are legal because the SCADA side can dial.
-# Messages then flow only SCADA -> monitoring; monitoring can never dial back.
-# Seeded in the monitoring zone, the infection is contained there. For the
-# other direction, set initial_infected = ["scada-plc-1"]: it reaches all four.
-links = [
-    ["scada-plc-1", "scada-rtu-1"],
-    ["scada-rtu-1", "mon-historian"],
-    ["mon-historian", "mon-analyst"],
-]
 infection = "flood"
-initial_infected = ["mon-analyst"]
+initial_infected = ["mon-analyst-1"]
+duration = 60
+join_timeout = 120
+links = [
+    ["scada-plc-1", "scada-plc-2"],
+    ["scada-plc-2", "scada-plc-3"],
+    ["scada-plc-3", "scada-plc-4"],
+    ["scada-plc-4", "scada-plc-5"],
+    ["scada-plc-5", "scada-plc-6"],
+    ["scada-plc-6", "scada-plc-7"],
+    ["scada-plc-7", "scada-plc-8"],
+    ["scada-plc-8", "scada-plc-9"],
+    ["scada-plc-9", "scada-plc-10"],
+    ["scada-plc-10", "scada-plc-11"],
+    ["scada-plc-11", "scada-plc-12"],
+    ["scada-plc-12", "scada-plc-13"],
+    ["scada-plc-13", "scada-plc-14"],
+    ["scada-plc-14", "scada-plc-15"],
+    ["scada-plc-15", "scada-rtu-1"],
+    ["scada-rtu-1", "scada-rtu-2"],
+    ["scada-rtu-2", "scada-rtu-3"],
+    ["scada-rtu-3", "scada-rtu-4"],
+    ["scada-rtu-4", "scada-rtu-5"],
+    ["scada-rtu-5", "scada-rtu-6"],
+    ["scada-rtu-6", "scada-rtu-7"],
+    ["scada-rtu-7", "scada-rtu-8"],
+    ["scada-rtu-8", "scada-rtu-9"],
+    ["scada-rtu-9", "scada-rtu-10"],
+    ["scada-rtu-10", "scada-plc-1"],
+    ["scada-plc-1", "scada-plc-6"],
+    ["scada-plc-6", "scada-plc-11"],
+    ["scada-plc-11", "scada-rtu-1"],
+    ["scada-rtu-1", "scada-rtu-6"],
+    ["scada-rtu-6", "scada-plc-1"],
+    ["mon-historian-1", "mon-historian-2"],
+    ["mon-historian-2", "mon-historian-3"],
+    ["mon-historian-3", "mon-historian-4"],
+    ["mon-historian-4", "mon-historian-5"],
+    ["mon-historian-5", "mon-analyst-1"],
+    ["mon-analyst-1", "mon-analyst-2"],
+    ["mon-analyst-2", "mon-analyst-3"],
+    ["mon-analyst-3", "mon-analyst-4"],
+    ["mon-analyst-4", "mon-analyst-5"],
+    ["mon-analyst-5", "mon-analyst-6"],
+    ["mon-analyst-6", "mon-analyst-7"],
+    ["mon-analyst-7", "mon-analyst-8"],
+    ["mon-analyst-8", "mon-analyst-9"],
+    ["mon-analyst-9", "mon-analyst-10"],
+    ["mon-analyst-10", "mon-collector-1"],
+    ["mon-collector-1", "mon-collector-2"],
+    ["mon-collector-2", "mon-collector-3"],
+    ["mon-collector-3", "mon-collector-4"],
+    ["mon-collector-4", "mon-collector-5"],
+    ["mon-collector-5", "mon-collector-6"],
+    ["mon-collector-6", "mon-collector-7"],
+    ["mon-collector-7", "mon-collector-8"],
+    ["mon-collector-8", "mon-collector-9"],
+    ["mon-collector-9", "mon-collector-10"],
+    ["mon-collector-10", "mon-historian-1"],
+    ["mon-historian-1", "mon-analyst-1"],
+    ["mon-analyst-1", "mon-analyst-6"],
+    ["mon-analyst-6", "mon-collector-1"],
+    ["mon-collector-1", "mon-collector-6"],
+    ["mon-collector-6", "mon-historian-1"],
+]
 
 [networks.scada-core]
 subnet = "10.0.1.0/24"
@@ -41,7 +91,6 @@ interfaces = [
     { network = "enterprise-mon", ip = "10.0.2.1" },
 ]
 
-# Protected SCADA Zone Nodes (Egress allowed, ingress connection initiation blocked)
 [nodes.scada-plc-1]
 image = "experiment-node:latest"
 network = "scada-core"
@@ -50,27 +99,394 @@ hostname = "scada-plc-1"
 volumes = ["experiment-logs-scada-plc-1:/var/log/experiment:Z"]
 environment = { NODE_NAME = "scada-plc-1", EXPERIMENT_ID = "diode-experiment", ZONE = "protected-scada" }
 
-[nodes.scada-rtu-1]
+[nodes.scada-plc-2]
 image = "experiment-node:latest"
 network = "scada-core"
 ip = "10.0.1.11"
+hostname = "scada-plc-2"
+volumes = ["experiment-logs-scada-plc-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "scada-plc-2", EXPERIMENT_ID = "diode-experiment", ZONE = "protected-scada" }
+
+[nodes.scada-plc-3]
+image = "experiment-node:latest"
+network = "scada-core"
+ip = "10.0.1.12"
+hostname = "scada-plc-3"
+volumes = ["experiment-logs-scada-plc-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "scada-plc-3", EXPERIMENT_ID = "diode-experiment", ZONE = "protected-scada" }
+
+[nodes.scada-plc-4]
+image = "experiment-node:latest"
+network = "scada-core"
+ip = "10.0.1.13"
+hostname = "scada-plc-4"
+volumes = ["experiment-logs-scada-plc-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "scada-plc-4", EXPERIMENT_ID = "diode-experiment", ZONE = "protected-scada" }
+
+[nodes.scada-plc-5]
+image = "experiment-node:latest"
+network = "scada-core"
+ip = "10.0.1.14"
+hostname = "scada-plc-5"
+volumes = ["experiment-logs-scada-plc-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "scada-plc-5", EXPERIMENT_ID = "diode-experiment", ZONE = "protected-scada" }
+
+[nodes.scada-plc-6]
+image = "experiment-node:latest"
+network = "scada-core"
+ip = "10.0.1.15"
+hostname = "scada-plc-6"
+volumes = ["experiment-logs-scada-plc-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "scada-plc-6", EXPERIMENT_ID = "diode-experiment", ZONE = "protected-scada" }
+
+[nodes.scada-plc-7]
+image = "experiment-node:latest"
+network = "scada-core"
+ip = "10.0.1.16"
+hostname = "scada-plc-7"
+volumes = ["experiment-logs-scada-plc-7:/var/log/experiment:Z"]
+environment = { NODE_NAME = "scada-plc-7", EXPERIMENT_ID = "diode-experiment", ZONE = "protected-scada" }
+
+[nodes.scada-plc-8]
+image = "experiment-node:latest"
+network = "scada-core"
+ip = "10.0.1.17"
+hostname = "scada-plc-8"
+volumes = ["experiment-logs-scada-plc-8:/var/log/experiment:Z"]
+environment = { NODE_NAME = "scada-plc-8", EXPERIMENT_ID = "diode-experiment", ZONE = "protected-scada" }
+
+[nodes.scada-plc-9]
+image = "experiment-node:latest"
+network = "scada-core"
+ip = "10.0.1.18"
+hostname = "scada-plc-9"
+volumes = ["experiment-logs-scada-plc-9:/var/log/experiment:Z"]
+environment = { NODE_NAME = "scada-plc-9", EXPERIMENT_ID = "diode-experiment", ZONE = "protected-scada" }
+
+[nodes.scada-plc-10]
+image = "experiment-node:latest"
+network = "scada-core"
+ip = "10.0.1.19"
+hostname = "scada-plc-10"
+volumes = ["experiment-logs-scada-plc-10:/var/log/experiment:Z"]
+environment = { NODE_NAME = "scada-plc-10", EXPERIMENT_ID = "diode-experiment", ZONE = "protected-scada" }
+
+[nodes.scada-plc-11]
+image = "experiment-node:latest"
+network = "scada-core"
+ip = "10.0.1.20"
+hostname = "scada-plc-11"
+volumes = ["experiment-logs-scada-plc-11:/var/log/experiment:Z"]
+environment = { NODE_NAME = "scada-plc-11", EXPERIMENT_ID = "diode-experiment", ZONE = "protected-scada" }
+
+[nodes.scada-plc-12]
+image = "experiment-node:latest"
+network = "scada-core"
+ip = "10.0.1.21"
+hostname = "scada-plc-12"
+volumes = ["experiment-logs-scada-plc-12:/var/log/experiment:Z"]
+environment = { NODE_NAME = "scada-plc-12", EXPERIMENT_ID = "diode-experiment", ZONE = "protected-scada" }
+
+[nodes.scada-plc-13]
+image = "experiment-node:latest"
+network = "scada-core"
+ip = "10.0.1.22"
+hostname = "scada-plc-13"
+volumes = ["experiment-logs-scada-plc-13:/var/log/experiment:Z"]
+environment = { NODE_NAME = "scada-plc-13", EXPERIMENT_ID = "diode-experiment", ZONE = "protected-scada" }
+
+[nodes.scada-plc-14]
+image = "experiment-node:latest"
+network = "scada-core"
+ip = "10.0.1.23"
+hostname = "scada-plc-14"
+volumes = ["experiment-logs-scada-plc-14:/var/log/experiment:Z"]
+environment = { NODE_NAME = "scada-plc-14", EXPERIMENT_ID = "diode-experiment", ZONE = "protected-scada" }
+
+[nodes.scada-plc-15]
+image = "experiment-node:latest"
+network = "scada-core"
+ip = "10.0.1.24"
+hostname = "scada-plc-15"
+volumes = ["experiment-logs-scada-plc-15:/var/log/experiment:Z"]
+environment = { NODE_NAME = "scada-plc-15", EXPERIMENT_ID = "diode-experiment", ZONE = "protected-scada" }
+
+[nodes.scada-rtu-1]
+image = "experiment-node:latest"
+network = "scada-core"
+ip = "10.0.1.25"
 hostname = "scada-rtu-1"
 volumes = ["experiment-logs-scada-rtu-1:/var/log/experiment:Z"]
 environment = { NODE_NAME = "scada-rtu-1", EXPERIMENT_ID = "diode-experiment", ZONE = "protected-scada" }
 
-# Monitoring Zone Nodes (Telemetry receivers / historians)
-[nodes.mon-historian]
+[nodes.scada-rtu-2]
+image = "experiment-node:latest"
+network = "scada-core"
+ip = "10.0.1.26"
+hostname = "scada-rtu-2"
+volumes = ["experiment-logs-scada-rtu-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "scada-rtu-2", EXPERIMENT_ID = "diode-experiment", ZONE = "protected-scada" }
+
+[nodes.scada-rtu-3]
+image = "experiment-node:latest"
+network = "scada-core"
+ip = "10.0.1.27"
+hostname = "scada-rtu-3"
+volumes = ["experiment-logs-scada-rtu-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "scada-rtu-3", EXPERIMENT_ID = "diode-experiment", ZONE = "protected-scada" }
+
+[nodes.scada-rtu-4]
+image = "experiment-node:latest"
+network = "scada-core"
+ip = "10.0.1.28"
+hostname = "scada-rtu-4"
+volumes = ["experiment-logs-scada-rtu-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "scada-rtu-4", EXPERIMENT_ID = "diode-experiment", ZONE = "protected-scada" }
+
+[nodes.scada-rtu-5]
+image = "experiment-node:latest"
+network = "scada-core"
+ip = "10.0.1.29"
+hostname = "scada-rtu-5"
+volumes = ["experiment-logs-scada-rtu-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "scada-rtu-5", EXPERIMENT_ID = "diode-experiment", ZONE = "protected-scada" }
+
+[nodes.scada-rtu-6]
+image = "experiment-node:latest"
+network = "scada-core"
+ip = "10.0.1.30"
+hostname = "scada-rtu-6"
+volumes = ["experiment-logs-scada-rtu-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "scada-rtu-6", EXPERIMENT_ID = "diode-experiment", ZONE = "protected-scada" }
+
+[nodes.scada-rtu-7]
+image = "experiment-node:latest"
+network = "scada-core"
+ip = "10.0.1.31"
+hostname = "scada-rtu-7"
+volumes = ["experiment-logs-scada-rtu-7:/var/log/experiment:Z"]
+environment = { NODE_NAME = "scada-rtu-7", EXPERIMENT_ID = "diode-experiment", ZONE = "protected-scada" }
+
+[nodes.scada-rtu-8]
+image = "experiment-node:latest"
+network = "scada-core"
+ip = "10.0.1.32"
+hostname = "scada-rtu-8"
+volumes = ["experiment-logs-scada-rtu-8:/var/log/experiment:Z"]
+environment = { NODE_NAME = "scada-rtu-8", EXPERIMENT_ID = "diode-experiment", ZONE = "protected-scada" }
+
+[nodes.scada-rtu-9]
+image = "experiment-node:latest"
+network = "scada-core"
+ip = "10.0.1.33"
+hostname = "scada-rtu-9"
+volumes = ["experiment-logs-scada-rtu-9:/var/log/experiment:Z"]
+environment = { NODE_NAME = "scada-rtu-9", EXPERIMENT_ID = "diode-experiment", ZONE = "protected-scada" }
+
+[nodes.scada-rtu-10]
+image = "experiment-node:latest"
+network = "scada-core"
+ip = "10.0.1.34"
+hostname = "scada-rtu-10"
+volumes = ["experiment-logs-scada-rtu-10:/var/log/experiment:Z"]
+environment = { NODE_NAME = "scada-rtu-10", EXPERIMENT_ID = "diode-experiment", ZONE = "protected-scada" }
+
+[nodes.mon-historian-1]
 image = "experiment-node:latest"
 network = "enterprise-mon"
 ip = "10.0.2.10"
-hostname = "mon-historian"
-volumes = ["experiment-logs-mon-historian:/var/log/experiment:Z"]
-environment = { NODE_NAME = "mon-historian", EXPERIMENT_ID = "diode-experiment", ZONE = "enterprise-mon" }
+hostname = "mon-historian-1"
+volumes = ["experiment-logs-mon-historian-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mon-historian-1", EXPERIMENT_ID = "diode-experiment", ZONE = "enterprise-mon" }
 
-[nodes.mon-analyst]
+[nodes.mon-historian-2]
 image = "experiment-node:latest"
 network = "enterprise-mon"
 ip = "10.0.2.11"
-hostname = "mon-analyst"
-volumes = ["experiment-logs-mon-analyst:/var/log/experiment:Z"]
-environment = { NODE_NAME = "mon-analyst", EXPERIMENT_ID = "diode-experiment", ZONE = "enterprise-mon" }
+hostname = "mon-historian-2"
+volumes = ["experiment-logs-mon-historian-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mon-historian-2", EXPERIMENT_ID = "diode-experiment", ZONE = "enterprise-mon" }
+
+[nodes.mon-historian-3]
+image = "experiment-node:latest"
+network = "enterprise-mon"
+ip = "10.0.2.12"
+hostname = "mon-historian-3"
+volumes = ["experiment-logs-mon-historian-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mon-historian-3", EXPERIMENT_ID = "diode-experiment", ZONE = "enterprise-mon" }
+
+[nodes.mon-historian-4]
+image = "experiment-node:latest"
+network = "enterprise-mon"
+ip = "10.0.2.13"
+hostname = "mon-historian-4"
+volumes = ["experiment-logs-mon-historian-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mon-historian-4", EXPERIMENT_ID = "diode-experiment", ZONE = "enterprise-mon" }
+
+[nodes.mon-historian-5]
+image = "experiment-node:latest"
+network = "enterprise-mon"
+ip = "10.0.2.14"
+hostname = "mon-historian-5"
+volumes = ["experiment-logs-mon-historian-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mon-historian-5", EXPERIMENT_ID = "diode-experiment", ZONE = "enterprise-mon" }
+
+[nodes.mon-analyst-1]
+image = "experiment-node:latest"
+network = "enterprise-mon"
+ip = "10.0.2.15"
+hostname = "mon-analyst-1"
+volumes = ["experiment-logs-mon-analyst-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mon-analyst-1", EXPERIMENT_ID = "diode-experiment", ZONE = "enterprise-mon" }
+
+[nodes.mon-analyst-2]
+image = "experiment-node:latest"
+network = "enterprise-mon"
+ip = "10.0.2.16"
+hostname = "mon-analyst-2"
+volumes = ["experiment-logs-mon-analyst-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mon-analyst-2", EXPERIMENT_ID = "diode-experiment", ZONE = "enterprise-mon" }
+
+[nodes.mon-analyst-3]
+image = "experiment-node:latest"
+network = "enterprise-mon"
+ip = "10.0.2.17"
+hostname = "mon-analyst-3"
+volumes = ["experiment-logs-mon-analyst-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mon-analyst-3", EXPERIMENT_ID = "diode-experiment", ZONE = "enterprise-mon" }
+
+[nodes.mon-analyst-4]
+image = "experiment-node:latest"
+network = "enterprise-mon"
+ip = "10.0.2.18"
+hostname = "mon-analyst-4"
+volumes = ["experiment-logs-mon-analyst-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mon-analyst-4", EXPERIMENT_ID = "diode-experiment", ZONE = "enterprise-mon" }
+
+[nodes.mon-analyst-5]
+image = "experiment-node:latest"
+network = "enterprise-mon"
+ip = "10.0.2.19"
+hostname = "mon-analyst-5"
+volumes = ["experiment-logs-mon-analyst-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mon-analyst-5", EXPERIMENT_ID = "diode-experiment", ZONE = "enterprise-mon" }
+
+[nodes.mon-analyst-6]
+image = "experiment-node:latest"
+network = "enterprise-mon"
+ip = "10.0.2.20"
+hostname = "mon-analyst-6"
+volumes = ["experiment-logs-mon-analyst-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mon-analyst-6", EXPERIMENT_ID = "diode-experiment", ZONE = "enterprise-mon" }
+
+[nodes.mon-analyst-7]
+image = "experiment-node:latest"
+network = "enterprise-mon"
+ip = "10.0.2.21"
+hostname = "mon-analyst-7"
+volumes = ["experiment-logs-mon-analyst-7:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mon-analyst-7", EXPERIMENT_ID = "diode-experiment", ZONE = "enterprise-mon" }
+
+[nodes.mon-analyst-8]
+image = "experiment-node:latest"
+network = "enterprise-mon"
+ip = "10.0.2.22"
+hostname = "mon-analyst-8"
+volumes = ["experiment-logs-mon-analyst-8:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mon-analyst-8", EXPERIMENT_ID = "diode-experiment", ZONE = "enterprise-mon" }
+
+[nodes.mon-analyst-9]
+image = "experiment-node:latest"
+network = "enterprise-mon"
+ip = "10.0.2.23"
+hostname = "mon-analyst-9"
+volumes = ["experiment-logs-mon-analyst-9:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mon-analyst-9", EXPERIMENT_ID = "diode-experiment", ZONE = "enterprise-mon" }
+
+[nodes.mon-analyst-10]
+image = "experiment-node:latest"
+network = "enterprise-mon"
+ip = "10.0.2.24"
+hostname = "mon-analyst-10"
+volumes = ["experiment-logs-mon-analyst-10:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mon-analyst-10", EXPERIMENT_ID = "diode-experiment", ZONE = "enterprise-mon" }
+
+[nodes.mon-collector-1]
+image = "experiment-node:latest"
+network = "enterprise-mon"
+ip = "10.0.2.25"
+hostname = "mon-collector-1"
+volumes = ["experiment-logs-mon-collector-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mon-collector-1", EXPERIMENT_ID = "diode-experiment", ZONE = "enterprise-mon" }
+
+[nodes.mon-collector-2]
+image = "experiment-node:latest"
+network = "enterprise-mon"
+ip = "10.0.2.26"
+hostname = "mon-collector-2"
+volumes = ["experiment-logs-mon-collector-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mon-collector-2", EXPERIMENT_ID = "diode-experiment", ZONE = "enterprise-mon" }
+
+[nodes.mon-collector-3]
+image = "experiment-node:latest"
+network = "enterprise-mon"
+ip = "10.0.2.27"
+hostname = "mon-collector-3"
+volumes = ["experiment-logs-mon-collector-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mon-collector-3", EXPERIMENT_ID = "diode-experiment", ZONE = "enterprise-mon" }
+
+[nodes.mon-collector-4]
+image = "experiment-node:latest"
+network = "enterprise-mon"
+ip = "10.0.2.28"
+hostname = "mon-collector-4"
+volumes = ["experiment-logs-mon-collector-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mon-collector-4", EXPERIMENT_ID = "diode-experiment", ZONE = "enterprise-mon" }
+
+[nodes.mon-collector-5]
+image = "experiment-node:latest"
+network = "enterprise-mon"
+ip = "10.0.2.29"
+hostname = "mon-collector-5"
+volumes = ["experiment-logs-mon-collector-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mon-collector-5", EXPERIMENT_ID = "diode-experiment", ZONE = "enterprise-mon" }
+
+[nodes.mon-collector-6]
+image = "experiment-node:latest"
+network = "enterprise-mon"
+ip = "10.0.2.30"
+hostname = "mon-collector-6"
+volumes = ["experiment-logs-mon-collector-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mon-collector-6", EXPERIMENT_ID = "diode-experiment", ZONE = "enterprise-mon" }
+
+[nodes.mon-collector-7]
+image = "experiment-node:latest"
+network = "enterprise-mon"
+ip = "10.0.2.31"
+hostname = "mon-collector-7"
+volumes = ["experiment-logs-mon-collector-7:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mon-collector-7", EXPERIMENT_ID = "diode-experiment", ZONE = "enterprise-mon" }
+
+[nodes.mon-collector-8]
+image = "experiment-node:latest"
+network = "enterprise-mon"
+ip = "10.0.2.32"
+hostname = "mon-collector-8"
+volumes = ["experiment-logs-mon-collector-8:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mon-collector-8", EXPERIMENT_ID = "diode-experiment", ZONE = "enterprise-mon" }
+
+[nodes.mon-collector-9]
+image = "experiment-node:latest"
+network = "enterprise-mon"
+ip = "10.0.2.33"
+hostname = "mon-collector-9"
+volumes = ["experiment-logs-mon-collector-9:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mon-collector-9", EXPERIMENT_ID = "diode-experiment", ZONE = "enterprise-mon" }
+
+[nodes.mon-collector-10]
+image = "experiment-node:latest"
+network = "enterprise-mon"
+ip = "10.0.2.34"
+hostname = "mon-collector-10"
+volumes = ["experiment-logs-mon-collector-10:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mon-collector-10", EXPERIMENT_ID = "diode-experiment", ZONE = "enterprise-mon" }
