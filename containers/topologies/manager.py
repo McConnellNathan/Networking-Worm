@@ -107,6 +107,23 @@ def get_port(topo):
     return port
 
 
+def discovery_enabled(topo):
+    """Whether nodes run a target-discovery infection that may reach any node.
+
+    Opt-in via ``[topology] discovery = true``. When on, every node is told
+    every other node as a scan candidate and admits every other node's
+    identity, so an infection finds victims by address instead of by a declared
+    link. Links stay as the declared, visual graph and still drive background
+    messages. The router firewall modes remain the only boundary between
+    segments, so whether a discovered victim is actually reachable is decided by
+    routing and the firewall -- which is exactly what the experiment measures.
+    """
+    value = _setting(topo, "discovery", False)
+    if not isinstance(value, bool):
+        raise ValueError("[topology] discovery must be true or false")
+    return value
+
+
 def background_messages(topo):
     """Return the topology's background-message override, or None for node defaults.
 
@@ -473,6 +490,7 @@ def validate_topology(data):
         raise ValueError(
             f"unknown infection '{infection}'; available: {', '.join(INFECTION_NAMES)}"
         )
+    discovery_enabled(data)  # validate the opt-in flag's type
     return data
 
 
@@ -569,6 +587,17 @@ def _node_arguments(topo, node_name):
     ]
     for linked in linked_nodes(topo, node_name):
         arguments.extend(["--peer", f"{nodes[linked]['ip']}:{port}", "--allow-node-id", linked])
+    if discovery_enabled(topo):
+        # Segmentation, not a declared link, is the only boundary: offer every
+        # other node as a scan candidate and admit every other identity. The
+        # node admits a set, so repeating a linked id here is harmless.
+        for other in nodes:
+            if other == node_name:
+                continue
+            arguments.extend([
+                "--scan-candidate", f"{nodes[other]['ip']}:{port}",
+                "--allow-node-id", other,
+            ])
     if node_name in _setting(topo, "initial_infected", []):
         arguments.append("--initially-infected")
     background = background_messages(topo)

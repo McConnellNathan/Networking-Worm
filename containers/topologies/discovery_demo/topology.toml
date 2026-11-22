@@ -1,0 +1,78 @@
+# Topology: Discovery Demo -- target discovery across a firewall boundary
+#
+# A two-subnet segmented network whose infection finds victims by scanning
+# addresses instead of by following declared links. With `discovery = true`,
+# every node may probe every other node; whether a cross-segment probe lands is
+# decided by routing and the router firewall, not by the link list. The links
+# below are kept only as the declared, visual graph and to carry background
+# messages.
+#
+# As written (firewall_mode = "filter", port 5000 allowed) the scan worm
+# crosses the boundary and infects both segments. Change the router's
+# firewall_mode to "drop" (or remove 5000 from allowed_ports) and the same worm
+# is contained to net-a -- that contrast is the experiment.
+
+[topology]
+name = "discovery_demo"
+description = "Segmented network where a C scan worm discovers victims across the firewall"
+experiment_id = "default"
+links = [["node-a", "node-b"], ["node-b", "node-c"], ["node-c", "node-d"]]
+infection = "scan-c"
+discovery = true
+initial_infected = ["node-a"]
+duration = 60
+
+[networks.net-a]
+subnet = "10.0.1.0/24"
+gateway = "10.0.1.254"
+routes = ["10.0.2.0/24,10.0.1.1"]
+internal = true
+
+[networks.net-b]
+subnet = "10.0.2.0/24"
+gateway = "10.0.2.254"
+routes = ["10.0.1.0/24,10.0.2.1"]
+internal = true
+
+[nodes.node-a]
+image = "experiment-node:latest"
+network = "net-a"
+ip = "10.0.1.10"
+hostname = "node-a"
+volumes = ["experiment-logs-node-a:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-a", EXPERIMENT_ID = "default" }
+
+[nodes.node-b]
+image = "experiment-node:latest"
+network = "net-a"
+ip = "10.0.1.11"
+hostname = "node-b"
+volumes = ["experiment-logs-node-b:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-b", EXPERIMENT_ID = "default" }
+
+[nodes.node-c]
+image = "experiment-node:latest"
+network = "net-b"
+ip = "10.0.2.10"
+hostname = "node-c"
+volumes = ["experiment-logs-node-c:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-c", EXPERIMENT_ID = "default" }
+
+[nodes.node-d]
+image = "experiment-node:latest"
+network = "net-b"
+ip = "10.0.2.11"
+hostname = "node-d"
+volumes = ["experiment-logs-node-d:/var/log/experiment:Z"]
+environment = { NODE_NAME = "node-d", EXPERIMENT_ID = "default" }
+
+[router]
+name = "boundary-router"
+image = "boundary-router:latest"
+firewall_mode = "filter"
+allowed_ports = [8080, 5000]
+volumes = ["experiment-logs-router:/var/log/experiment:Z"]
+interfaces = [
+    { network = "net-a", ip = "10.0.1.1" },
+    { network = "net-b", ip = "10.0.2.1" },
+]

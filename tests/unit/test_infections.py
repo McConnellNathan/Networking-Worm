@@ -32,7 +32,7 @@ def stand_in(tmp_path, body):
 
 def test_registry_loads_known_names_and_rejects_everything_else():
     import infections
-    assert set(infections.NAMES) == {'none', 'flood', 'flood-c'}
+    assert set(infections.NAMES) == {'none', 'flood', 'flood-c', 'scan-c'}
     for name in infections.NAMES:
         assert callable(infections.load(name).on_infected)
     for bad in ('nope', '../flood', 'os.system', '', None):
@@ -134,6 +134,87 @@ def test_c_reference_infection_floods_its_links(tmp_path):
     node = FakeNode(['b', 'c'])
     ProcessInfection([str(binary)]).on_infected(node)
     assert node.sent == ['b', 'c']
+
+
+# --- discovery infections ---------------------------------------------------
+
+class FakeDiscoveryNode:
+    """Just the part of a node a discovery infection may use."""
+
+    node_id = 'me'
+
+    def __init__(self, candidates):
+        self.scan_candidates = tuple(candidates)
+        self.infected = []
+
+    def infect_endpoint(self, host, port):
+        self.infected.append((host, port))
+        return 'peer'
+
+
+def test_discovery_infection_offers_candidates_and_obeys_infect_endpoint(tmp_path):
+    from infections.discovery import DiscoveryInfection
+    received = tmp_path / 'received.txt'
+    command = stand_in(tmp_path, f'''
+        import sys
+        lines = [line.strip() for line in sys.stdin]
+        open({str(received)!r}, 'w').write('|'.join(lines))
+        for line in lines:
+            if line.startswith('candidate '):
+                _, ip, port = line.split()
+                print(f'infect {{ip}} {{port}}', flush=True)
+    ''')
+    node = FakeDiscoveryNode([('127.0.0.1', 5001), ('127.0.0.1', 5002)])
+    DiscoveryInfection(command).on_infected(node)
+    assert received.read_text() == (
+        'infected|candidate 127.0.0.1 5001|candidate 127.0.0.1 5002|go'
+    )
+    assert node.infected == [('127.0.0.1', 5001), ('127.0.0.1', 5002)]
+
+
+def test_discovery_infection_only_infects_offered_candidates(tmp_path, caplog):
+    from infections.discovery import DiscoveryInfection
+    command = stand_in(tmp_path, '''
+        print('infect 10.9.9.9 5001')       # never offered as a candidate
+        print('rm -rf /')                    # not an infect line
+        print('infect 127.0.0.1 notaport')   # unparseable port
+        print('infect 127.0.0.1 5001')       # the one real candidate
+    ''')
+    node = FakeDiscoveryNode([('127.0.0.1', 5001)])
+    with caplog.at_level('WARNING'):
+        DiscoveryInfection(command).on_infected(node)
+    assert node.infected == [('127.0.0.1', 5001)]
+    assert '10.9.9.9' in caplog.text
+
+
+def test_c_scan_infection_connect_scans_and_reports_only_open_ports(tmp_path):
+    """Compile the shipped C scanner; it must infect open ports and skip closed."""
+    import shutil
+    import socket
+    import subprocess
+    from pathlib import Path
+    from infections.discovery import DiscoveryInfection
+    compiler = shutil.which('cc') or shutil.which('gcc')
+    if compiler is None:
+        pytest.skip('no C compiler on this machine')
+    source = Path(__file__).resolve().parents[2] / 'infections' / 'scan.c'
+    binary = tmp_path / 'scan'
+    subprocess.run(
+        [compiler, '-O2', '-Wall', '-Werror', '-o', str(binary), str(source)], check=True
+    )
+    listener = socket.create_server(('127.0.0.1', 0))
+    open_port = listener.getsockname()[1]
+    spare = socket.socket()
+    spare.bind(('127.0.0.1', 0))
+    closed_port = spare.getsockname()[1]
+    spare.close()  # now nothing listens there
+    node = FakeDiscoveryNode([('127.0.0.1', open_port), ('127.0.0.1', closed_port)])
+    try:
+        DiscoveryInfection([str(binary)]).on_infected(node)
+    finally:
+        listener.close()
+    assert ('127.0.0.1', open_port) in node.infected
+    assert ('127.0.0.1', closed_port) not in node.infected
 
 
 # --- the node side ---------------------------------------------------------

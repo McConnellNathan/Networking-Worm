@@ -29,6 +29,7 @@ from containers.topologies.manager import (
     start_topology,
     status_topology,
     stop_topology,
+    validate_topology,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -243,6 +244,46 @@ class CommandGenerationTests(unittest.TestCase):
                     self.assertNotIn("-p", cmd)
                     if cmd[:3] == ["podman", "network", "create"]:
                         self.assertIn("--internal", cmd)
+
+
+class DiscoveryTopologyTests(unittest.TestCase):
+    """Opt-in `discovery` rewires admission and scan candidates, nothing else."""
+
+    def _node_runs(self, name):
+        runs = [
+            c for c in generate_start_commands(load_topology(name))
+            if c[:2] == ["podman", "run"] and "node.py" in " ".join(c)
+        ]
+        return {c[c.index("--name") + 1]: c for c in runs}
+
+    @staticmethod
+    def _values(cmd, flag):
+        return {cmd[i + 1] for i, word in enumerate(cmd) if word == flag}
+
+    def test_discovery_off_passes_no_scan_candidates(self):
+        # The default link-based topologies are untouched by the feature.
+        for name in ("flat", "segmented"):
+            for cmd in self._node_runs(name).values():
+                self.assertNotIn("--scan-candidate", cmd)
+
+    def test_discovery_on_offers_and_admits_every_other_node(self):
+        nodes = self._node_runs("discovery_demo")
+        self.assertEqual(set(nodes), {"node-a", "node-b", "node-c", "node-d"})
+        ips = {name: cmd[cmd.index("--host") + 1] for name, cmd in nodes.items()}
+        for name, cmd in nodes.items():
+            others = set(nodes) - {name}
+            candidate_ips = {c.rsplit(":", 1)[0] for c in self._values(cmd, "--scan-candidate")}
+            admitted = self._values(cmd, "--allow-node-id")
+            self.assertEqual(candidate_ips, {ips[o] for o in others})
+            self.assertTrue(others.issubset(admitted))
+            self.assertNotIn(name, admitted)  # never targets or admits itself
+            self.assertIn("scan-c", cmd)  # the discovery infection is selected
+
+    def test_discovery_flag_must_be_boolean(self):
+        topo = load_topology("flat")
+        topo["topology"]["discovery"] = "yes"
+        with self.assertRaises(ValueError):
+            validate_topology(topo)
 
 
 class LifecycleExecutionTests(unittest.TestCase):

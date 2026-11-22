@@ -12,6 +12,7 @@ To add a Python infection, write a class with ``on_infected`` and add it to
 Names come from this registry only; a name is never used as an import path.
 """
 
+from .discovery import DiscoveryInfection
 from .flood import Flood
 from .none import NoInfection
 from .process import ProcessInfection, binary
@@ -20,6 +21,7 @@ _REGISTRY = {
     "none": NoInfection,
     "flood": Flood,
     "flood-c": lambda: ProcessInfection([binary("flood")]),
+    "scan-c": lambda: DiscoveryInfection([binary("scan")]),
 }
 NAMES = tuple(_REGISTRY)
 

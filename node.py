@@ -43,6 +43,7 @@ class Node:
         initially_infected=False,
         background_interval=(DEFAULT_MIN_INTERVAL, DEFAULT_MAX_INTERVAL),
         background_rng=None,
+        scan_candidates=(),
         **server_options,
     ):
         self.node_id = identity(node_id)
@@ -67,6 +68,10 @@ class Node:
             raise ValueError("duplicate peer endpoint")
         if local in self.peers:
             raise ValueError("self connection")
+        # Endpoints a discovery infection is permitted to probe and infect. Each
+        # is validated like a peer, so it can only be loopback or an allowlisted
+        # private topology address -- discovery can never wander off the segment.
+        self.scan_candidates = tuple(endpoint(*c) for c in scan_candidates)
         admitted = frozenset(identity(value) for value in allowed_node_ids)
         self.client_timeout = positive_timeout(client_timeout)
         self.trusted_context = trusted_context
@@ -74,6 +79,8 @@ class Node:
             if trusted_context.node_id != self.node_id:
                 raise ValueError("trusted context node mismatch")
             for address in self.peers:
+                trusted_context.expected_peer(address)
+            for address in self.scan_candidates:
                 trusted_context.expected_peer(address)
         self.health = "healthy"
         self.infected_by = None  # The linked node that infected this one, if any.
@@ -207,6 +214,43 @@ class Node:
     def send_infection(self, peer_id):
         """Explicitly send a benign infection-state notification."""
         return self._send_to_peer(peer_id, "send_infection")
+
+    def infect_endpoint(self, host, port):
+        """Dial a discovered endpoint, send one infection, then close.
+
+        Used only by discovery infections, which find reachable nodes by their
+        address instead of by a declared link. The endpoint must be loopback or
+        an allowlisted private topology address, and the peer admits this node's
+        id only if the topology opted into segment-wide discovery. The node --
+        never the infection -- does the networking, and all that crosses the
+        wire is the benign infection notice. Returns the infected peer's id, or
+        None if the endpoint was this node itself or another unreachable id.
+        """
+        address = endpoint(host, port)
+        with self._state_lock:
+            if self._closed or not self._started:
+                raise RuntimeError("node is not running")
+            if address == self.server.address:
+                return None
+            client = Client(
+                *address,
+                node_id=self.node_id,
+                timeout=self.client_timeout,
+                on_activity=self._reporter.activity if self._reporter else None,
+                trusted_context=self.trusted_context,
+            )
+            self._pending_clients.add(client)
+        try:
+            ack = client.connect()
+            peer_id = identity(ack.node_id)
+            if peer_id == self.node_id:
+                return None
+            client.send_infection()
+            return peer_id
+        finally:
+            with self._state_lock:
+                self._pending_clients.discard(client)
+            client.close()
 
     def reconnect_peer(self, address):
         """Reconnect only a configured peer endpoint after failure."""
@@ -406,6 +450,14 @@ def parse_args(argv=None):
         action="store_true",
         help="become infected when the experiment starts",
     )
+    parser.add_argument(
+        "--scan-candidate",
+        action="append",
+        type=_peer,
+        default=[],
+        metavar="IP:PORT",
+        help="an endpoint a discovery infection may probe and infect (repeatable)",
+    )
     background = parser.add_mutually_exclusive_group()
     background.add_argument(
         "--background-interval",
@@ -434,10 +486,12 @@ def parse_args(argv=None):
         allow_addresses(
             [args.host]
             + [host for host, _ in args.peer]
+            + [host for host, _ in args.scan_candidate]
             + ([args.observer[0]] if args.observer else [])
         )
         args.host = endpoint(args.host, args.listen_port)[0]
         args.peer = [endpoint(*peer) for peer in args.peer]
+        args.scan_candidate = [endpoint(*c) for c in args.scan_candidate]
         if args.observer:
             args.observer = endpoint(*args.observer)
     except ValueError as error:
@@ -489,6 +543,7 @@ def main(argv=None, *, trusted_context=None):
         infection=infections.load(args.infection),
         initially_infected=args.initially_infected,
         background_interval=args.background_interval,
+        scan_candidates=args.scan_candidate,
     )
     with shutdown_signals() as stop:
         try:
