@@ -1,7 +1,7 @@
 [vm]
 name = "fedora-server"
-memory_mb = 4096
-vcpus = 2
+memory_mb = 8000
+vcpus = 5
 disk_size_gb = 30
 base_image_path = "/var/lib/libvirt/images/Fedora-Server-Guest-Generic-44-1.7.x86_64.qcow2"
 storage_dir = "/var/lib/libvirt/images/project_vms"

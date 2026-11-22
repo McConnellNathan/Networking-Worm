@@ -29,12 +29,20 @@ HOST_PACKAGES = {
         "qemu-kvm", "qemu-img", "libvirt-daemon-kvm", "libvirt-client",
         "python3-libvirt", "guestfs-tools", "curl", "podman", "python3-matplotlib",
     ),
+    # Arch and derivatives (CachyOS, Manjaro, EndeavourOS, …). qemu-full pulls in
+    # qemu-system-x86_64; guestfs-tools provides virt-customize/virt-copy-out;
+    # libvirt-python is the Python binding. All in the official repos.
+    "pacman": (
+        "qemu-full", "qemu-img", "libvirt", "libvirt-python",
+        "guestfs-tools", "curl", "podman", "python-matplotlib",
+    ),
 }
 # libvirt units setup enables. Debian/Ubuntu still ship the monolithic libvirtd
-# daemon; Fedora uses libvirt's modular daemons, started on demand by sockets.
+# daemon; Fedora and Arch use libvirt's modular daemons, started on demand by sockets.
 LIBVIRT_UNITS = {
     "apt-get": ("libvirtd",),
     "dnf": ("virtqemud.socket", "virtlogd.socket", "virtlockd.socket"),
+    "pacman": ("virtqemud.socket", "virtlogd.socket", "virtlockd.socket"),
 }
 # Host executables the setup and experiment need, whatever the distribution.
 REQUIRED_TOOLS = (
@@ -90,6 +98,8 @@ def parse_os_release():
         pkg_manager = "apt-get"
     elif distro == "fedora" or "fedora" in like:
         pkg_manager = "dnf"
+    elif distro in ("arch", "cachyos", "manjaro", "endeavouros", "artix", "garuda") or "arch" in like:
+        pkg_manager = "pacman"
     else:
         print(f"Unsupported host distribution: {distro or 'unknown'}", file=sys.stderr)
         sys.exit(1)
@@ -110,8 +120,13 @@ def install_host_packages(pkg_manager):
     if pkg_manager == "apt-get":
         run_cmd(["sudo", "apt-get", "update"])
         run_cmd(["sudo", "apt-get", "install", "-y", *HOST_PACKAGES["apt-get"]])
-    else:
+    elif pkg_manager == "dnf":
         run_cmd(["sudo", "dnf", "install", "-y", *HOST_PACKAGES["dnf"]])
+    else:  # pacman
+        # --needed skips already-installed packages so reruns are idempotent. No
+        # -y: a bare `-Sy` install risks a partial upgrade on Arch; the host's
+        # package database is expected to be current (run `sudo pacman -Syu` first).
+        run_cmd(["sudo", "pacman", "-S", "--needed", "--noconfirm", *HOST_PACKAGES["pacman"]])
     units = LIBVIRT_UNITS[pkg_manager]
 
     for tool in REQUIRED_TOOLS:
