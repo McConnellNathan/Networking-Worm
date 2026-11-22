@@ -35,7 +35,7 @@ def safe(value):
     if not path.resolve().is_relative_to(root.resolve()):
         raise SystemExit("refusing nonfixture path")
     return path
-if name in ("apt-get", "dnf", "usermod", "systemctl", "chown", "restorecon"):
+if name in ("apt-get", "dnf", "pacman", "usermod", "systemctl", "chown", "restorecon"):
     pass
 elif name == "chmod":
     safe(args[-1]).chmod(int(args[-2], 8))
@@ -121,6 +121,7 @@ class SetupHostTests(unittest.TestCase):
             "virt-customize",
             "apt-get",
             "dnf",
+            "pacman",
             "usermod",
             "systemctl",
             "qemu-system-x86_64",
@@ -407,13 +408,55 @@ class SetupHostTests(unittest.TestCase):
         self.assertFalse(any(e.get("command") == "curl" for e in self.events()))
 
     def test_unsupported_distribution_fails_before_download_or_install(self):
-        self.os_release.write_text("ID=arch\n")
+        self.os_release.write_text("ID=gentoo\n")
         result = self.run_setup()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Unsupported host distribution", result.stderr)
         self.assertFalse(
-            any(e.get("command") in ("curl", "apt-get", "dnf") for e in self.events())
+            any(e.get("command") in ("curl", "apt-get", "dnf", "pacman") for e in self.events())
         )
+
+    def test_arch_family_uses_pacman_and_modular_libvirt_sockets(self):
+        self.os_release.write_text("ID=cachyos\nID_LIKE=arch\n")
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        events = self.events()
+        self.assertIn(
+            {
+                "command": "pacman",
+                "via_sudo": True,
+                "args": [
+                    "-S",
+                    "--needed",
+                    "--noconfirm",
+                    "qemu-full",
+                    "qemu-img",
+                    "libvirt",
+                    "libvirt-python",
+                    "guestfs-tools",
+                    "curl",
+                    "podman",
+                    "python-matplotlib",
+                ],
+            },
+            events,
+        )
+        self.assertIn(
+            {
+                "command": "systemctl",
+                "via_sudo": True,
+                "args": [
+                    "enable",
+                    "--now",
+                    "virtqemud.socket",
+                    "virtlogd.socket",
+                    "virtlockd.socket",
+                ],
+            },
+            events,
+        )
+        self.assertFalse(any(e.get("command") in ("apt-get", "dnf") for e in events))
+        self.assertTrue(self.base.exists())
 
     def test_checksum_mismatch_prevents_customization_and_publication(self):
         result = self.run_setup(sha256="0" * 64)
