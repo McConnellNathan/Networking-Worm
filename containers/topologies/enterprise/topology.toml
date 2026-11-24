@@ -1,84 +1,123 @@
-# Topology: Large Enterprise Campus Architecture
-# Multi-tier enterprise corporate network with Core Backbone, 3 departmental access subnets,
-# and a strictly firewalled Production Datacenter (14 nodes, 5 subnets, 2 routers).
-
 [topology]
 name = "enterprise"
 description = "Multi-tier enterprise network with core routing, departmental VLANs, and filtered datacenter"
 experiment_id = "enterprise-experiment"
-# Messaging: the default port 5000 crosses the open campus core but not the
-# datacenter firewall. Infection seeded at an HR desktop covers the campus and
-# the backbone; the datacenter nodes can only be linked to each other.
-links = [
-    ["hr-desktop-1", "hr-desktop-2"],
-    ["hr-desktop-2", "hr-printer"],
-    ["hr-desktop-1", "dev-workstation-1"],
-    ["dev-workstation-1", "dev-workstation-2"],
-    ["dev-workstation-2", "dev-build-agent"],
-    ["dev-build-agent", "ad-domain-controller"],
-    ["ad-domain-controller", "dns-mail-relay"],
-    ["ad-domain-controller", "fileshare-nas"],
-    ["ad-domain-controller", "noc-monitor"],
-    ["noc-monitor", "siem-collector"],
-    ["prod-db-primary", "prod-db-replica"],
-    ["prod-db-primary", "prod-api-server"],
-]
 infection = "flood"
 initial_infected = ["hr-desktop-1"]
+duration = 60
+join_timeout = 120
+links = [
+    ["hr-desktop-1", "hr-desktop-2"],
+    ["hr-desktop-2", "hr-desktop-3"],
+    ["hr-desktop-3", "hr-desktop-4"],
+    ["hr-desktop-4", "hr-desktop-5"],
+    ["hr-desktop-5", "hr-desktop-6"],
+    ["hr-desktop-6", "hr-desktop-7"],
+    ["hr-desktop-7", "hr-desktop-8"],
+    ["hr-desktop-8", "hr-desktop-9"],
+    ["hr-desktop-9", "hr-desktop-10"],
+    ["hr-desktop-10", "hr-printer-1"],
+    ["hr-printer-1", "hr-printer-2"],
+    ["hr-printer-2", "hr-desktop-1"],
+    ["hr-desktop-1", "hr-desktop-5"],
+    ["hr-desktop-5", "hr-desktop-9"],
+    ["hr-desktop-9", "hr-desktop-1"],
+    ["dev-workstation-1", "dev-workstation-2"],
+    ["dev-workstation-2", "dev-workstation-3"],
+    ["dev-workstation-3", "dev-workstation-4"],
+    ["dev-workstation-4", "dev-workstation-5"],
+    ["dev-workstation-5", "dev-workstation-6"],
+    ["dev-workstation-6", "dev-workstation-7"],
+    ["dev-workstation-7", "dev-workstation-8"],
+    ["dev-workstation-8", "dev-workstation-9"],
+    ["dev-workstation-9", "dev-workstation-10"],
+    ["dev-workstation-10", "dev-build-agent-1"],
+    ["dev-build-agent-1", "dev-build-agent-2"],
+    ["dev-build-agent-2", "dev-build-agent-3"],
+    ["dev-build-agent-3", "dev-build-agent-4"],
+    ["dev-build-agent-4", "dev-workstation-1"],
+    ["dev-workstation-1", "dev-workstation-5"],
+    ["dev-workstation-5", "dev-workstation-9"],
+    ["dev-workstation-9", "dev-build-agent-3"],
+    ["dev-build-agent-3", "dev-workstation-3"],
+    ["ad-domain-controller-1", "ad-domain-controller-2"],
+    ["ad-domain-controller-2", "ad-domain-controller-3"],
+    ["ad-domain-controller-3", "dns-mail-relay-1"],
+    ["dns-mail-relay-1", "dns-mail-relay-2"],
+    ["dns-mail-relay-2", "dns-mail-relay-3"],
+    ["dns-mail-relay-3", "fileshare-nas-1"],
+    ["fileshare-nas-1", "fileshare-nas-2"],
+    ["fileshare-nas-2", "fileshare-nas-3"],
+    ["fileshare-nas-3", "fileshare-nas-4"],
+    ["fileshare-nas-4", "fileshare-nas-5"],
+    ["fileshare-nas-5", "fileshare-nas-6"],
+    ["fileshare-nas-6", "ad-domain-controller-1"],
+    ["ad-domain-controller-1", "dns-mail-relay-2"],
+    ["dns-mail-relay-2", "fileshare-nas-3"],
+    ["fileshare-nas-3", "ad-domain-controller-1"],
+    ["noc-monitor-1", "noc-monitor-2"],
+    ["noc-monitor-2", "noc-monitor-3"],
+    ["noc-monitor-3", "noc-monitor-4"],
+    ["noc-monitor-4", "noc-monitor-5"],
+    ["noc-monitor-5", "siem-collector-1"],
+    ["siem-collector-1", "siem-collector-2"],
+    ["siem-collector-2", "siem-collector-3"],
+    ["siem-collector-3", "siem-collector-4"],
+    ["siem-collector-4", "siem-collector-5"],
+    ["siem-collector-5", "noc-monitor-1"],
+    ["noc-monitor-1", "noc-monitor-4"],
+    ["noc-monitor-4", "siem-collector-2"],
+    ["siem-collector-2", "siem-collector-5"],
+    ["siem-collector-5", "noc-monitor-3"],
+    ["prod-db-primary-1", "prod-db-primary-2"],
+    ["prod-db-primary-2", "prod-db-primary-3"],
+    ["prod-db-primary-3", "prod-db-primary-4"],
+    ["prod-db-primary-4", "prod-db-replica-1"],
+    ["prod-db-replica-1", "prod-db-replica-2"],
+    ["prod-db-replica-2", "prod-db-replica-3"],
+    ["prod-db-replica-3", "prod-db-replica-4"],
+    ["prod-db-replica-4", "prod-api-server-1"],
+    ["prod-api-server-1", "prod-api-server-2"],
+    ["prod-api-server-2", "prod-api-server-3"],
+    ["prod-api-server-3", "prod-api-server-4"],
+    ["prod-api-server-4", "prod-db-primary-1"],
+    ["prod-db-primary-1", "prod-db-primary-4"],
+    ["prod-db-primary-4", "prod-db-replica-3"],
+    ["prod-db-replica-3", "prod-api-server-2"],
+    ["prod-api-server-2", "prod-db-primary-1"],
+    ["hr-desktop-1", "dev-workstation-1"],
+    ["dev-build-agent-1", "ad-domain-controller-1"],
+    ["ad-domain-controller-1", "noc-monitor-1"],
+]
 
 [networks.corp-backbone]
 subnet = "10.0.100.0/24"
 gateway = "10.0.100.254"
-routes = [
-    "10.0.10.0/24,10.0.100.1",
-    "10.0.20.0/24,10.0.100.1",
-    "10.0.30.0/24,10.0.100.1",
-    "10.0.40.0/24,10.0.100.2",
-]
+routes = ["10.0.10.0/24,10.0.100.1", "10.0.20.0/24,10.0.100.1", "10.0.30.0/24,10.0.100.1", "10.0.40.0/24,10.0.100.2"]
 internal = true
 
 [networks.workstations-hr]
 subnet = "10.0.10.0/24"
 gateway = "10.0.10.254"
-routes = [
-    "10.0.100.0/24,10.0.10.1",
-    "10.0.20.0/24,10.0.10.1",
-    "10.0.30.0/24,10.0.10.1",
-    "10.0.40.0/24,10.0.10.1",
-]
+routes = ["10.0.100.0/24,10.0.10.1", "10.0.20.0/24,10.0.10.1", "10.0.30.0/24,10.0.10.1", "10.0.40.0/24,10.0.10.1"]
 internal = true
 
 [networks.workstations-dev]
 subnet = "10.0.20.0/24"
 gateway = "10.0.20.254"
-routes = [
-    "10.0.100.0/24,10.0.20.1",
-    "10.0.10.0/24,10.0.20.1",
-    "10.0.30.0/24,10.0.20.1",
-    "10.0.40.0/24,10.0.20.1",
-]
+routes = ["10.0.100.0/24,10.0.20.1", "10.0.10.0/24,10.0.20.1", "10.0.30.0/24,10.0.20.1", "10.0.40.0/24,10.0.20.1"]
 internal = true
 
 [networks.corp-services]
 subnet = "10.0.30.0/24"
 gateway = "10.0.30.254"
-routes = [
-    "10.0.100.0/24,10.0.30.1",
-    "10.0.10.0/24,10.0.30.1",
-    "10.0.20.0/24,10.0.30.1",
-    "10.0.40.0/24,10.0.30.1",
-]
+routes = ["10.0.100.0/24,10.0.30.1", "10.0.10.0/24,10.0.30.1", "10.0.20.0/24,10.0.30.1", "10.0.40.0/24,10.0.30.1"]
 internal = true
 
 [networks.datacenter-secure]
 subnet = "10.0.40.0/24"
 gateway = "10.0.40.254"
-routes = [
-    "10.0.100.0/24,10.0.40.1",
-    "10.0.10.0/24,10.0.40.1",
-    "10.0.20.0/24,10.0.40.1",
-    "10.0.30.0/24,10.0.40.1",
-]
+routes = ["10.0.100.0/24,10.0.40.1", "10.0.10.0/24,10.0.40.1", "10.0.20.0/24,10.0.40.1", "10.0.30.0/24,10.0.40.1"]
 internal = true
 
 [routers.campus-core-router]
@@ -104,7 +143,6 @@ interfaces = [
     { network = "datacenter-secure", ip = "10.0.40.1" },
 ]
 
-# HR Department Workstations
 [nodes.hr-desktop-1]
 image = "experiment-node:latest"
 network = "workstations-hr"
@@ -121,15 +159,86 @@ hostname = "hr-desktop-2"
 volumes = ["experiment-logs-hr-desktop-2:/var/log/experiment:Z"]
 environment = { NODE_NAME = "hr-desktop-2", EXPERIMENT_ID = "enterprise-experiment", DEPT = "hr" }
 
-[nodes.hr-printer]
+[nodes.hr-desktop-3]
 image = "experiment-node:latest"
 network = "workstations-hr"
 ip = "10.0.10.12"
-hostname = "hr-printer"
-volumes = ["experiment-logs-hr-printer:/var/log/experiment:Z"]
-environment = { NODE_NAME = "hr-printer", EXPERIMENT_ID = "enterprise-experiment", DEPT = "hr" }
+hostname = "hr-desktop-3"
+volumes = ["experiment-logs-hr-desktop-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hr-desktop-3", EXPERIMENT_ID = "enterprise-experiment", DEPT = "hr" }
 
-# Engineering / Dev Workstations
+[nodes.hr-desktop-4]
+image = "experiment-node:latest"
+network = "workstations-hr"
+ip = "10.0.10.13"
+hostname = "hr-desktop-4"
+volumes = ["experiment-logs-hr-desktop-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hr-desktop-4", EXPERIMENT_ID = "enterprise-experiment", DEPT = "hr" }
+
+[nodes.hr-desktop-5]
+image = "experiment-node:latest"
+network = "workstations-hr"
+ip = "10.0.10.14"
+hostname = "hr-desktop-5"
+volumes = ["experiment-logs-hr-desktop-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hr-desktop-5", EXPERIMENT_ID = "enterprise-experiment", DEPT = "hr" }
+
+[nodes.hr-desktop-6]
+image = "experiment-node:latest"
+network = "workstations-hr"
+ip = "10.0.10.15"
+hostname = "hr-desktop-6"
+volumes = ["experiment-logs-hr-desktop-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hr-desktop-6", EXPERIMENT_ID = "enterprise-experiment", DEPT = "hr" }
+
+[nodes.hr-desktop-7]
+image = "experiment-node:latest"
+network = "workstations-hr"
+ip = "10.0.10.16"
+hostname = "hr-desktop-7"
+volumes = ["experiment-logs-hr-desktop-7:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hr-desktop-7", EXPERIMENT_ID = "enterprise-experiment", DEPT = "hr" }
+
+[nodes.hr-desktop-8]
+image = "experiment-node:latest"
+network = "workstations-hr"
+ip = "10.0.10.17"
+hostname = "hr-desktop-8"
+volumes = ["experiment-logs-hr-desktop-8:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hr-desktop-8", EXPERIMENT_ID = "enterprise-experiment", DEPT = "hr" }
+
+[nodes.hr-desktop-9]
+image = "experiment-node:latest"
+network = "workstations-hr"
+ip = "10.0.10.18"
+hostname = "hr-desktop-9"
+volumes = ["experiment-logs-hr-desktop-9:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hr-desktop-9", EXPERIMENT_ID = "enterprise-experiment", DEPT = "hr" }
+
+[nodes.hr-desktop-10]
+image = "experiment-node:latest"
+network = "workstations-hr"
+ip = "10.0.10.19"
+hostname = "hr-desktop-10"
+volumes = ["experiment-logs-hr-desktop-10:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hr-desktop-10", EXPERIMENT_ID = "enterprise-experiment", DEPT = "hr" }
+
+[nodes.hr-printer-1]
+image = "experiment-node:latest"
+network = "workstations-hr"
+ip = "10.0.10.20"
+hostname = "hr-printer-1"
+volumes = ["experiment-logs-hr-printer-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hr-printer-1", EXPERIMENT_ID = "enterprise-experiment", DEPT = "hr" }
+
+[nodes.hr-printer-2]
+image = "experiment-node:latest"
+network = "workstations-hr"
+ip = "10.0.10.21"
+hostname = "hr-printer-2"
+volumes = ["experiment-logs-hr-printer-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hr-printer-2", EXPERIMENT_ID = "enterprise-experiment", DEPT = "hr" }
+
 [nodes.dev-workstation-1]
 image = "experiment-node:latest"
 network = "workstations-dev"
@@ -146,77 +255,370 @@ hostname = "dev-workstation-2"
 volumes = ["experiment-logs-dev-workstation-2:/var/log/experiment:Z"]
 environment = { NODE_NAME = "dev-workstation-2", EXPERIMENT_ID = "enterprise-experiment", DEPT = "dev" }
 
-[nodes.dev-build-agent]
+[nodes.dev-workstation-3]
 image = "experiment-node:latest"
 network = "workstations-dev"
 ip = "10.0.20.12"
-hostname = "dev-build-agent"
-volumes = ["experiment-logs-dev-build-agent:/var/log/experiment:Z"]
-environment = { NODE_NAME = "dev-build-agent", EXPERIMENT_ID = "enterprise-experiment", DEPT = "dev" }
+hostname = "dev-workstation-3"
+volumes = ["experiment-logs-dev-workstation-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dev-workstation-3", EXPERIMENT_ID = "enterprise-experiment", DEPT = "dev" }
 
-# Central Corporate Services
-[nodes.ad-domain-controller]
+[nodes.dev-workstation-4]
+image = "experiment-node:latest"
+network = "workstations-dev"
+ip = "10.0.20.13"
+hostname = "dev-workstation-4"
+volumes = ["experiment-logs-dev-workstation-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dev-workstation-4", EXPERIMENT_ID = "enterprise-experiment", DEPT = "dev" }
+
+[nodes.dev-workstation-5]
+image = "experiment-node:latest"
+network = "workstations-dev"
+ip = "10.0.20.14"
+hostname = "dev-workstation-5"
+volumes = ["experiment-logs-dev-workstation-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dev-workstation-5", EXPERIMENT_ID = "enterprise-experiment", DEPT = "dev" }
+
+[nodes.dev-workstation-6]
+image = "experiment-node:latest"
+network = "workstations-dev"
+ip = "10.0.20.15"
+hostname = "dev-workstation-6"
+volumes = ["experiment-logs-dev-workstation-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dev-workstation-6", EXPERIMENT_ID = "enterprise-experiment", DEPT = "dev" }
+
+[nodes.dev-workstation-7]
+image = "experiment-node:latest"
+network = "workstations-dev"
+ip = "10.0.20.16"
+hostname = "dev-workstation-7"
+volumes = ["experiment-logs-dev-workstation-7:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dev-workstation-7", EXPERIMENT_ID = "enterprise-experiment", DEPT = "dev" }
+
+[nodes.dev-workstation-8]
+image = "experiment-node:latest"
+network = "workstations-dev"
+ip = "10.0.20.17"
+hostname = "dev-workstation-8"
+volumes = ["experiment-logs-dev-workstation-8:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dev-workstation-8", EXPERIMENT_ID = "enterprise-experiment", DEPT = "dev" }
+
+[nodes.dev-workstation-9]
+image = "experiment-node:latest"
+network = "workstations-dev"
+ip = "10.0.20.18"
+hostname = "dev-workstation-9"
+volumes = ["experiment-logs-dev-workstation-9:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dev-workstation-9", EXPERIMENT_ID = "enterprise-experiment", DEPT = "dev" }
+
+[nodes.dev-workstation-10]
+image = "experiment-node:latest"
+network = "workstations-dev"
+ip = "10.0.20.19"
+hostname = "dev-workstation-10"
+volumes = ["experiment-logs-dev-workstation-10:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dev-workstation-10", EXPERIMENT_ID = "enterprise-experiment", DEPT = "dev" }
+
+[nodes.dev-build-agent-1]
+image = "experiment-node:latest"
+network = "workstations-dev"
+ip = "10.0.20.20"
+hostname = "dev-build-agent-1"
+volumes = ["experiment-logs-dev-build-agent-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dev-build-agent-1", EXPERIMENT_ID = "enterprise-experiment", DEPT = "dev" }
+
+[nodes.dev-build-agent-2]
+image = "experiment-node:latest"
+network = "workstations-dev"
+ip = "10.0.20.21"
+hostname = "dev-build-agent-2"
+volumes = ["experiment-logs-dev-build-agent-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dev-build-agent-2", EXPERIMENT_ID = "enterprise-experiment", DEPT = "dev" }
+
+[nodes.dev-build-agent-3]
+image = "experiment-node:latest"
+network = "workstations-dev"
+ip = "10.0.20.22"
+hostname = "dev-build-agent-3"
+volumes = ["experiment-logs-dev-build-agent-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dev-build-agent-3", EXPERIMENT_ID = "enterprise-experiment", DEPT = "dev" }
+
+[nodes.dev-build-agent-4]
+image = "experiment-node:latest"
+network = "workstations-dev"
+ip = "10.0.20.23"
+hostname = "dev-build-agent-4"
+volumes = ["experiment-logs-dev-build-agent-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dev-build-agent-4", EXPERIMENT_ID = "enterprise-experiment", DEPT = "dev" }
+
+[nodes.ad-domain-controller-1]
 image = "experiment-node:latest"
 network = "corp-services"
 ip = "10.0.30.10"
-hostname = "ad-domain-controller"
-volumes = ["experiment-logs-ad-domain-controller:/var/log/experiment:Z"]
-environment = { NODE_NAME = "ad-domain-controller", EXPERIMENT_ID = "enterprise-experiment", ROLE = "identity" }
+hostname = "ad-domain-controller-1"
+volumes = ["experiment-logs-ad-domain-controller-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ad-domain-controller-1", EXPERIMENT_ID = "enterprise-experiment", ROLE = "identity" }
 
-[nodes.dns-mail-relay]
+[nodes.ad-domain-controller-2]
 image = "experiment-node:latest"
 network = "corp-services"
 ip = "10.0.30.11"
-hostname = "dns-mail-relay"
-volumes = ["experiment-logs-dns-mail-relay:/var/log/experiment:Z"]
-environment = { NODE_NAME = "dns-mail-relay", EXPERIMENT_ID = "enterprise-experiment", ROLE = "infrastructure" }
+hostname = "ad-domain-controller-2"
+volumes = ["experiment-logs-ad-domain-controller-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ad-domain-controller-2", EXPERIMENT_ID = "enterprise-experiment", ROLE = "identity" }
 
-[nodes.fileshare-nas]
+[nodes.ad-domain-controller-3]
 image = "experiment-node:latest"
 network = "corp-services"
 ip = "10.0.30.12"
-hostname = "fileshare-nas"
-volumes = ["experiment-logs-fileshare-nas:/var/log/experiment:Z"]
-environment = { NODE_NAME = "fileshare-nas", EXPERIMENT_ID = "enterprise-experiment", ROLE = "storage" }
+hostname = "ad-domain-controller-3"
+volumes = ["experiment-logs-ad-domain-controller-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ad-domain-controller-3", EXPERIMENT_ID = "enterprise-experiment", ROLE = "identity" }
 
-# Secure Production Datacenter
-[nodes.prod-db-primary]
+[nodes.dns-mail-relay-1]
 image = "experiment-node:latest"
-network = "datacenter-secure"
-ip = "10.0.40.10"
-hostname = "prod-db-primary"
-volumes = ["experiment-logs-prod-db-primary:/var/log/experiment:Z"]
-environment = { NODE_NAME = "prod-db-primary", EXPERIMENT_ID = "enterprise-experiment", TIER = "crown-jewel" }
+network = "corp-services"
+ip = "10.0.30.13"
+hostname = "dns-mail-relay-1"
+volumes = ["experiment-logs-dns-mail-relay-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dns-mail-relay-1", EXPERIMENT_ID = "enterprise-experiment", ROLE = "infrastructure" }
 
-[nodes.prod-db-replica]
+[nodes.dns-mail-relay-2]
 image = "experiment-node:latest"
-network = "datacenter-secure"
-ip = "10.0.40.11"
-hostname = "prod-db-replica"
-volumes = ["experiment-logs-prod-db-replica:/var/log/experiment:Z"]
-environment = { NODE_NAME = "prod-db-replica", EXPERIMENT_ID = "enterprise-experiment", TIER = "crown-jewel" }
+network = "corp-services"
+ip = "10.0.30.14"
+hostname = "dns-mail-relay-2"
+volumes = ["experiment-logs-dns-mail-relay-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dns-mail-relay-2", EXPERIMENT_ID = "enterprise-experiment", ROLE = "infrastructure" }
 
-[nodes.prod-api-server]
+[nodes.dns-mail-relay-3]
 image = "experiment-node:latest"
-network = "datacenter-secure"
-ip = "10.0.40.12"
-hostname = "prod-api-server"
-volumes = ["experiment-logs-prod-api-server:/var/log/experiment:Z"]
-environment = { NODE_NAME = "prod-api-server", EXPERIMENT_ID = "enterprise-experiment", TIER = "application" }
+network = "corp-services"
+ip = "10.0.30.15"
+hostname = "dns-mail-relay-3"
+volumes = ["experiment-logs-dns-mail-relay-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dns-mail-relay-3", EXPERIMENT_ID = "enterprise-experiment", ROLE = "infrastructure" }
 
-# Core Backbone Monitoring
-[nodes.noc-monitor]
+[nodes.fileshare-nas-1]
+image = "experiment-node:latest"
+network = "corp-services"
+ip = "10.0.30.16"
+hostname = "fileshare-nas-1"
+volumes = ["experiment-logs-fileshare-nas-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "fileshare-nas-1", EXPERIMENT_ID = "enterprise-experiment", ROLE = "storage" }
+
+[nodes.fileshare-nas-2]
+image = "experiment-node:latest"
+network = "corp-services"
+ip = "10.0.30.17"
+hostname = "fileshare-nas-2"
+volumes = ["experiment-logs-fileshare-nas-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "fileshare-nas-2", EXPERIMENT_ID = "enterprise-experiment", ROLE = "storage" }
+
+[nodes.fileshare-nas-3]
+image = "experiment-node:latest"
+network = "corp-services"
+ip = "10.0.30.18"
+hostname = "fileshare-nas-3"
+volumes = ["experiment-logs-fileshare-nas-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "fileshare-nas-3", EXPERIMENT_ID = "enterprise-experiment", ROLE = "storage" }
+
+[nodes.fileshare-nas-4]
+image = "experiment-node:latest"
+network = "corp-services"
+ip = "10.0.30.19"
+hostname = "fileshare-nas-4"
+volumes = ["experiment-logs-fileshare-nas-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "fileshare-nas-4", EXPERIMENT_ID = "enterprise-experiment", ROLE = "storage" }
+
+[nodes.fileshare-nas-5]
+image = "experiment-node:latest"
+network = "corp-services"
+ip = "10.0.30.20"
+hostname = "fileshare-nas-5"
+volumes = ["experiment-logs-fileshare-nas-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "fileshare-nas-5", EXPERIMENT_ID = "enterprise-experiment", ROLE = "storage" }
+
+[nodes.fileshare-nas-6]
+image = "experiment-node:latest"
+network = "corp-services"
+ip = "10.0.30.21"
+hostname = "fileshare-nas-6"
+volumes = ["experiment-logs-fileshare-nas-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "fileshare-nas-6", EXPERIMENT_ID = "enterprise-experiment", ROLE = "storage" }
+
+[nodes.noc-monitor-1]
 image = "experiment-node:latest"
 network = "corp-backbone"
 ip = "10.0.100.10"
-hostname = "noc-monitor"
-volumes = ["experiment-logs-noc-monitor:/var/log/experiment:Z"]
-environment = { NODE_NAME = "noc-monitor", EXPERIMENT_ID = "enterprise-experiment", ROLE = "telemetry" }
+hostname = "noc-monitor-1"
+volumes = ["experiment-logs-noc-monitor-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "noc-monitor-1", EXPERIMENT_ID = "enterprise-experiment", ROLE = "telemetry" }
 
-[nodes.siem-collector]
+[nodes.noc-monitor-2]
 image = "experiment-node:latest"
 network = "corp-backbone"
 ip = "10.0.100.11"
-hostname = "siem-collector"
-volumes = ["experiment-logs-siem-collector:/var/log/experiment:Z"]
-environment = { NODE_NAME = "siem-collector", EXPERIMENT_ID = "enterprise-experiment", ROLE = "security" }
+hostname = "noc-monitor-2"
+volumes = ["experiment-logs-noc-monitor-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "noc-monitor-2", EXPERIMENT_ID = "enterprise-experiment", ROLE = "telemetry" }
+
+[nodes.noc-monitor-3]
+image = "experiment-node:latest"
+network = "corp-backbone"
+ip = "10.0.100.12"
+hostname = "noc-monitor-3"
+volumes = ["experiment-logs-noc-monitor-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "noc-monitor-3", EXPERIMENT_ID = "enterprise-experiment", ROLE = "telemetry" }
+
+[nodes.noc-monitor-4]
+image = "experiment-node:latest"
+network = "corp-backbone"
+ip = "10.0.100.13"
+hostname = "noc-monitor-4"
+volumes = ["experiment-logs-noc-monitor-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "noc-monitor-4", EXPERIMENT_ID = "enterprise-experiment", ROLE = "telemetry" }
+
+[nodes.noc-monitor-5]
+image = "experiment-node:latest"
+network = "corp-backbone"
+ip = "10.0.100.14"
+hostname = "noc-monitor-5"
+volumes = ["experiment-logs-noc-monitor-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "noc-monitor-5", EXPERIMENT_ID = "enterprise-experiment", ROLE = "telemetry" }
+
+[nodes.siem-collector-1]
+image = "experiment-node:latest"
+network = "corp-backbone"
+ip = "10.0.100.15"
+hostname = "siem-collector-1"
+volumes = ["experiment-logs-siem-collector-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "siem-collector-1", EXPERIMENT_ID = "enterprise-experiment", ROLE = "security" }
+
+[nodes.siem-collector-2]
+image = "experiment-node:latest"
+network = "corp-backbone"
+ip = "10.0.100.16"
+hostname = "siem-collector-2"
+volumes = ["experiment-logs-siem-collector-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "siem-collector-2", EXPERIMENT_ID = "enterprise-experiment", ROLE = "security" }
+
+[nodes.siem-collector-3]
+image = "experiment-node:latest"
+network = "corp-backbone"
+ip = "10.0.100.17"
+hostname = "siem-collector-3"
+volumes = ["experiment-logs-siem-collector-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "siem-collector-3", EXPERIMENT_ID = "enterprise-experiment", ROLE = "security" }
+
+[nodes.siem-collector-4]
+image = "experiment-node:latest"
+network = "corp-backbone"
+ip = "10.0.100.18"
+hostname = "siem-collector-4"
+volumes = ["experiment-logs-siem-collector-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "siem-collector-4", EXPERIMENT_ID = "enterprise-experiment", ROLE = "security" }
+
+[nodes.siem-collector-5]
+image = "experiment-node:latest"
+network = "corp-backbone"
+ip = "10.0.100.19"
+hostname = "siem-collector-5"
+volumes = ["experiment-logs-siem-collector-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "siem-collector-5", EXPERIMENT_ID = "enterprise-experiment", ROLE = "security" }
+
+[nodes.prod-db-primary-1]
+image = "experiment-node:latest"
+network = "datacenter-secure"
+ip = "10.0.40.10"
+hostname = "prod-db-primary-1"
+volumes = ["experiment-logs-prod-db-primary-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "prod-db-primary-1", EXPERIMENT_ID = "enterprise-experiment", TIER = "crown-jewel" }
+
+[nodes.prod-db-primary-2]
+image = "experiment-node:latest"
+network = "datacenter-secure"
+ip = "10.0.40.11"
+hostname = "prod-db-primary-2"
+volumes = ["experiment-logs-prod-db-primary-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "prod-db-primary-2", EXPERIMENT_ID = "enterprise-experiment", TIER = "crown-jewel" }
+
+[nodes.prod-db-primary-3]
+image = "experiment-node:latest"
+network = "datacenter-secure"
+ip = "10.0.40.12"
+hostname = "prod-db-primary-3"
+volumes = ["experiment-logs-prod-db-primary-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "prod-db-primary-3", EXPERIMENT_ID = "enterprise-experiment", TIER = "crown-jewel" }
+
+[nodes.prod-db-primary-4]
+image = "experiment-node:latest"
+network = "datacenter-secure"
+ip = "10.0.40.13"
+hostname = "prod-db-primary-4"
+volumes = ["experiment-logs-prod-db-primary-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "prod-db-primary-4", EXPERIMENT_ID = "enterprise-experiment", TIER = "crown-jewel" }
+
+[nodes.prod-db-replica-1]
+image = "experiment-node:latest"
+network = "datacenter-secure"
+ip = "10.0.40.14"
+hostname = "prod-db-replica-1"
+volumes = ["experiment-logs-prod-db-replica-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "prod-db-replica-1", EXPERIMENT_ID = "enterprise-experiment", TIER = "crown-jewel" }
+
+[nodes.prod-db-replica-2]
+image = "experiment-node:latest"
+network = "datacenter-secure"
+ip = "10.0.40.15"
+hostname = "prod-db-replica-2"
+volumes = ["experiment-logs-prod-db-replica-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "prod-db-replica-2", EXPERIMENT_ID = "enterprise-experiment", TIER = "crown-jewel" }
+
+[nodes.prod-db-replica-3]
+image = "experiment-node:latest"
+network = "datacenter-secure"
+ip = "10.0.40.16"
+hostname = "prod-db-replica-3"
+volumes = ["experiment-logs-prod-db-replica-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "prod-db-replica-3", EXPERIMENT_ID = "enterprise-experiment", TIER = "crown-jewel" }
+
+[nodes.prod-db-replica-4]
+image = "experiment-node:latest"
+network = "datacenter-secure"
+ip = "10.0.40.17"
+hostname = "prod-db-replica-4"
+volumes = ["experiment-logs-prod-db-replica-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "prod-db-replica-4", EXPERIMENT_ID = "enterprise-experiment", TIER = "crown-jewel" }
+
+[nodes.prod-api-server-1]
+image = "experiment-node:latest"
+network = "datacenter-secure"
+ip = "10.0.40.18"
+hostname = "prod-api-server-1"
+volumes = ["experiment-logs-prod-api-server-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "prod-api-server-1", EXPERIMENT_ID = "enterprise-experiment", TIER = "application" }
+
+[nodes.prod-api-server-2]
+image = "experiment-node:latest"
+network = "datacenter-secure"
+ip = "10.0.40.19"
+hostname = "prod-api-server-2"
+volumes = ["experiment-logs-prod-api-server-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "prod-api-server-2", EXPERIMENT_ID = "enterprise-experiment", TIER = "application" }
+
+[nodes.prod-api-server-3]
+image = "experiment-node:latest"
+network = "datacenter-secure"
+ip = "10.0.40.20"
+hostname = "prod-api-server-3"
+volumes = ["experiment-logs-prod-api-server-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "prod-api-server-3", EXPERIMENT_ID = "enterprise-experiment", TIER = "application" }
+
+[nodes.prod-api-server-4]
+image = "experiment-node:latest"
+network = "datacenter-secure"
+ip = "10.0.40.21"
+hostname = "prod-api-server-4"
+volumes = ["experiment-logs-prod-api-server-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "prod-api-server-4", EXPERIMENT_ID = "enterprise-experiment", TIER = "application" }

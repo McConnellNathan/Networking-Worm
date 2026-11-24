@@ -1,112 +1,141 @@
-# Topology: Complex Random / Irregular Mesh Architecture
-# Simulates a large, organically evolved enterprise / campus network with uneven density,
-# redundant multi-path cross-links, chokepoint firewalls, and isolated leaf branches.
-# Architecture: 6 subnets, 5 multi-homed routers, 20 experimental nodes.
-
 [topology]
 name = "random_mesh"
-description = "Large organic / random mesh network with 6 subnets, 5 routers, and 20 nodes"
+description = "Large organic / random mesh network with 6 subnets, 5 routers, and 60 nodes"
 experiment_id = "random-mesh-experiment"
-# Messaging: links follow the shared routers, with cross-links for redundant
-# paths. Foxtrot is a dead-end branch behind Delta.
-links = [
-    ["alpha-1", "alpha-2"], ["alpha-2", "alpha-3"], ["alpha-3", "alpha-4"],
-    ["bravo-1", "bravo-2"], ["bravo-2", "bravo-3"],
-    ["charlie-1", "charlie-2"], ["charlie-2", "charlie-3"], ["charlie-3", "charlie-4"],
-    ["delta-1", "delta-2"], ["delta-2", "delta-3"],
-    ["echo-1", "echo-2"], ["echo-2", "echo-3"],
-    ["foxtrot-1", "foxtrot-2"], ["foxtrot-2", "foxtrot-3"],
-    ["alpha-1", "bravo-1"],
-    ["bravo-1", "charlie-1"],
-    ["alpha-4", "delta-1"],
-    ["bravo-3", "delta-2"],
-    ["delta-2", "echo-1"],
-    ["delta-3", "foxtrot-1"],
-]
 infection = "flood"
 initial_infected = ["alpha-1"]
-
-# ----------------------------------------------------------------------
-# Subnets (All internal = true)
-# ----------------------------------------------------------------------
+duration = 60
+join_timeout = 120
+links = [
+    ["alpha-1", "alpha-2"],
+    ["alpha-2", "alpha-3"],
+    ["alpha-3", "alpha-4"],
+    ["alpha-4", "alpha-5"],
+    ["alpha-5", "alpha-6"],
+    ["alpha-6", "alpha-7"],
+    ["alpha-7", "alpha-8"],
+    ["alpha-8", "alpha-9"],
+    ["alpha-9", "alpha-10"],
+    ["alpha-10", "alpha-1"],
+    ["alpha-1", "alpha-4"],
+    ["alpha-4", "alpha-7"],
+    ["alpha-7", "alpha-10"],
+    ["alpha-10", "alpha-3"],
+    ["bravo-1", "bravo-2"],
+    ["bravo-2", "bravo-3"],
+    ["bravo-3", "bravo-4"],
+    ["bravo-4", "bravo-5"],
+    ["bravo-5", "bravo-6"],
+    ["bravo-6", "bravo-7"],
+    ["bravo-7", "bravo-8"],
+    ["bravo-8", "bravo-9"],
+    ["bravo-9", "bravo-10"],
+    ["bravo-10", "bravo-1"],
+    ["bravo-1", "bravo-4"],
+    ["bravo-4", "bravo-7"],
+    ["bravo-7", "bravo-10"],
+    ["bravo-10", "bravo-3"],
+    ["charlie-1", "charlie-2"],
+    ["charlie-2", "charlie-3"],
+    ["charlie-3", "charlie-4"],
+    ["charlie-4", "charlie-5"],
+    ["charlie-5", "charlie-6"],
+    ["charlie-6", "charlie-7"],
+    ["charlie-7", "charlie-8"],
+    ["charlie-8", "charlie-9"],
+    ["charlie-9", "charlie-10"],
+    ["charlie-10", "charlie-1"],
+    ["charlie-1", "charlie-4"],
+    ["charlie-4", "charlie-7"],
+    ["charlie-7", "charlie-10"],
+    ["charlie-10", "charlie-3"],
+    ["delta-1", "delta-2"],
+    ["delta-2", "delta-3"],
+    ["delta-3", "delta-4"],
+    ["delta-4", "delta-5"],
+    ["delta-5", "delta-6"],
+    ["delta-6", "delta-7"],
+    ["delta-7", "delta-8"],
+    ["delta-8", "delta-9"],
+    ["delta-9", "delta-10"],
+    ["delta-10", "delta-1"],
+    ["delta-1", "delta-4"],
+    ["delta-4", "delta-7"],
+    ["delta-7", "delta-10"],
+    ["delta-10", "delta-3"],
+    ["echo-1", "echo-2"],
+    ["echo-2", "echo-3"],
+    ["echo-3", "echo-4"],
+    ["echo-4", "echo-5"],
+    ["echo-5", "echo-6"],
+    ["echo-6", "echo-7"],
+    ["echo-7", "echo-8"],
+    ["echo-8", "echo-9"],
+    ["echo-9", "echo-10"],
+    ["echo-10", "echo-1"],
+    ["echo-1", "echo-4"],
+    ["echo-4", "echo-7"],
+    ["echo-7", "echo-10"],
+    ["echo-10", "echo-3"],
+    ["foxtrot-1", "foxtrot-2"],
+    ["foxtrot-2", "foxtrot-3"],
+    ["foxtrot-3", "foxtrot-4"],
+    ["foxtrot-4", "foxtrot-5"],
+    ["foxtrot-5", "foxtrot-6"],
+    ["foxtrot-6", "foxtrot-7"],
+    ["foxtrot-7", "foxtrot-8"],
+    ["foxtrot-8", "foxtrot-9"],
+    ["foxtrot-9", "foxtrot-10"],
+    ["foxtrot-10", "foxtrot-1"],
+    ["foxtrot-1", "foxtrot-4"],
+    ["foxtrot-4", "foxtrot-7"],
+    ["foxtrot-7", "foxtrot-10"],
+    ["foxtrot-10", "foxtrot-3"],
+    ["alpha-1", "bravo-1"],
+    ["bravo-1", "charlie-1"],
+    ["alpha-10", "delta-1"],
+    ["bravo-10", "delta-2"],
+    ["delta-2", "echo-1"],
+    ["charlie-10", "echo-10"],
+    ["delta-10", "foxtrot-1"],
+]
 
 [networks.zone-alpha]
 subnet = "10.0.10.0/24"
 gateway = "10.0.10.254"
-routes = [
-    "10.0.20.0/24,10.0.10.1",
-    "10.0.30.0/24,10.0.10.1",
-    "10.0.40.0/24,10.0.10.2",
-    "10.0.50.0/24,10.0.10.1",
-    "10.0.60.0/24,10.0.10.2",
-]
+routes = ["10.0.20.0/24,10.0.10.1", "10.0.30.0/24,10.0.10.1", "10.0.40.0/24,10.0.10.2", "10.0.50.0/24,10.0.10.1", "10.0.60.0/24,10.0.10.2"]
 internal = true
 
 [networks.zone-bravo]
 subnet = "10.0.20.0/24"
 gateway = "10.0.20.254"
-routes = [
-    "10.0.10.0/24,10.0.20.1",
-    "10.0.30.0/24,10.0.20.1",
-    "10.0.40.0/24,10.0.20.2",
-    "10.0.50.0/24,10.0.20.2",
-    "10.0.60.0/24,10.0.20.2",
-]
+routes = ["10.0.10.0/24,10.0.20.1", "10.0.30.0/24,10.0.20.1", "10.0.40.0/24,10.0.20.2", "10.0.50.0/24,10.0.20.2", "10.0.60.0/24,10.0.20.2"]
 internal = true
 
 [networks.zone-charlie]
 subnet = "10.0.30.0/24"
 gateway = "10.0.30.254"
-routes = [
-    "10.0.10.0/24,10.0.30.1",
-    "10.0.20.0/24,10.0.30.1",
-    "10.0.40.0/24,10.0.30.1",
-    "10.0.50.0/24,10.0.30.2",
-    "10.0.60.0/24,10.0.30.1",
-]
+routes = ["10.0.10.0/24,10.0.30.1", "10.0.20.0/24,10.0.30.1", "10.0.40.0/24,10.0.30.1", "10.0.50.0/24,10.0.30.2", "10.0.60.0/24,10.0.30.1"]
 internal = true
 
 [networks.zone-delta]
 subnet = "10.0.40.0/24"
 gateway = "10.0.40.254"
-routes = [
-    "10.0.10.0/24,10.0.40.1",
-    "10.0.20.0/24,10.0.40.2",
-    "10.0.30.0/24,10.0.40.2",
-    "10.0.50.0/24,10.0.40.2",
-    "10.0.60.0/24,10.0.40.3",
-]
+routes = ["10.0.10.0/24,10.0.40.1", "10.0.20.0/24,10.0.40.2", "10.0.30.0/24,10.0.40.2", "10.0.50.0/24,10.0.40.2", "10.0.60.0/24,10.0.40.3"]
 internal = true
 
 [networks.zone-echo]
 subnet = "10.0.50.0/24"
 gateway = "10.0.50.254"
-routes = [
-    "10.0.10.0/24,10.0.50.1",
-    "10.0.20.0/24,10.0.50.1",
-    "10.0.30.0/24,10.0.50.2",
-    "10.0.40.0/24,10.0.50.1",
-    "10.0.60.0/24,10.0.50.1",
-]
+routes = ["10.0.10.0/24,10.0.50.1", "10.0.20.0/24,10.0.50.1", "10.0.30.0/24,10.0.50.2", "10.0.40.0/24,10.0.50.1", "10.0.60.0/24,10.0.50.1"]
 internal = true
 
 [networks.zone-foxtrot]
 subnet = "10.0.60.0/24"
 gateway = "10.0.60.254"
-routes = [
-    "10.0.10.0/24,10.0.60.1",
-    "10.0.20.0/24,10.0.60.1",
-    "10.0.30.0/24,10.0.60.1",
-    "10.0.40.0/24,10.0.60.1",
-    "10.0.50.0/24,10.0.60.1",
-]
+routes = ["10.0.10.0/24,10.0.60.1", "10.0.20.0/24,10.0.60.1", "10.0.30.0/24,10.0.60.1", "10.0.40.0/24,10.0.60.1", "10.0.50.0/24,10.0.60.1"]
 internal = true
 
-# ----------------------------------------------------------------------
-# Routers (Irregular Multi-Path Interconnects)
-# ----------------------------------------------------------------------
-
-# Central 3-way router interconnecting Alpha, Bravo, and Charlie
 [routers.router-core]
 name = "router-core"
 image = "boundary-router:latest"
@@ -118,7 +147,6 @@ interfaces = [
     { network = "zone-charlie", ip = "10.0.30.1" },
 ]
 
-# Shortcut router directly bridging Alpha and Delta
 [routers.router-bridge]
 name = "router-bridge"
 image = "boundary-router:latest"
@@ -129,7 +157,6 @@ interfaces = [
     { network = "zone-delta", ip = "10.0.40.1" },
 ]
 
-# Cross-link router interconnecting Bravo, Delta, and Echo
 [routers.router-cross]
 name = "router-cross"
 image = "boundary-router:latest"
@@ -141,19 +168,17 @@ interfaces = [
     { network = "zone-echo", ip = "10.0.50.1" },
 ]
 
-# Chokepoint firewall protecting Echo from Charlie
 [routers.router-gateway]
 name = "router-gateway"
 image = "boundary-router:latest"
 firewall_mode = "filter"
-allowed_ports = [80, 443, 8080]
+allowed_ports = [8080, 5000]
 volumes = ["experiment-logs-router-gateway:/var/log/experiment:Z"]
 interfaces = [
     { network = "zone-charlie", ip = "10.0.30.2" },
     { network = "zone-echo", ip = "10.0.50.2" },
 ]
 
-# Perimeter leaf router connecting isolated Foxtrot branch to Delta
 [routers.router-edge]
 name = "router-edge"
 image = "boundary-router:latest"
@@ -164,18 +189,13 @@ interfaces = [
     { network = "zone-foxtrot", ip = "10.0.60.1" },
 ]
 
-# ----------------------------------------------------------------------
-# Nodes (20 experimental nodes across 6 subnets)
-# ----------------------------------------------------------------------
-
-# Zone Alpha: Dense Entry Cluster (4 nodes)
 [nodes.alpha-1]
 image = "experiment-node:latest"
 network = "zone-alpha"
 ip = "10.0.10.10"
 hostname = "alpha-1"
 volumes = ["experiment-logs-alpha-1:/var/log/experiment:Z"]
-environment = { NODE_NAME = "alpha-1", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "alpha" }
+environment = { NODE_NAME = "alpha-1", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-alpha" }
 
 [nodes.alpha-2]
 image = "experiment-node:latest"
@@ -183,7 +203,7 @@ network = "zone-alpha"
 ip = "10.0.10.11"
 hostname = "alpha-2"
 volumes = ["experiment-logs-alpha-2:/var/log/experiment:Z"]
-environment = { NODE_NAME = "alpha-2", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "alpha" }
+environment = { NODE_NAME = "alpha-2", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-alpha" }
 
 [nodes.alpha-3]
 image = "experiment-node:latest"
@@ -191,7 +211,7 @@ network = "zone-alpha"
 ip = "10.0.10.12"
 hostname = "alpha-3"
 volumes = ["experiment-logs-alpha-3:/var/log/experiment:Z"]
-environment = { NODE_NAME = "alpha-3", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "alpha" }
+environment = { NODE_NAME = "alpha-3", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-alpha" }
 
 [nodes.alpha-4]
 image = "experiment-node:latest"
@@ -199,16 +219,63 @@ network = "zone-alpha"
 ip = "10.0.10.13"
 hostname = "alpha-4"
 volumes = ["experiment-logs-alpha-4:/var/log/experiment:Z"]
-environment = { NODE_NAME = "alpha-4", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "alpha" }
+environment = { NODE_NAME = "alpha-4", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-alpha" }
 
-# Zone Bravo: Intermediate Transit Cluster (3 nodes)
+[nodes.alpha-5]
+image = "experiment-node:latest"
+network = "zone-alpha"
+ip = "10.0.10.14"
+hostname = "alpha-5"
+volumes = ["experiment-logs-alpha-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "alpha-5", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-alpha" }
+
+[nodes.alpha-6]
+image = "experiment-node:latest"
+network = "zone-alpha"
+ip = "10.0.10.15"
+hostname = "alpha-6"
+volumes = ["experiment-logs-alpha-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "alpha-6", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-alpha" }
+
+[nodes.alpha-7]
+image = "experiment-node:latest"
+network = "zone-alpha"
+ip = "10.0.10.16"
+hostname = "alpha-7"
+volumes = ["experiment-logs-alpha-7:/var/log/experiment:Z"]
+environment = { NODE_NAME = "alpha-7", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-alpha" }
+
+[nodes.alpha-8]
+image = "experiment-node:latest"
+network = "zone-alpha"
+ip = "10.0.10.17"
+hostname = "alpha-8"
+volumes = ["experiment-logs-alpha-8:/var/log/experiment:Z"]
+environment = { NODE_NAME = "alpha-8", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-alpha" }
+
+[nodes.alpha-9]
+image = "experiment-node:latest"
+network = "zone-alpha"
+ip = "10.0.10.18"
+hostname = "alpha-9"
+volumes = ["experiment-logs-alpha-9:/var/log/experiment:Z"]
+environment = { NODE_NAME = "alpha-9", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-alpha" }
+
+[nodes.alpha-10]
+image = "experiment-node:latest"
+network = "zone-alpha"
+ip = "10.0.10.19"
+hostname = "alpha-10"
+volumes = ["experiment-logs-alpha-10:/var/log/experiment:Z"]
+environment = { NODE_NAME = "alpha-10", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-alpha" }
+
 [nodes.bravo-1]
 image = "experiment-node:latest"
 network = "zone-bravo"
 ip = "10.0.20.10"
 hostname = "bravo-1"
 volumes = ["experiment-logs-bravo-1:/var/log/experiment:Z"]
-environment = { NODE_NAME = "bravo-1", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "bravo" }
+environment = { NODE_NAME = "bravo-1", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-bravo" }
 
 [nodes.bravo-2]
 image = "experiment-node:latest"
@@ -216,7 +283,7 @@ network = "zone-bravo"
 ip = "10.0.20.11"
 hostname = "bravo-2"
 volumes = ["experiment-logs-bravo-2:/var/log/experiment:Z"]
-environment = { NODE_NAME = "bravo-2", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "bravo" }
+environment = { NODE_NAME = "bravo-2", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-bravo" }
 
 [nodes.bravo-3]
 image = "experiment-node:latest"
@@ -224,16 +291,71 @@ network = "zone-bravo"
 ip = "10.0.20.12"
 hostname = "bravo-3"
 volumes = ["experiment-logs-bravo-3:/var/log/experiment:Z"]
-environment = { NODE_NAME = "bravo-3", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "bravo" }
+environment = { NODE_NAME = "bravo-3", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-bravo" }
 
-# Zone Charlie: Core Services Cluster (4 nodes)
+[nodes.bravo-4]
+image = "experiment-node:latest"
+network = "zone-bravo"
+ip = "10.0.20.13"
+hostname = "bravo-4"
+volumes = ["experiment-logs-bravo-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "bravo-4", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-bravo" }
+
+[nodes.bravo-5]
+image = "experiment-node:latest"
+network = "zone-bravo"
+ip = "10.0.20.14"
+hostname = "bravo-5"
+volumes = ["experiment-logs-bravo-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "bravo-5", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-bravo" }
+
+[nodes.bravo-6]
+image = "experiment-node:latest"
+network = "zone-bravo"
+ip = "10.0.20.15"
+hostname = "bravo-6"
+volumes = ["experiment-logs-bravo-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "bravo-6", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-bravo" }
+
+[nodes.bravo-7]
+image = "experiment-node:latest"
+network = "zone-bravo"
+ip = "10.0.20.16"
+hostname = "bravo-7"
+volumes = ["experiment-logs-bravo-7:/var/log/experiment:Z"]
+environment = { NODE_NAME = "bravo-7", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-bravo" }
+
+[nodes.bravo-8]
+image = "experiment-node:latest"
+network = "zone-bravo"
+ip = "10.0.20.17"
+hostname = "bravo-8"
+volumes = ["experiment-logs-bravo-8:/var/log/experiment:Z"]
+environment = { NODE_NAME = "bravo-8", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-bravo" }
+
+[nodes.bravo-9]
+image = "experiment-node:latest"
+network = "zone-bravo"
+ip = "10.0.20.18"
+hostname = "bravo-9"
+volumes = ["experiment-logs-bravo-9:/var/log/experiment:Z"]
+environment = { NODE_NAME = "bravo-9", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-bravo" }
+
+[nodes.bravo-10]
+image = "experiment-node:latest"
+network = "zone-bravo"
+ip = "10.0.20.19"
+hostname = "bravo-10"
+volumes = ["experiment-logs-bravo-10:/var/log/experiment:Z"]
+environment = { NODE_NAME = "bravo-10", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-bravo" }
+
 [nodes.charlie-1]
 image = "experiment-node:latest"
 network = "zone-charlie"
 ip = "10.0.30.10"
 hostname = "charlie-1"
 volumes = ["experiment-logs-charlie-1:/var/log/experiment:Z"]
-environment = { NODE_NAME = "charlie-1", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "charlie" }
+environment = { NODE_NAME = "charlie-1", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-charlie" }
 
 [nodes.charlie-2]
 image = "experiment-node:latest"
@@ -241,7 +363,7 @@ network = "zone-charlie"
 ip = "10.0.30.11"
 hostname = "charlie-2"
 volumes = ["experiment-logs-charlie-2:/var/log/experiment:Z"]
-environment = { NODE_NAME = "charlie-2", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "charlie" }
+environment = { NODE_NAME = "charlie-2", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-charlie" }
 
 [nodes.charlie-3]
 image = "experiment-node:latest"
@@ -249,7 +371,7 @@ network = "zone-charlie"
 ip = "10.0.30.12"
 hostname = "charlie-3"
 volumes = ["experiment-logs-charlie-3:/var/log/experiment:Z"]
-environment = { NODE_NAME = "charlie-3", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "charlie" }
+environment = { NODE_NAME = "charlie-3", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-charlie" }
 
 [nodes.charlie-4]
 image = "experiment-node:latest"
@@ -257,16 +379,63 @@ network = "zone-charlie"
 ip = "10.0.30.13"
 hostname = "charlie-4"
 volumes = ["experiment-logs-charlie-4:/var/log/experiment:Z"]
-environment = { NODE_NAME = "charlie-4", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "charlie" }
+environment = { NODE_NAME = "charlie-4", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-charlie" }
 
-# Zone Delta: Junction Cluster (3 nodes)
+[nodes.charlie-5]
+image = "experiment-node:latest"
+network = "zone-charlie"
+ip = "10.0.30.14"
+hostname = "charlie-5"
+volumes = ["experiment-logs-charlie-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "charlie-5", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-charlie" }
+
+[nodes.charlie-6]
+image = "experiment-node:latest"
+network = "zone-charlie"
+ip = "10.0.30.15"
+hostname = "charlie-6"
+volumes = ["experiment-logs-charlie-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "charlie-6", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-charlie" }
+
+[nodes.charlie-7]
+image = "experiment-node:latest"
+network = "zone-charlie"
+ip = "10.0.30.16"
+hostname = "charlie-7"
+volumes = ["experiment-logs-charlie-7:/var/log/experiment:Z"]
+environment = { NODE_NAME = "charlie-7", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-charlie" }
+
+[nodes.charlie-8]
+image = "experiment-node:latest"
+network = "zone-charlie"
+ip = "10.0.30.17"
+hostname = "charlie-8"
+volumes = ["experiment-logs-charlie-8:/var/log/experiment:Z"]
+environment = { NODE_NAME = "charlie-8", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-charlie" }
+
+[nodes.charlie-9]
+image = "experiment-node:latest"
+network = "zone-charlie"
+ip = "10.0.30.18"
+hostname = "charlie-9"
+volumes = ["experiment-logs-charlie-9:/var/log/experiment:Z"]
+environment = { NODE_NAME = "charlie-9", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-charlie" }
+
+[nodes.charlie-10]
+image = "experiment-node:latest"
+network = "zone-charlie"
+ip = "10.0.30.19"
+hostname = "charlie-10"
+volumes = ["experiment-logs-charlie-10:/var/log/experiment:Z"]
+environment = { NODE_NAME = "charlie-10", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-charlie" }
+
 [nodes.delta-1]
 image = "experiment-node:latest"
 network = "zone-delta"
 ip = "10.0.40.10"
 hostname = "delta-1"
 volumes = ["experiment-logs-delta-1:/var/log/experiment:Z"]
-environment = { NODE_NAME = "delta-1", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "delta" }
+environment = { NODE_NAME = "delta-1", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-delta" }
 
 [nodes.delta-2]
 image = "experiment-node:latest"
@@ -274,7 +443,7 @@ network = "zone-delta"
 ip = "10.0.40.11"
 hostname = "delta-2"
 volumes = ["experiment-logs-delta-2:/var/log/experiment:Z"]
-environment = { NODE_NAME = "delta-2", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "delta" }
+environment = { NODE_NAME = "delta-2", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-delta" }
 
 [nodes.delta-3]
 image = "experiment-node:latest"
@@ -282,16 +451,71 @@ network = "zone-delta"
 ip = "10.0.40.12"
 hostname = "delta-3"
 volumes = ["experiment-logs-delta-3:/var/log/experiment:Z"]
-environment = { NODE_NAME = "delta-3", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "delta" }
+environment = { NODE_NAME = "delta-3", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-delta" }
 
-# Zone Echo: High-Value Enclave (3 nodes)
+[nodes.delta-4]
+image = "experiment-node:latest"
+network = "zone-delta"
+ip = "10.0.40.13"
+hostname = "delta-4"
+volumes = ["experiment-logs-delta-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "delta-4", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-delta" }
+
+[nodes.delta-5]
+image = "experiment-node:latest"
+network = "zone-delta"
+ip = "10.0.40.14"
+hostname = "delta-5"
+volumes = ["experiment-logs-delta-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "delta-5", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-delta" }
+
+[nodes.delta-6]
+image = "experiment-node:latest"
+network = "zone-delta"
+ip = "10.0.40.15"
+hostname = "delta-6"
+volumes = ["experiment-logs-delta-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "delta-6", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-delta" }
+
+[nodes.delta-7]
+image = "experiment-node:latest"
+network = "zone-delta"
+ip = "10.0.40.16"
+hostname = "delta-7"
+volumes = ["experiment-logs-delta-7:/var/log/experiment:Z"]
+environment = { NODE_NAME = "delta-7", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-delta" }
+
+[nodes.delta-8]
+image = "experiment-node:latest"
+network = "zone-delta"
+ip = "10.0.40.17"
+hostname = "delta-8"
+volumes = ["experiment-logs-delta-8:/var/log/experiment:Z"]
+environment = { NODE_NAME = "delta-8", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-delta" }
+
+[nodes.delta-9]
+image = "experiment-node:latest"
+network = "zone-delta"
+ip = "10.0.40.18"
+hostname = "delta-9"
+volumes = ["experiment-logs-delta-9:/var/log/experiment:Z"]
+environment = { NODE_NAME = "delta-9", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-delta" }
+
+[nodes.delta-10]
+image = "experiment-node:latest"
+network = "zone-delta"
+ip = "10.0.40.19"
+hostname = "delta-10"
+volumes = ["experiment-logs-delta-10:/var/log/experiment:Z"]
+environment = { NODE_NAME = "delta-10", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-delta" }
+
 [nodes.echo-1]
 image = "experiment-node:latest"
 network = "zone-echo"
 ip = "10.0.50.10"
 hostname = "echo-1"
 volumes = ["experiment-logs-echo-1:/var/log/experiment:Z"]
-environment = { NODE_NAME = "echo-1", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "echo" }
+environment = { NODE_NAME = "echo-1", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-echo" }
 
 [nodes.echo-2]
 image = "experiment-node:latest"
@@ -299,7 +523,7 @@ network = "zone-echo"
 ip = "10.0.50.11"
 hostname = "echo-2"
 volumes = ["experiment-logs-echo-2:/var/log/experiment:Z"]
-environment = { NODE_NAME = "echo-2", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "echo" }
+environment = { NODE_NAME = "echo-2", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-echo" }
 
 [nodes.echo-3]
 image = "experiment-node:latest"
@@ -307,16 +531,71 @@ network = "zone-echo"
 ip = "10.0.50.12"
 hostname = "echo-3"
 volumes = ["experiment-logs-echo-3:/var/log/experiment:Z"]
-environment = { NODE_NAME = "echo-3", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "echo" }
+environment = { NODE_NAME = "echo-3", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-echo" }
 
-# Zone Foxtrot: Isolated Leaf / Cul-de-Sac (3 nodes)
+[nodes.echo-4]
+image = "experiment-node:latest"
+network = "zone-echo"
+ip = "10.0.50.13"
+hostname = "echo-4"
+volumes = ["experiment-logs-echo-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "echo-4", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-echo" }
+
+[nodes.echo-5]
+image = "experiment-node:latest"
+network = "zone-echo"
+ip = "10.0.50.14"
+hostname = "echo-5"
+volumes = ["experiment-logs-echo-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "echo-5", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-echo" }
+
+[nodes.echo-6]
+image = "experiment-node:latest"
+network = "zone-echo"
+ip = "10.0.50.15"
+hostname = "echo-6"
+volumes = ["experiment-logs-echo-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "echo-6", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-echo" }
+
+[nodes.echo-7]
+image = "experiment-node:latest"
+network = "zone-echo"
+ip = "10.0.50.16"
+hostname = "echo-7"
+volumes = ["experiment-logs-echo-7:/var/log/experiment:Z"]
+environment = { NODE_NAME = "echo-7", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-echo" }
+
+[nodes.echo-8]
+image = "experiment-node:latest"
+network = "zone-echo"
+ip = "10.0.50.17"
+hostname = "echo-8"
+volumes = ["experiment-logs-echo-8:/var/log/experiment:Z"]
+environment = { NODE_NAME = "echo-8", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-echo" }
+
+[nodes.echo-9]
+image = "experiment-node:latest"
+network = "zone-echo"
+ip = "10.0.50.18"
+hostname = "echo-9"
+volumes = ["experiment-logs-echo-9:/var/log/experiment:Z"]
+environment = { NODE_NAME = "echo-9", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-echo" }
+
+[nodes.echo-10]
+image = "experiment-node:latest"
+network = "zone-echo"
+ip = "10.0.50.19"
+hostname = "echo-10"
+volumes = ["experiment-logs-echo-10:/var/log/experiment:Z"]
+environment = { NODE_NAME = "echo-10", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-echo" }
+
 [nodes.foxtrot-1]
 image = "experiment-node:latest"
 network = "zone-foxtrot"
 ip = "10.0.60.10"
 hostname = "foxtrot-1"
 volumes = ["experiment-logs-foxtrot-1:/var/log/experiment:Z"]
-environment = { NODE_NAME = "foxtrot-1", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "foxtrot" }
+environment = { NODE_NAME = "foxtrot-1", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-foxtrot" }
 
 [nodes.foxtrot-2]
 image = "experiment-node:latest"
@@ -324,7 +603,7 @@ network = "zone-foxtrot"
 ip = "10.0.60.11"
 hostname = "foxtrot-2"
 volumes = ["experiment-logs-foxtrot-2:/var/log/experiment:Z"]
-environment = { NODE_NAME = "foxtrot-2", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "foxtrot" }
+environment = { NODE_NAME = "foxtrot-2", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-foxtrot" }
 
 [nodes.foxtrot-3]
 image = "experiment-node:latest"
@@ -332,4 +611,60 @@ network = "zone-foxtrot"
 ip = "10.0.60.12"
 hostname = "foxtrot-3"
 volumes = ["experiment-logs-foxtrot-3:/var/log/experiment:Z"]
-environment = { NODE_NAME = "foxtrot-3", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "foxtrot" }
+environment = { NODE_NAME = "foxtrot-3", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-foxtrot" }
+
+[nodes.foxtrot-4]
+image = "experiment-node:latest"
+network = "zone-foxtrot"
+ip = "10.0.60.13"
+hostname = "foxtrot-4"
+volumes = ["experiment-logs-foxtrot-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "foxtrot-4", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-foxtrot" }
+
+[nodes.foxtrot-5]
+image = "experiment-node:latest"
+network = "zone-foxtrot"
+ip = "10.0.60.14"
+hostname = "foxtrot-5"
+volumes = ["experiment-logs-foxtrot-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "foxtrot-5", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-foxtrot" }
+
+[nodes.foxtrot-6]
+image = "experiment-node:latest"
+network = "zone-foxtrot"
+ip = "10.0.60.15"
+hostname = "foxtrot-6"
+volumes = ["experiment-logs-foxtrot-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "foxtrot-6", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-foxtrot" }
+
+[nodes.foxtrot-7]
+image = "experiment-node:latest"
+network = "zone-foxtrot"
+ip = "10.0.60.16"
+hostname = "foxtrot-7"
+volumes = ["experiment-logs-foxtrot-7:/var/log/experiment:Z"]
+environment = { NODE_NAME = "foxtrot-7", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-foxtrot" }
+
+[nodes.foxtrot-8]
+image = "experiment-node:latest"
+network = "zone-foxtrot"
+ip = "10.0.60.17"
+hostname = "foxtrot-8"
+volumes = ["experiment-logs-foxtrot-8:/var/log/experiment:Z"]
+environment = { NODE_NAME = "foxtrot-8", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-foxtrot" }
+
+[nodes.foxtrot-9]
+image = "experiment-node:latest"
+network = "zone-foxtrot"
+ip = "10.0.60.18"
+hostname = "foxtrot-9"
+volumes = ["experiment-logs-foxtrot-9:/var/log/experiment:Z"]
+environment = { NODE_NAME = "foxtrot-9", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-foxtrot" }
+
+[nodes.foxtrot-10]
+image = "experiment-node:latest"
+network = "zone-foxtrot"
+ip = "10.0.60.19"
+hostname = "foxtrot-10"
+volumes = ["experiment-logs-foxtrot-10:/var/log/experiment:Z"]
+environment = { NODE_NAME = "foxtrot-10", EXPERIMENT_ID = "random-mesh-experiment", ZONE = "zone-foxtrot" }

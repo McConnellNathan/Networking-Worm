@@ -19,16 +19,16 @@ Topology files are uploaded to the VM before every boot, so a new or edited topo
 
 | Folder | Networks | Nodes | Routers | Shape |
 | --- | --- | --- | --- | --- |
-| `flat` | 1 | 4 | 0 | Baseline: one unsegmented network |
-| `segmented` | 2 | 4 | 1 | Two networks behind one filtering router |
-| `diode` | 2 | 4 | 1 | A data diode: only the protected network may open connections out |
-| `dmz` | 3 | 7 | 2 | External → DMZ → internal, behind outer and inner routers |
-| `star` | 4 | 8 | 1 | Hub-and-spoke: three spokes reach each other only through the hub router |
-| `chain` | 4 | 8 | 3 | Four networks in a line; links cross up to three routers |
-| `ring` | 4 | 8 | 4 | Four networks in a loop, so there are redundant paths |
-| `purdue` | 4 | 10 | 3 | Purdue ICS model: enterprise, IDMZ, operations and control cell |
-| `enterprise` | 5 | 14 | 2 | Campus: backbone, departments, services and a filtered datacenter |
-| `random_mesh` | 6 | 20 | 5 | Irregular mesh with shortcuts, a chokepoint and a dead end |
+| `flat` | 1 | 50 | 0 | Baseline: one unsegmented network (50 nodes) |
+| `segmented` | 2 | 50 | 1 | Two networks behind one filtering router (25 nodes per subnet) |
+| `diode` | 2 | 50 | 1 | A data diode: SCADA core (25) to enterprise monitoring (25) |
+| `dmz` | 3 | 54 | 2 | External (18) → DMZ (18) → internal (18), behind outer and inner routers |
+| `star` | 4 | 56 | 1 | Hub-and-spoke: central hub (14) and three branch spokes (14 each) |
+| `chain` | 4 | 52 | 3 | Four networks in a line; links cross up to three routers (13 per hop) |
+| `ring` | 4 | 52 | 4 | Four networks in a loop, so there are redundant paths (13 per segment) |
+| `purdue` | 4 | 56 | 3 | Purdue ICS model: Enterprise, IDMZ, Operations, Control Cell (14 each) |
+| `enterprise` | 5 | 60 | 2 | Campus: backbone (10), HR (12), Dev (14), services (12), datacenter (12) |
+| `random_mesh` | 6 | 60 | 5 | Irregular mesh across 6 zones (10 per zone) with shortcuts and chokepoints |
 
 [containers/README.md](../README.md#internal-podman-topologies) describes each one in more
 detail.

@@ -352,7 +352,8 @@ def test_every_shipped_topology_loads(name):
 # --- generated commands ----------------------------------------------------
 
 def test_commands_run_in_order_networks_routers_observer_nodes():
-    cmds = generate_start_commands(load_topology("segmented"))
+    topo = load_topology("segmented")
+    cmds = generate_start_commands(topo)
     kinds = []
     for c in cmds:
         if c[:3] == ["podman", "network", "create"]:
@@ -361,12 +362,14 @@ def test_commands_run_in_order_networks_routers_observer_nodes():
             kinds.append("connect-" + c[-1])
         else:
             kinds.append(c[c.index("--name") + 1])
-    assert kinds == ["network", "network", "boundary-router", "connect-boundary-router",
-                     "observer", "connect-observer", "node-a", "node-b", "node-c", "node-d"]
+    assert kinds[:6] == ["network", "network", "boundary-router", "connect-boundary-router",
+                         "observer", "connect-observer"]
+    assert kinds[6:] == list(topo["nodes"].keys())
 
 
 def test_observer_container_listens_everywhere_but_cannot_forward_or_publish():
-    cmds = generate_start_commands(load_topology("segmented"))
+    topo = load_topology("segmented")
+    cmds = generate_start_commands(topo)
     observer = node_command(cmds, "observer")
     text = " ".join(observer)
     assert "NET_ADMIN" not in text and "ip_forward" not in text
@@ -379,21 +382,19 @@ def test_observer_container_listens_everywhere_but_cannot_forward_or_publish():
     assert flag_values(tail, "--host") == ["0.0.0.0"]
     assert flag_values(tail, "--db") == ["/data/experiments.sqlite"]
     assert "--no-open-ui" in tail and "--auto" in tail
-    assert flag_values(tail, "--expect-node") == ["node-a", "node-b", "node-c", "node-d"]
-    assert flag_values(tail, "--expect-link") == ["node-a:node-b", "node-b:node-c", "node-c:node-d"]
+    assert flag_values(tail, "--expect-node") == list(topo["nodes"].keys())
+    assert flag_values(tail, "--expect-link") == [f"{a}:{b}" for a, b in topo["topology"]["links"]]
     assert flag_values(tail, "--duration") == ["60"]
-    assert flag_values(tail, "--join-timeout") == ["60"]
+    assert flag_values(tail, "--join-timeout") == ["120"]
 
 
 def test_each_node_dials_and_admits_exactly_its_linked_nodes():
-    cmds = generate_start_commands(load_topology("segmented"))
-    expected = {
-        "node-a": (["10.0.1.11:5000"], ["node-b"], "10.0.1.250:7000"),
-        "node-b": (["10.0.1.10:5000", "10.0.2.10:5000"], ["node-a", "node-c"], "10.0.1.250:7000"),
-        "node-c": (["10.0.1.11:5000", "10.0.2.11:5000"], ["node-b", "node-d"], "10.0.2.250:7000"),
-        "node-d": (["10.0.2.10:5000"], ["node-c"], "10.0.2.250:7000"),
-    }
-    for name, (peers, admitted, observer) in expected.items():
+    topo = load_topology("segmented")
+    cmds = generate_start_commands(topo)
+    for name in topo["nodes"]:
+        peers = [f"{topo['nodes'][linked]['ip']}:5000" for linked in manager.linked_nodes(topo, name)]
+        admitted = manager.linked_nodes(topo, name)
+        observer = f"{'10.0.1.250' if topo['nodes'][name]['network'] == 'net-a' else '10.0.2.250'}:7000"
         cmd = node_command(cmds, name)
         tail = cmd[cmd.index("python3"):]
         assert tail[:2] == ["python3", "/app/agent/node.py"]

@@ -1,67 +1,110 @@
-# Topology: Industrial Purdue Model Architecture (ISA-99 / IEC 62443)
-# Multi-zone critical infrastructure architecture with Enterprise (L4), IDMZ (L3.5),
-# Plant Operations (L3), and Control Cell (L1/L2) separated by multi-layer firewalls and diode.
-
 [topology]
 name = "purdue"
 description = "Hierarchical Purdue model for ICS/SCADA security with IDMZ and control cells"
 experiment_id = "purdue-experiment"
-# Messaging: port 4840 (OPC UA) passes the OT firewall, not the IDMZ firewall.
-# Seeded in the control cell, the infection climbs through the diode to
-# Level 3 and the IDMZ, and cannot reach Level 4. Control-cell nodes dial up
-# through the diode; Level 3 can never dial down.
 port = 4840
-links = [
-    ["plc-reactor-controller", "plc-cooling-pump"],
-    ["plc-cooling-pump", "safety-instrumented-sys"],
-    ["plc-reactor-controller", "scada-master-server"],
-    ["scada-master-server", "engineering-workstation"],
-    ["engineering-workstation", "plant-hmi-console"],
-    ["plant-hmi-console", "idmz-jump-host"],
-    ["idmz-jump-host", "idmz-historian-mirror"],
-    ["corp-erp-client", "corp-workstation"],
-]
 infection = "flood"
-initial_infected = ["plc-reactor-controller"]
+initial_infected = ["plc-reactor-controller-1"]
+duration = 60
+join_timeout = 120
+links = [
+    ["plc-reactor-controller-1", "plc-reactor-controller-2"],
+    ["plc-reactor-controller-2", "plc-reactor-controller-3"],
+    ["plc-reactor-controller-3", "plc-reactor-controller-4"],
+    ["plc-reactor-controller-4", "plc-reactor-controller-5"],
+    ["plc-reactor-controller-5", "plc-cooling-pump-1"],
+    ["plc-cooling-pump-1", "plc-cooling-pump-2"],
+    ["plc-cooling-pump-2", "plc-cooling-pump-3"],
+    ["plc-cooling-pump-3", "plc-cooling-pump-4"],
+    ["plc-cooling-pump-4", "plc-cooling-pump-5"],
+    ["plc-cooling-pump-5", "safety-instrumented-sys-1"],
+    ["safety-instrumented-sys-1", "safety-instrumented-sys-2"],
+    ["safety-instrumented-sys-2", "safety-instrumented-sys-3"],
+    ["safety-instrumented-sys-3", "safety-instrumented-sys-4"],
+    ["safety-instrumented-sys-4", "plc-reactor-controller-1"],
+    ["plc-reactor-controller-1", "plc-reactor-controller-5"],
+    ["plc-reactor-controller-5", "plc-cooling-pump-4"],
+    ["plc-cooling-pump-4", "safety-instrumented-sys-3"],
+    ["safety-instrumented-sys-3", "plc-reactor-controller-3"],
+    ["scada-master-server-1", "scada-master-server-2"],
+    ["scada-master-server-2", "scada-master-server-3"],
+    ["scada-master-server-3", "scada-master-server-4"],
+    ["scada-master-server-4", "engineering-workstation-1"],
+    ["engineering-workstation-1", "engineering-workstation-2"],
+    ["engineering-workstation-2", "engineering-workstation-3"],
+    ["engineering-workstation-3", "engineering-workstation-4"],
+    ["engineering-workstation-4", "engineering-workstation-5"],
+    ["engineering-workstation-5", "plant-hmi-console-1"],
+    ["plant-hmi-console-1", "plant-hmi-console-2"],
+    ["plant-hmi-console-2", "plant-hmi-console-3"],
+    ["plant-hmi-console-3", "plant-hmi-console-4"],
+    ["plant-hmi-console-4", "plant-hmi-console-5"],
+    ["plant-hmi-console-5", "scada-master-server-1"],
+    ["scada-master-server-1", "engineering-workstation-1"],
+    ["engineering-workstation-1", "engineering-workstation-5"],
+    ["engineering-workstation-5", "plant-hmi-console-4"],
+    ["plant-hmi-console-4", "scada-master-server-3"],
+    ["idmz-jump-host-1", "idmz-jump-host-2"],
+    ["idmz-jump-host-2", "idmz-jump-host-3"],
+    ["idmz-jump-host-3", "idmz-jump-host-4"],
+    ["idmz-jump-host-4", "idmz-jump-host-5"],
+    ["idmz-jump-host-5", "idmz-jump-host-6"],
+    ["idmz-jump-host-6", "idmz-jump-host-7"],
+    ["idmz-jump-host-7", "idmz-historian-mirror-1"],
+    ["idmz-historian-mirror-1", "idmz-historian-mirror-2"],
+    ["idmz-historian-mirror-2", "idmz-historian-mirror-3"],
+    ["idmz-historian-mirror-3", "idmz-historian-mirror-4"],
+    ["idmz-historian-mirror-4", "idmz-historian-mirror-5"],
+    ["idmz-historian-mirror-5", "idmz-historian-mirror-6"],
+    ["idmz-historian-mirror-6", "idmz-historian-mirror-7"],
+    ["idmz-historian-mirror-7", "idmz-jump-host-1"],
+    ["idmz-jump-host-1", "idmz-jump-host-5"],
+    ["idmz-jump-host-5", "idmz-historian-mirror-2"],
+    ["idmz-historian-mirror-2", "idmz-historian-mirror-6"],
+    ["idmz-historian-mirror-6", "idmz-jump-host-3"],
+    ["corp-erp-client-1", "corp-erp-client-2"],
+    ["corp-erp-client-2", "corp-erp-client-3"],
+    ["corp-erp-client-3", "corp-erp-client-4"],
+    ["corp-erp-client-4", "corp-erp-client-5"],
+    ["corp-erp-client-5", "corp-erp-client-6"],
+    ["corp-erp-client-6", "corp-erp-client-7"],
+    ["corp-erp-client-7", "corp-workstation-1"],
+    ["corp-workstation-1", "corp-workstation-2"],
+    ["corp-workstation-2", "corp-workstation-3"],
+    ["corp-workstation-3", "corp-workstation-4"],
+    ["corp-workstation-4", "corp-workstation-5"],
+    ["corp-workstation-5", "corp-workstation-6"],
+    ["corp-workstation-6", "corp-workstation-7"],
+    ["corp-workstation-7", "corp-erp-client-1"],
+    ["corp-erp-client-1", "corp-erp-client-5"],
+    ["corp-erp-client-5", "corp-workstation-2"],
+    ["corp-workstation-2", "corp-workstation-6"],
+    ["corp-workstation-6", "corp-erp-client-3"],
+    ["plant-hmi-console-1", "idmz-jump-host-1"],
+]
 
 [networks.purdue-level4-enterprise]
 subnet = "10.0.40.0/24"
 gateway = "10.0.40.254"
-routes = [
-    "10.0.30.0/24,10.0.40.1",
-    "10.0.20.0/24,10.0.40.1",
-    "10.0.10.0/24,10.0.40.1",
-]
+routes = ["10.0.30.0/24,10.0.40.1", "10.0.20.0/24,10.0.40.1", "10.0.10.0/24,10.0.40.1"]
 internal = true
 
 [networks.purdue-idmz]
 subnet = "10.0.30.0/24"
 gateway = "10.0.30.254"
-routes = [
-    "10.0.40.0/24,10.0.30.1",
-    "10.0.20.0/24,10.0.30.2",
-    "10.0.10.0/24,10.0.30.2",
-]
+routes = ["10.0.40.0/24,10.0.30.1", "10.0.20.0/24,10.0.30.2", "10.0.10.0/24,10.0.30.2"]
 internal = true
 
 [networks.purdue-level3-operations]
 subnet = "10.0.20.0/24"
 gateway = "10.0.20.254"
-routes = [
-    "10.0.40.0/24,10.0.20.1",
-    "10.0.30.0/24,10.0.20.1",
-    "10.0.10.0/24,10.0.20.2",
-]
+routes = ["10.0.40.0/24,10.0.20.1", "10.0.30.0/24,10.0.20.1", "10.0.10.0/24,10.0.20.2"]
 internal = true
 
 [networks.purdue-level1-control]
 subnet = "10.0.10.0/24"
 gateway = "10.0.10.254"
-routes = [
-    "10.0.40.0/24,10.0.10.1",
-    "10.0.30.0/24,10.0.10.1",
-    "10.0.20.0/24,10.0.10.1",
-]
+routes = ["10.0.40.0/24,10.0.10.1", "10.0.30.0/24,10.0.10.1", "10.0.20.0/24,10.0.10.1"]
 internal = true
 
 [routers.idmz-firewall]
@@ -96,86 +139,450 @@ interfaces = [
     { network = "purdue-level3-operations", ip = "10.0.20.2" },
 ]
 
-# Level 4 Enterprise Network Nodes
-[nodes.corp-erp-client]
+[nodes.corp-erp-client-1]
 image = "experiment-node:latest"
 network = "purdue-level4-enterprise"
 ip = "10.0.40.10"
-hostname = "corp-erp-client"
-volumes = ["experiment-logs-corp-erp-client:/var/log/experiment:Z"]
-environment = { NODE_NAME = "corp-erp-client", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "4" }
+hostname = "corp-erp-client-1"
+volumes = ["experiment-logs-corp-erp-client-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "corp-erp-client-1", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "4" }
 
-[nodes.corp-workstation]
+[nodes.corp-erp-client-2]
 image = "experiment-node:latest"
 network = "purdue-level4-enterprise"
 ip = "10.0.40.11"
-hostname = "corp-workstation"
-volumes = ["experiment-logs-corp-workstation:/var/log/experiment:Z"]
-environment = { NODE_NAME = "corp-workstation", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "4" }
+hostname = "corp-erp-client-2"
+volumes = ["experiment-logs-corp-erp-client-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "corp-erp-client-2", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "4" }
 
-# IDMZ (Industrial Demilitarized Zone) Nodes
-[nodes.idmz-jump-host]
+[nodes.corp-erp-client-3]
+image = "experiment-node:latest"
+network = "purdue-level4-enterprise"
+ip = "10.0.40.12"
+hostname = "corp-erp-client-3"
+volumes = ["experiment-logs-corp-erp-client-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "corp-erp-client-3", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "4" }
+
+[nodes.corp-erp-client-4]
+image = "experiment-node:latest"
+network = "purdue-level4-enterprise"
+ip = "10.0.40.13"
+hostname = "corp-erp-client-4"
+volumes = ["experiment-logs-corp-erp-client-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "corp-erp-client-4", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "4" }
+
+[nodes.corp-erp-client-5]
+image = "experiment-node:latest"
+network = "purdue-level4-enterprise"
+ip = "10.0.40.14"
+hostname = "corp-erp-client-5"
+volumes = ["experiment-logs-corp-erp-client-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "corp-erp-client-5", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "4" }
+
+[nodes.corp-erp-client-6]
+image = "experiment-node:latest"
+network = "purdue-level4-enterprise"
+ip = "10.0.40.15"
+hostname = "corp-erp-client-6"
+volumes = ["experiment-logs-corp-erp-client-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "corp-erp-client-6", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "4" }
+
+[nodes.corp-erp-client-7]
+image = "experiment-node:latest"
+network = "purdue-level4-enterprise"
+ip = "10.0.40.16"
+hostname = "corp-erp-client-7"
+volumes = ["experiment-logs-corp-erp-client-7:/var/log/experiment:Z"]
+environment = { NODE_NAME = "corp-erp-client-7", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "4" }
+
+[nodes.corp-workstation-1]
+image = "experiment-node:latest"
+network = "purdue-level4-enterprise"
+ip = "10.0.40.17"
+hostname = "corp-workstation-1"
+volumes = ["experiment-logs-corp-workstation-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "corp-workstation-1", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "4" }
+
+[nodes.corp-workstation-2]
+image = "experiment-node:latest"
+network = "purdue-level4-enterprise"
+ip = "10.0.40.18"
+hostname = "corp-workstation-2"
+volumes = ["experiment-logs-corp-workstation-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "corp-workstation-2", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "4" }
+
+[nodes.corp-workstation-3]
+image = "experiment-node:latest"
+network = "purdue-level4-enterprise"
+ip = "10.0.40.19"
+hostname = "corp-workstation-3"
+volumes = ["experiment-logs-corp-workstation-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "corp-workstation-3", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "4" }
+
+[nodes.corp-workstation-4]
+image = "experiment-node:latest"
+network = "purdue-level4-enterprise"
+ip = "10.0.40.20"
+hostname = "corp-workstation-4"
+volumes = ["experiment-logs-corp-workstation-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "corp-workstation-4", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "4" }
+
+[nodes.corp-workstation-5]
+image = "experiment-node:latest"
+network = "purdue-level4-enterprise"
+ip = "10.0.40.21"
+hostname = "corp-workstation-5"
+volumes = ["experiment-logs-corp-workstation-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "corp-workstation-5", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "4" }
+
+[nodes.corp-workstation-6]
+image = "experiment-node:latest"
+network = "purdue-level4-enterprise"
+ip = "10.0.40.22"
+hostname = "corp-workstation-6"
+volumes = ["experiment-logs-corp-workstation-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "corp-workstation-6", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "4" }
+
+[nodes.corp-workstation-7]
+image = "experiment-node:latest"
+network = "purdue-level4-enterprise"
+ip = "10.0.40.23"
+hostname = "corp-workstation-7"
+volumes = ["experiment-logs-corp-workstation-7:/var/log/experiment:Z"]
+environment = { NODE_NAME = "corp-workstation-7", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "4" }
+
+[nodes.idmz-jump-host-1]
 image = "experiment-node:latest"
 network = "purdue-idmz"
 ip = "10.0.30.10"
-hostname = "idmz-jump-host"
-volumes = ["experiment-logs-idmz-jump-host:/var/log/experiment:Z"]
-environment = { NODE_NAME = "idmz-jump-host", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3.5" }
+hostname = "idmz-jump-host-1"
+volumes = ["experiment-logs-idmz-jump-host-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "idmz-jump-host-1", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3.5" }
 
-[nodes.idmz-historian-mirror]
+[nodes.idmz-jump-host-2]
 image = "experiment-node:latest"
 network = "purdue-idmz"
 ip = "10.0.30.11"
-hostname = "idmz-historian-mirror"
-volumes = ["experiment-logs-idmz-historian-mirror:/var/log/experiment:Z"]
-environment = { NODE_NAME = "idmz-historian-mirror", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3.5" }
+hostname = "idmz-jump-host-2"
+volumes = ["experiment-logs-idmz-jump-host-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "idmz-jump-host-2", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3.5" }
 
-# Level 3 Operations & Control Nodes
-[nodes.scada-master-server]
+[nodes.idmz-jump-host-3]
+image = "experiment-node:latest"
+network = "purdue-idmz"
+ip = "10.0.30.12"
+hostname = "idmz-jump-host-3"
+volumes = ["experiment-logs-idmz-jump-host-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "idmz-jump-host-3", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3.5" }
+
+[nodes.idmz-jump-host-4]
+image = "experiment-node:latest"
+network = "purdue-idmz"
+ip = "10.0.30.13"
+hostname = "idmz-jump-host-4"
+volumes = ["experiment-logs-idmz-jump-host-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "idmz-jump-host-4", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3.5" }
+
+[nodes.idmz-jump-host-5]
+image = "experiment-node:latest"
+network = "purdue-idmz"
+ip = "10.0.30.14"
+hostname = "idmz-jump-host-5"
+volumes = ["experiment-logs-idmz-jump-host-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "idmz-jump-host-5", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3.5" }
+
+[nodes.idmz-jump-host-6]
+image = "experiment-node:latest"
+network = "purdue-idmz"
+ip = "10.0.30.15"
+hostname = "idmz-jump-host-6"
+volumes = ["experiment-logs-idmz-jump-host-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "idmz-jump-host-6", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3.5" }
+
+[nodes.idmz-jump-host-7]
+image = "experiment-node:latest"
+network = "purdue-idmz"
+ip = "10.0.30.16"
+hostname = "idmz-jump-host-7"
+volumes = ["experiment-logs-idmz-jump-host-7:/var/log/experiment:Z"]
+environment = { NODE_NAME = "idmz-jump-host-7", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3.5" }
+
+[nodes.idmz-historian-mirror-1]
+image = "experiment-node:latest"
+network = "purdue-idmz"
+ip = "10.0.30.17"
+hostname = "idmz-historian-mirror-1"
+volumes = ["experiment-logs-idmz-historian-mirror-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "idmz-historian-mirror-1", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3.5" }
+
+[nodes.idmz-historian-mirror-2]
+image = "experiment-node:latest"
+network = "purdue-idmz"
+ip = "10.0.30.18"
+hostname = "idmz-historian-mirror-2"
+volumes = ["experiment-logs-idmz-historian-mirror-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "idmz-historian-mirror-2", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3.5" }
+
+[nodes.idmz-historian-mirror-3]
+image = "experiment-node:latest"
+network = "purdue-idmz"
+ip = "10.0.30.19"
+hostname = "idmz-historian-mirror-3"
+volumes = ["experiment-logs-idmz-historian-mirror-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "idmz-historian-mirror-3", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3.5" }
+
+[nodes.idmz-historian-mirror-4]
+image = "experiment-node:latest"
+network = "purdue-idmz"
+ip = "10.0.30.20"
+hostname = "idmz-historian-mirror-4"
+volumes = ["experiment-logs-idmz-historian-mirror-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "idmz-historian-mirror-4", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3.5" }
+
+[nodes.idmz-historian-mirror-5]
+image = "experiment-node:latest"
+network = "purdue-idmz"
+ip = "10.0.30.21"
+hostname = "idmz-historian-mirror-5"
+volumes = ["experiment-logs-idmz-historian-mirror-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "idmz-historian-mirror-5", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3.5" }
+
+[nodes.idmz-historian-mirror-6]
+image = "experiment-node:latest"
+network = "purdue-idmz"
+ip = "10.0.30.22"
+hostname = "idmz-historian-mirror-6"
+volumes = ["experiment-logs-idmz-historian-mirror-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "idmz-historian-mirror-6", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3.5" }
+
+[nodes.idmz-historian-mirror-7]
+image = "experiment-node:latest"
+network = "purdue-idmz"
+ip = "10.0.30.23"
+hostname = "idmz-historian-mirror-7"
+volumes = ["experiment-logs-idmz-historian-mirror-7:/var/log/experiment:Z"]
+environment = { NODE_NAME = "idmz-historian-mirror-7", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3.5" }
+
+[nodes.scada-master-server-1]
 image = "experiment-node:latest"
 network = "purdue-level3-operations"
 ip = "10.0.20.10"
-hostname = "scada-master-server"
-volumes = ["experiment-logs-scada-master-server:/var/log/experiment:Z"]
-environment = { NODE_NAME = "scada-master-server", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3" }
+hostname = "scada-master-server-1"
+volumes = ["experiment-logs-scada-master-server-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "scada-master-server-1", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3" }
 
-[nodes.engineering-workstation]
+[nodes.scada-master-server-2]
 image = "experiment-node:latest"
 network = "purdue-level3-operations"
 ip = "10.0.20.11"
-hostname = "engineering-workstation"
-volumes = ["experiment-logs-engineering-workstation:/var/log/experiment:Z"]
-environment = { NODE_NAME = "engineering-workstation", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3" }
+hostname = "scada-master-server-2"
+volumes = ["experiment-logs-scada-master-server-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "scada-master-server-2", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3" }
 
-[nodes.plant-hmi-console]
+[nodes.scada-master-server-3]
 image = "experiment-node:latest"
 network = "purdue-level3-operations"
 ip = "10.0.20.12"
-hostname = "plant-hmi-console"
-volumes = ["experiment-logs-plant-hmi-console:/var/log/experiment:Z"]
-environment = { NODE_NAME = "plant-hmi-console", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3" }
+hostname = "scada-master-server-3"
+volumes = ["experiment-logs-scada-master-server-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "scada-master-server-3", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3" }
 
-# Level 1/2 Control Cell Nodes
-[nodes.plc-reactor-controller]
+[nodes.scada-master-server-4]
+image = "experiment-node:latest"
+network = "purdue-level3-operations"
+ip = "10.0.20.13"
+hostname = "scada-master-server-4"
+volumes = ["experiment-logs-scada-master-server-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "scada-master-server-4", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3" }
+
+[nodes.engineering-workstation-1]
+image = "experiment-node:latest"
+network = "purdue-level3-operations"
+ip = "10.0.20.14"
+hostname = "engineering-workstation-1"
+volumes = ["experiment-logs-engineering-workstation-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "engineering-workstation-1", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3" }
+
+[nodes.engineering-workstation-2]
+image = "experiment-node:latest"
+network = "purdue-level3-operations"
+ip = "10.0.20.15"
+hostname = "engineering-workstation-2"
+volumes = ["experiment-logs-engineering-workstation-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "engineering-workstation-2", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3" }
+
+[nodes.engineering-workstation-3]
+image = "experiment-node:latest"
+network = "purdue-level3-operations"
+ip = "10.0.20.16"
+hostname = "engineering-workstation-3"
+volumes = ["experiment-logs-engineering-workstation-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "engineering-workstation-3", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3" }
+
+[nodes.engineering-workstation-4]
+image = "experiment-node:latest"
+network = "purdue-level3-operations"
+ip = "10.0.20.17"
+hostname = "engineering-workstation-4"
+volumes = ["experiment-logs-engineering-workstation-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "engineering-workstation-4", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3" }
+
+[nodes.engineering-workstation-5]
+image = "experiment-node:latest"
+network = "purdue-level3-operations"
+ip = "10.0.20.18"
+hostname = "engineering-workstation-5"
+volumes = ["experiment-logs-engineering-workstation-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "engineering-workstation-5", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3" }
+
+[nodes.plant-hmi-console-1]
+image = "experiment-node:latest"
+network = "purdue-level3-operations"
+ip = "10.0.20.19"
+hostname = "plant-hmi-console-1"
+volumes = ["experiment-logs-plant-hmi-console-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "plant-hmi-console-1", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3" }
+
+[nodes.plant-hmi-console-2]
+image = "experiment-node:latest"
+network = "purdue-level3-operations"
+ip = "10.0.20.20"
+hostname = "plant-hmi-console-2"
+volumes = ["experiment-logs-plant-hmi-console-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "plant-hmi-console-2", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3" }
+
+[nodes.plant-hmi-console-3]
+image = "experiment-node:latest"
+network = "purdue-level3-operations"
+ip = "10.0.20.21"
+hostname = "plant-hmi-console-3"
+volumes = ["experiment-logs-plant-hmi-console-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "plant-hmi-console-3", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3" }
+
+[nodes.plant-hmi-console-4]
+image = "experiment-node:latest"
+network = "purdue-level3-operations"
+ip = "10.0.20.22"
+hostname = "plant-hmi-console-4"
+volumes = ["experiment-logs-plant-hmi-console-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "plant-hmi-console-4", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3" }
+
+[nodes.plant-hmi-console-5]
+image = "experiment-node:latest"
+network = "purdue-level3-operations"
+ip = "10.0.20.23"
+hostname = "plant-hmi-console-5"
+volumes = ["experiment-logs-plant-hmi-console-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "plant-hmi-console-5", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "3" }
+
+[nodes.plc-reactor-controller-1]
 image = "experiment-node:latest"
 network = "purdue-level1-control"
 ip = "10.0.10.10"
-hostname = "plc-reactor-controller"
-volumes = ["experiment-logs-plc-reactor-controller:/var/log/experiment:Z"]
-environment = { NODE_NAME = "plc-reactor-controller", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "1" }
+hostname = "plc-reactor-controller-1"
+volumes = ["experiment-logs-plc-reactor-controller-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "plc-reactor-controller-1", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "1" }
 
-[nodes.plc-cooling-pump]
+[nodes.plc-reactor-controller-2]
 image = "experiment-node:latest"
 network = "purdue-level1-control"
 ip = "10.0.10.11"
-hostname = "plc-cooling-pump"
-volumes = ["experiment-logs-plc-cooling-pump:/var/log/experiment:Z"]
-environment = { NODE_NAME = "plc-cooling-pump", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "1" }
+hostname = "plc-reactor-controller-2"
+volumes = ["experiment-logs-plc-reactor-controller-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "plc-reactor-controller-2", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "1" }
 
-[nodes.safety-instrumented-sys]
+[nodes.plc-reactor-controller-3]
 image = "experiment-node:latest"
 network = "purdue-level1-control"
 ip = "10.0.10.12"
-hostname = "safety-instrumented-sys"
-volumes = ["experiment-logs-safety-instrumented-sys:/var/log/experiment:Z"]
-environment = { NODE_NAME = "safety-instrumented-sys", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "1" }
+hostname = "plc-reactor-controller-3"
+volumes = ["experiment-logs-plc-reactor-controller-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "plc-reactor-controller-3", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "1" }
+
+[nodes.plc-reactor-controller-4]
+image = "experiment-node:latest"
+network = "purdue-level1-control"
+ip = "10.0.10.13"
+hostname = "plc-reactor-controller-4"
+volumes = ["experiment-logs-plc-reactor-controller-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "plc-reactor-controller-4", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "1" }
+
+[nodes.plc-reactor-controller-5]
+image = "experiment-node:latest"
+network = "purdue-level1-control"
+ip = "10.0.10.14"
+hostname = "plc-reactor-controller-5"
+volumes = ["experiment-logs-plc-reactor-controller-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "plc-reactor-controller-5", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "1" }
+
+[nodes.plc-cooling-pump-1]
+image = "experiment-node:latest"
+network = "purdue-level1-control"
+ip = "10.0.10.15"
+hostname = "plc-cooling-pump-1"
+volumes = ["experiment-logs-plc-cooling-pump-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "plc-cooling-pump-1", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "1" }
+
+[nodes.plc-cooling-pump-2]
+image = "experiment-node:latest"
+network = "purdue-level1-control"
+ip = "10.0.10.16"
+hostname = "plc-cooling-pump-2"
+volumes = ["experiment-logs-plc-cooling-pump-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "plc-cooling-pump-2", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "1" }
+
+[nodes.plc-cooling-pump-3]
+image = "experiment-node:latest"
+network = "purdue-level1-control"
+ip = "10.0.10.17"
+hostname = "plc-cooling-pump-3"
+volumes = ["experiment-logs-plc-cooling-pump-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "plc-cooling-pump-3", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "1" }
+
+[nodes.plc-cooling-pump-4]
+image = "experiment-node:latest"
+network = "purdue-level1-control"
+ip = "10.0.10.18"
+hostname = "plc-cooling-pump-4"
+volumes = ["experiment-logs-plc-cooling-pump-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "plc-cooling-pump-4", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "1" }
+
+[nodes.plc-cooling-pump-5]
+image = "experiment-node:latest"
+network = "purdue-level1-control"
+ip = "10.0.10.19"
+hostname = "plc-cooling-pump-5"
+volumes = ["experiment-logs-plc-cooling-pump-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "plc-cooling-pump-5", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "1" }
+
+[nodes.safety-instrumented-sys-1]
+image = "experiment-node:latest"
+network = "purdue-level1-control"
+ip = "10.0.10.20"
+hostname = "safety-instrumented-sys-1"
+volumes = ["experiment-logs-safety-instrumented-sys-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "safety-instrumented-sys-1", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "1" }
+
+[nodes.safety-instrumented-sys-2]
+image = "experiment-node:latest"
+network = "purdue-level1-control"
+ip = "10.0.10.21"
+hostname = "safety-instrumented-sys-2"
+volumes = ["experiment-logs-safety-instrumented-sys-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "safety-instrumented-sys-2", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "1" }
+
+[nodes.safety-instrumented-sys-3]
+image = "experiment-node:latest"
+network = "purdue-level1-control"
+ip = "10.0.10.22"
+hostname = "safety-instrumented-sys-3"
+volumes = ["experiment-logs-safety-instrumented-sys-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "safety-instrumented-sys-3", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "1" }
+
+[nodes.safety-instrumented-sys-4]
+image = "experiment-node:latest"
+network = "purdue-level1-control"
+ip = "10.0.10.23"
+hostname = "safety-instrumented-sys-4"
+volumes = ["experiment-logs-safety-instrumented-sys-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "safety-instrumented-sys-4", EXPERIMENT_ID = "purdue-experiment", PURDUE_LEVEL = "1" }

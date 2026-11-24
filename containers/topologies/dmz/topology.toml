@@ -1,49 +1,102 @@
-# Topology: DMZ (Three-Tier Perimeter) Architecture
-# Simulates enterprise multi-tier perimeter: External -> Outer Router -> DMZ -> Inner Router -> Internal
-
 [topology]
 name = "dmz"
 description = "Three-tier DMZ perimeter with outer and inner boundary routers"
 experiment_id = "dmz-experiment"
-# Messaging: port 8080 is the only node port the outer router passes, and the
-# inner router passes none of the node ports. Infection seeded outside spreads to
-# the DMZ and stops there. Internal nodes can only be linked to each other.
 port = 8080
-links = [
-    ["ext-client", "ext-scanner"],
-    ["ext-scanner", "dmz-web"],
-    ["dmz-web", "dmz-proxy"],
-    ["int-app", "int-db"],
-    ["int-db", "int-vault"],
-]
 infection = "flood"
-initial_infected = ["ext-client"]
+initial_infected = ["ext-client-1"]
+duration = 60
+join_timeout = 120
+links = [
+    ["ext-client-1", "ext-client-2"],
+    ["ext-client-2", "ext-client-3"],
+    ["ext-client-3", "ext-client-4"],
+    ["ext-client-4", "ext-client-5"],
+    ["ext-client-5", "ext-client-6"],
+    ["ext-client-6", "ext-client-7"],
+    ["ext-client-7", "ext-client-8"],
+    ["ext-client-8", "ext-client-9"],
+    ["ext-client-9", "ext-scanner-1"],
+    ["ext-scanner-1", "ext-scanner-2"],
+    ["ext-scanner-2", "ext-scanner-3"],
+    ["ext-scanner-3", "ext-scanner-4"],
+    ["ext-scanner-4", "ext-scanner-5"],
+    ["ext-scanner-5", "ext-scanner-6"],
+    ["ext-scanner-6", "ext-scanner-7"],
+    ["ext-scanner-7", "ext-scanner-8"],
+    ["ext-scanner-8", "ext-scanner-9"],
+    ["ext-scanner-9", "ext-client-1"],
+    ["ext-client-1", "ext-client-5"],
+    ["ext-client-5", "ext-client-9"],
+    ["ext-client-9", "ext-scanner-4"],
+    ["ext-scanner-4", "ext-scanner-8"],
+    ["ext-scanner-8", "ext-client-3"],
+    ["dmz-web-1", "dmz-web-2"],
+    ["dmz-web-2", "dmz-web-3"],
+    ["dmz-web-3", "dmz-web-4"],
+    ["dmz-web-4", "dmz-web-5"],
+    ["dmz-web-5", "dmz-web-6"],
+    ["dmz-web-6", "dmz-web-7"],
+    ["dmz-web-7", "dmz-web-8"],
+    ["dmz-web-8", "dmz-web-9"],
+    ["dmz-web-9", "dmz-proxy-1"],
+    ["dmz-proxy-1", "dmz-proxy-2"],
+    ["dmz-proxy-2", "dmz-proxy-3"],
+    ["dmz-proxy-3", "dmz-proxy-4"],
+    ["dmz-proxy-4", "dmz-proxy-5"],
+    ["dmz-proxy-5", "dmz-proxy-6"],
+    ["dmz-proxy-6", "dmz-proxy-7"],
+    ["dmz-proxy-7", "dmz-proxy-8"],
+    ["dmz-proxy-8", "dmz-proxy-9"],
+    ["dmz-proxy-9", "dmz-web-1"],
+    ["dmz-web-1", "dmz-web-5"],
+    ["dmz-web-5", "dmz-web-9"],
+    ["dmz-web-9", "dmz-proxy-4"],
+    ["dmz-proxy-4", "dmz-proxy-8"],
+    ["dmz-proxy-8", "dmz-web-3"],
+    ["int-app-1", "int-app-2"],
+    ["int-app-2", "int-app-3"],
+    ["int-app-3", "int-app-4"],
+    ["int-app-4", "int-app-5"],
+    ["int-app-5", "int-app-6"],
+    ["int-app-6", "int-db-1"],
+    ["int-db-1", "int-db-2"],
+    ["int-db-2", "int-db-3"],
+    ["int-db-3", "int-db-4"],
+    ["int-db-4", "int-db-5"],
+    ["int-db-5", "int-db-6"],
+    ["int-db-6", "int-vault-1"],
+    ["int-vault-1", "int-vault-2"],
+    ["int-vault-2", "int-vault-3"],
+    ["int-vault-3", "int-vault-4"],
+    ["int-vault-4", "int-vault-5"],
+    ["int-vault-5", "int-vault-6"],
+    ["int-vault-6", "int-app-1"],
+    ["int-app-1", "int-app-5"],
+    ["int-app-5", "int-db-3"],
+    ["int-db-3", "int-vault-1"],
+    ["int-vault-1", "int-vault-5"],
+    ["int-vault-5", "int-app-3"],
+    ["ext-scanner-1", "dmz-web-1"],
+    ["ext-scanner-9", "dmz-proxy-1"],
+]
 
 [networks.external-net]
 subnet = "10.0.1.0/24"
 gateway = "10.0.1.254"
-routes = [
-    "10.0.2.0/24,10.0.1.1",
-    "10.0.3.0/24,10.0.1.1",
-]
+routes = ["10.0.2.0/24,10.0.1.1", "10.0.3.0/24,10.0.1.1"]
 internal = true
 
 [networks.dmz-net]
 subnet = "10.0.2.0/24"
 gateway = "10.0.2.254"
-routes = [
-    "10.0.1.0/24,10.0.2.1",
-    "10.0.3.0/24,10.0.2.2",
-]
+routes = ["10.0.1.0/24,10.0.2.1", "10.0.3.0/24,10.0.2.2"]
 internal = true
 
 [networks.internal-net]
 subnet = "10.0.3.0/24"
 gateway = "10.0.3.254"
-routes = [
-    "10.0.1.0/24,10.0.3.1",
-    "10.0.2.0/24,10.0.3.1",
-]
+routes = ["10.0.1.0/24,10.0.3.1", "10.0.2.0/24,10.0.3.1"]
 internal = true
 
 [routers.outer-router]
@@ -68,61 +121,434 @@ interfaces = [
     { network = "internal-net", ip = "10.0.3.1" },
 ]
 
-# External nodes (simulating external clients / entrypoints)
-[nodes.ext-client]
+[nodes.ext-client-1]
 image = "experiment-node:latest"
 network = "external-net"
 ip = "10.0.1.10"
-hostname = "ext-client"
-volumes = ["experiment-logs-ext-client:/var/log/experiment:Z"]
-environment = { NODE_NAME = "ext-client", EXPERIMENT_ID = "dmz-experiment", ROLE = "external-client" }
+hostname = "ext-client-1"
+volumes = ["experiment-logs-ext-client-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ext-client-1", EXPERIMENT_ID = "dmz-experiment", ROLE = "external-client" }
 
-[nodes.ext-scanner]
+[nodes.ext-client-2]
 image = "experiment-node:latest"
 network = "external-net"
 ip = "10.0.1.11"
-hostname = "ext-scanner"
-volumes = ["experiment-logs-ext-scanner:/var/log/experiment:Z"]
-environment = { NODE_NAME = "ext-scanner", EXPERIMENT_ID = "dmz-experiment", ROLE = "external-scanner" }
+hostname = "ext-client-2"
+volumes = ["experiment-logs-ext-client-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ext-client-2", EXPERIMENT_ID = "dmz-experiment", ROLE = "external-client" }
 
-# DMZ nodes (public-facing exposed services)
-[nodes.dmz-web]
+[nodes.ext-client-3]
+image = "experiment-node:latest"
+network = "external-net"
+ip = "10.0.1.12"
+hostname = "ext-client-3"
+volumes = ["experiment-logs-ext-client-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ext-client-3", EXPERIMENT_ID = "dmz-experiment", ROLE = "external-client" }
+
+[nodes.ext-client-4]
+image = "experiment-node:latest"
+network = "external-net"
+ip = "10.0.1.13"
+hostname = "ext-client-4"
+volumes = ["experiment-logs-ext-client-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ext-client-4", EXPERIMENT_ID = "dmz-experiment", ROLE = "external-client" }
+
+[nodes.ext-client-5]
+image = "experiment-node:latest"
+network = "external-net"
+ip = "10.0.1.14"
+hostname = "ext-client-5"
+volumes = ["experiment-logs-ext-client-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ext-client-5", EXPERIMENT_ID = "dmz-experiment", ROLE = "external-client" }
+
+[nodes.ext-client-6]
+image = "experiment-node:latest"
+network = "external-net"
+ip = "10.0.1.15"
+hostname = "ext-client-6"
+volumes = ["experiment-logs-ext-client-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ext-client-6", EXPERIMENT_ID = "dmz-experiment", ROLE = "external-client" }
+
+[nodes.ext-client-7]
+image = "experiment-node:latest"
+network = "external-net"
+ip = "10.0.1.16"
+hostname = "ext-client-7"
+volumes = ["experiment-logs-ext-client-7:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ext-client-7", EXPERIMENT_ID = "dmz-experiment", ROLE = "external-client" }
+
+[nodes.ext-client-8]
+image = "experiment-node:latest"
+network = "external-net"
+ip = "10.0.1.17"
+hostname = "ext-client-8"
+volumes = ["experiment-logs-ext-client-8:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ext-client-8", EXPERIMENT_ID = "dmz-experiment", ROLE = "external-client" }
+
+[nodes.ext-client-9]
+image = "experiment-node:latest"
+network = "external-net"
+ip = "10.0.1.18"
+hostname = "ext-client-9"
+volumes = ["experiment-logs-ext-client-9:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ext-client-9", EXPERIMENT_ID = "dmz-experiment", ROLE = "external-client" }
+
+[nodes.ext-scanner-1]
+image = "experiment-node:latest"
+network = "external-net"
+ip = "10.0.1.19"
+hostname = "ext-scanner-1"
+volumes = ["experiment-logs-ext-scanner-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ext-scanner-1", EXPERIMENT_ID = "dmz-experiment", ROLE = "external-scanner" }
+
+[nodes.ext-scanner-2]
+image = "experiment-node:latest"
+network = "external-net"
+ip = "10.0.1.20"
+hostname = "ext-scanner-2"
+volumes = ["experiment-logs-ext-scanner-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ext-scanner-2", EXPERIMENT_ID = "dmz-experiment", ROLE = "external-scanner" }
+
+[nodes.ext-scanner-3]
+image = "experiment-node:latest"
+network = "external-net"
+ip = "10.0.1.21"
+hostname = "ext-scanner-3"
+volumes = ["experiment-logs-ext-scanner-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ext-scanner-3", EXPERIMENT_ID = "dmz-experiment", ROLE = "external-scanner" }
+
+[nodes.ext-scanner-4]
+image = "experiment-node:latest"
+network = "external-net"
+ip = "10.0.1.22"
+hostname = "ext-scanner-4"
+volumes = ["experiment-logs-ext-scanner-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ext-scanner-4", EXPERIMENT_ID = "dmz-experiment", ROLE = "external-scanner" }
+
+[nodes.ext-scanner-5]
+image = "experiment-node:latest"
+network = "external-net"
+ip = "10.0.1.23"
+hostname = "ext-scanner-5"
+volumes = ["experiment-logs-ext-scanner-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ext-scanner-5", EXPERIMENT_ID = "dmz-experiment", ROLE = "external-scanner" }
+
+[nodes.ext-scanner-6]
+image = "experiment-node:latest"
+network = "external-net"
+ip = "10.0.1.24"
+hostname = "ext-scanner-6"
+volumes = ["experiment-logs-ext-scanner-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ext-scanner-6", EXPERIMENT_ID = "dmz-experiment", ROLE = "external-scanner" }
+
+[nodes.ext-scanner-7]
+image = "experiment-node:latest"
+network = "external-net"
+ip = "10.0.1.25"
+hostname = "ext-scanner-7"
+volumes = ["experiment-logs-ext-scanner-7:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ext-scanner-7", EXPERIMENT_ID = "dmz-experiment", ROLE = "external-scanner" }
+
+[nodes.ext-scanner-8]
+image = "experiment-node:latest"
+network = "external-net"
+ip = "10.0.1.26"
+hostname = "ext-scanner-8"
+volumes = ["experiment-logs-ext-scanner-8:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ext-scanner-8", EXPERIMENT_ID = "dmz-experiment", ROLE = "external-scanner" }
+
+[nodes.ext-scanner-9]
+image = "experiment-node:latest"
+network = "external-net"
+ip = "10.0.1.27"
+hostname = "ext-scanner-9"
+volumes = ["experiment-logs-ext-scanner-9:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ext-scanner-9", EXPERIMENT_ID = "dmz-experiment", ROLE = "external-scanner" }
+
+[nodes.dmz-web-1]
 image = "experiment-node:latest"
 network = "dmz-net"
 ip = "10.0.2.10"
-hostname = "dmz-web"
-volumes = ["experiment-logs-dmz-web:/var/log/experiment:Z"]
-environment = { NODE_NAME = "dmz-web", EXPERIMENT_ID = "dmz-experiment", ROLE = "dmz-webserver" }
+hostname = "dmz-web-1"
+volumes = ["experiment-logs-dmz-web-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dmz-web-1", EXPERIMENT_ID = "dmz-experiment", ROLE = "dmz-webserver" }
 
-[nodes.dmz-proxy]
+[nodes.dmz-web-2]
 image = "experiment-node:latest"
 network = "dmz-net"
 ip = "10.0.2.11"
-hostname = "dmz-proxy"
-volumes = ["experiment-logs-dmz-proxy:/var/log/experiment:Z"]
-environment = { NODE_NAME = "dmz-proxy", EXPERIMENT_ID = "dmz-experiment", ROLE = "dmz-reverse-proxy" }
+hostname = "dmz-web-2"
+volumes = ["experiment-logs-dmz-web-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dmz-web-2", EXPERIMENT_ID = "dmz-experiment", ROLE = "dmz-webserver" }
 
-# Internal protected nodes (high-value targets / crown jewels)
-[nodes.int-app]
+[nodes.dmz-web-3]
+image = "experiment-node:latest"
+network = "dmz-net"
+ip = "10.0.2.12"
+hostname = "dmz-web-3"
+volumes = ["experiment-logs-dmz-web-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dmz-web-3", EXPERIMENT_ID = "dmz-experiment", ROLE = "dmz-webserver" }
+
+[nodes.dmz-web-4]
+image = "experiment-node:latest"
+network = "dmz-net"
+ip = "10.0.2.13"
+hostname = "dmz-web-4"
+volumes = ["experiment-logs-dmz-web-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dmz-web-4", EXPERIMENT_ID = "dmz-experiment", ROLE = "dmz-webserver" }
+
+[nodes.dmz-web-5]
+image = "experiment-node:latest"
+network = "dmz-net"
+ip = "10.0.2.14"
+hostname = "dmz-web-5"
+volumes = ["experiment-logs-dmz-web-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dmz-web-5", EXPERIMENT_ID = "dmz-experiment", ROLE = "dmz-webserver" }
+
+[nodes.dmz-web-6]
+image = "experiment-node:latest"
+network = "dmz-net"
+ip = "10.0.2.15"
+hostname = "dmz-web-6"
+volumes = ["experiment-logs-dmz-web-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dmz-web-6", EXPERIMENT_ID = "dmz-experiment", ROLE = "dmz-webserver" }
+
+[nodes.dmz-web-7]
+image = "experiment-node:latest"
+network = "dmz-net"
+ip = "10.0.2.16"
+hostname = "dmz-web-7"
+volumes = ["experiment-logs-dmz-web-7:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dmz-web-7", EXPERIMENT_ID = "dmz-experiment", ROLE = "dmz-webserver" }
+
+[nodes.dmz-web-8]
+image = "experiment-node:latest"
+network = "dmz-net"
+ip = "10.0.2.17"
+hostname = "dmz-web-8"
+volumes = ["experiment-logs-dmz-web-8:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dmz-web-8", EXPERIMENT_ID = "dmz-experiment", ROLE = "dmz-webserver" }
+
+[nodes.dmz-web-9]
+image = "experiment-node:latest"
+network = "dmz-net"
+ip = "10.0.2.18"
+hostname = "dmz-web-9"
+volumes = ["experiment-logs-dmz-web-9:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dmz-web-9", EXPERIMENT_ID = "dmz-experiment", ROLE = "dmz-webserver" }
+
+[nodes.dmz-proxy-1]
+image = "experiment-node:latest"
+network = "dmz-net"
+ip = "10.0.2.19"
+hostname = "dmz-proxy-1"
+volumes = ["experiment-logs-dmz-proxy-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dmz-proxy-1", EXPERIMENT_ID = "dmz-experiment", ROLE = "dmz-reverse-proxy" }
+
+[nodes.dmz-proxy-2]
+image = "experiment-node:latest"
+network = "dmz-net"
+ip = "10.0.2.20"
+hostname = "dmz-proxy-2"
+volumes = ["experiment-logs-dmz-proxy-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dmz-proxy-2", EXPERIMENT_ID = "dmz-experiment", ROLE = "dmz-reverse-proxy" }
+
+[nodes.dmz-proxy-3]
+image = "experiment-node:latest"
+network = "dmz-net"
+ip = "10.0.2.21"
+hostname = "dmz-proxy-3"
+volumes = ["experiment-logs-dmz-proxy-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dmz-proxy-3", EXPERIMENT_ID = "dmz-experiment", ROLE = "dmz-reverse-proxy" }
+
+[nodes.dmz-proxy-4]
+image = "experiment-node:latest"
+network = "dmz-net"
+ip = "10.0.2.22"
+hostname = "dmz-proxy-4"
+volumes = ["experiment-logs-dmz-proxy-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dmz-proxy-4", EXPERIMENT_ID = "dmz-experiment", ROLE = "dmz-reverse-proxy" }
+
+[nodes.dmz-proxy-5]
+image = "experiment-node:latest"
+network = "dmz-net"
+ip = "10.0.2.23"
+hostname = "dmz-proxy-5"
+volumes = ["experiment-logs-dmz-proxy-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dmz-proxy-5", EXPERIMENT_ID = "dmz-experiment", ROLE = "dmz-reverse-proxy" }
+
+[nodes.dmz-proxy-6]
+image = "experiment-node:latest"
+network = "dmz-net"
+ip = "10.0.2.24"
+hostname = "dmz-proxy-6"
+volumes = ["experiment-logs-dmz-proxy-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dmz-proxy-6", EXPERIMENT_ID = "dmz-experiment", ROLE = "dmz-reverse-proxy" }
+
+[nodes.dmz-proxy-7]
+image = "experiment-node:latest"
+network = "dmz-net"
+ip = "10.0.2.25"
+hostname = "dmz-proxy-7"
+volumes = ["experiment-logs-dmz-proxy-7:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dmz-proxy-7", EXPERIMENT_ID = "dmz-experiment", ROLE = "dmz-reverse-proxy" }
+
+[nodes.dmz-proxy-8]
+image = "experiment-node:latest"
+network = "dmz-net"
+ip = "10.0.2.26"
+hostname = "dmz-proxy-8"
+volumes = ["experiment-logs-dmz-proxy-8:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dmz-proxy-8", EXPERIMENT_ID = "dmz-experiment", ROLE = "dmz-reverse-proxy" }
+
+[nodes.dmz-proxy-9]
+image = "experiment-node:latest"
+network = "dmz-net"
+ip = "10.0.2.27"
+hostname = "dmz-proxy-9"
+volumes = ["experiment-logs-dmz-proxy-9:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dmz-proxy-9", EXPERIMENT_ID = "dmz-experiment", ROLE = "dmz-reverse-proxy" }
+
+[nodes.int-app-1]
 image = "experiment-node:latest"
 network = "internal-net"
 ip = "10.0.3.10"
-hostname = "int-app"
-volumes = ["experiment-logs-int-app:/var/log/experiment:Z"]
-environment = { NODE_NAME = "int-app", EXPERIMENT_ID = "dmz-experiment", ROLE = "internal-appserver" }
+hostname = "int-app-1"
+volumes = ["experiment-logs-int-app-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "int-app-1", EXPERIMENT_ID = "dmz-experiment", ROLE = "internal-appserver" }
 
-[nodes.int-db]
+[nodes.int-app-2]
 image = "experiment-node:latest"
 network = "internal-net"
 ip = "10.0.3.11"
-hostname = "int-db"
-volumes = ["experiment-logs-int-db:/var/log/experiment:Z"]
-environment = { NODE_NAME = "int-db", EXPERIMENT_ID = "dmz-experiment", ROLE = "internal-database" }
+hostname = "int-app-2"
+volumes = ["experiment-logs-int-app-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "int-app-2", EXPERIMENT_ID = "dmz-experiment", ROLE = "internal-appserver" }
 
-[nodes.int-vault]
+[nodes.int-app-3]
 image = "experiment-node:latest"
 network = "internal-net"
 ip = "10.0.3.12"
-hostname = "int-vault"
-volumes = ["experiment-logs-int-vault:/var/log/experiment:Z"]
-environment = { NODE_NAME = "int-vault", EXPERIMENT_ID = "dmz-experiment", ROLE = "internal-keyvault" }
+hostname = "int-app-3"
+volumes = ["experiment-logs-int-app-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "int-app-3", EXPERIMENT_ID = "dmz-experiment", ROLE = "internal-appserver" }
+
+[nodes.int-app-4]
+image = "experiment-node:latest"
+network = "internal-net"
+ip = "10.0.3.13"
+hostname = "int-app-4"
+volumes = ["experiment-logs-int-app-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "int-app-4", EXPERIMENT_ID = "dmz-experiment", ROLE = "internal-appserver" }
+
+[nodes.int-app-5]
+image = "experiment-node:latest"
+network = "internal-net"
+ip = "10.0.3.14"
+hostname = "int-app-5"
+volumes = ["experiment-logs-int-app-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "int-app-5", EXPERIMENT_ID = "dmz-experiment", ROLE = "internal-appserver" }
+
+[nodes.int-app-6]
+image = "experiment-node:latest"
+network = "internal-net"
+ip = "10.0.3.15"
+hostname = "int-app-6"
+volumes = ["experiment-logs-int-app-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "int-app-6", EXPERIMENT_ID = "dmz-experiment", ROLE = "internal-appserver" }
+
+[nodes.int-db-1]
+image = "experiment-node:latest"
+network = "internal-net"
+ip = "10.0.3.16"
+hostname = "int-db-1"
+volumes = ["experiment-logs-int-db-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "int-db-1", EXPERIMENT_ID = "dmz-experiment", ROLE = "internal-database" }
+
+[nodes.int-db-2]
+image = "experiment-node:latest"
+network = "internal-net"
+ip = "10.0.3.17"
+hostname = "int-db-2"
+volumes = ["experiment-logs-int-db-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "int-db-2", EXPERIMENT_ID = "dmz-experiment", ROLE = "internal-database" }
+
+[nodes.int-db-3]
+image = "experiment-node:latest"
+network = "internal-net"
+ip = "10.0.3.18"
+hostname = "int-db-3"
+volumes = ["experiment-logs-int-db-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "int-db-3", EXPERIMENT_ID = "dmz-experiment", ROLE = "internal-database" }
+
+[nodes.int-db-4]
+image = "experiment-node:latest"
+network = "internal-net"
+ip = "10.0.3.19"
+hostname = "int-db-4"
+volumes = ["experiment-logs-int-db-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "int-db-4", EXPERIMENT_ID = "dmz-experiment", ROLE = "internal-database" }
+
+[nodes.int-db-5]
+image = "experiment-node:latest"
+network = "internal-net"
+ip = "10.0.3.20"
+hostname = "int-db-5"
+volumes = ["experiment-logs-int-db-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "int-db-5", EXPERIMENT_ID = "dmz-experiment", ROLE = "internal-database" }
+
+[nodes.int-db-6]
+image = "experiment-node:latest"
+network = "internal-net"
+ip = "10.0.3.21"
+hostname = "int-db-6"
+volumes = ["experiment-logs-int-db-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "int-db-6", EXPERIMENT_ID = "dmz-experiment", ROLE = "internal-database" }
+
+[nodes.int-vault-1]
+image = "experiment-node:latest"
+network = "internal-net"
+ip = "10.0.3.22"
+hostname = "int-vault-1"
+volumes = ["experiment-logs-int-vault-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "int-vault-1", EXPERIMENT_ID = "dmz-experiment", ROLE = "internal-keyvault" }
+
+[nodes.int-vault-2]
+image = "experiment-node:latest"
+network = "internal-net"
+ip = "10.0.3.23"
+hostname = "int-vault-2"
+volumes = ["experiment-logs-int-vault-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "int-vault-2", EXPERIMENT_ID = "dmz-experiment", ROLE = "internal-keyvault" }
+
+[nodes.int-vault-3]
+image = "experiment-node:latest"
+network = "internal-net"
+ip = "10.0.3.24"
+hostname = "int-vault-3"
+volumes = ["experiment-logs-int-vault-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "int-vault-3", EXPERIMENT_ID = "dmz-experiment", ROLE = "internal-keyvault" }
+
+[nodes.int-vault-4]
+image = "experiment-node:latest"
+network = "internal-net"
+ip = "10.0.3.25"
+hostname = "int-vault-4"
+volumes = ["experiment-logs-int-vault-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "int-vault-4", EXPERIMENT_ID = "dmz-experiment", ROLE = "internal-keyvault" }
+
+[nodes.int-vault-5]
+image = "experiment-node:latest"
+network = "internal-net"
+ip = "10.0.3.26"
+hostname = "int-vault-5"
+volumes = ["experiment-logs-int-vault-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "int-vault-5", EXPERIMENT_ID = "dmz-experiment", ROLE = "internal-keyvault" }
+
+[nodes.int-vault-6]
+image = "experiment-node:latest"
+network = "internal-net"
+ip = "10.0.3.27"
+hostname = "int-vault-6"
+volumes = ["experiment-logs-int-vault-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "int-vault-6", EXPERIMENT_ID = "dmz-experiment", ROLE = "internal-keyvault" }

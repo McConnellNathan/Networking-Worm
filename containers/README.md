@@ -145,7 +145,7 @@ containers/topologies/
 ├── wizard.py                       # Interactive "create a new topology" wizard
 │
 ├── flat/
-│   └── topology.toml               # 4 nodes on a single internal subnet (10.0.1.0/24)
+│   └── topology.toml               # 50 nodes on a single internal subnet (10.0.1.0/24)
 │
 ├── segmented/
 │   ├── topology.toml               # Subnets A & B joined by a boundary router
@@ -169,22 +169,22 @@ containers/topologies/
 │   └── topology.toml               # 4-subnet redundant mesh / cyclic ring with 4 routers
 │
 ├── enterprise/
-│   └── topology.toml               # Large campus network: Backbone, HR, Dev, Corp Services, Datacenter (14 nodes)
+│   └── topology.toml               # Large campus network: Backbone, HR, Dev, Corp Services, Datacenter (60 nodes)
 │
 ├── purdue/
 │   └── topology.toml               # Purdue model ICS/SCADA architecture: Enterprise, IDMZ, Operations, Control Cell
 │
 └── random_mesh/
-    └── topology.toml               # Large organic / random mesh: 6 subnets, 5 routers, 20 nodes with irregular cross-links
+    └── topology.toml               # Large organic / random mesh: 6 subnets, 5 routers, 60 nodes with irregular cross-links
 ```
 
 ### 1. Flat Topology (`flat/`)
-A single-subnet environment (`10.0.1.0/24`, `--internal` mandatory) designed for baseline reachability and propagation testing between `node-a` through `node-d` (`10.0.1.10`–`10.0.1.13`).
+A single-subnet environment (`10.0.1.0/24`, `--internal` mandatory) designed for baseline reachability and propagation testing between 50 nodes `node-1` through `node-50` (`10.0.1.10`–`10.0.1.59`).
 
 ### 2. Segmented Topology (`segmented/`)
 A partitioned multi-subnet environment joined by a dual-homed router (`boundary-router`):
-- **Subnet A (`net-a`)**: `10.0.1.0/24` with `node-a` and `node-b`.
-- **Subnet B (`net-b`)**: `10.0.2.0/24` with `node-c` and `node-d`.
+- **Subnet A (`net-a`)**: `10.0.1.0/24` with 25 nodes (`node-a-1`–`node-a-25`).
+- **Subnet B (`net-b`)**: `10.0.2.0/24` with 25 nodes (`node-b-1`–`node-b-25`).
 - **Boundary Router**: Gateway routing packets between subnets with configurable firewall modes (`filter`, `drop`, `allow`, `diode`).
 
 ### 3. DMZ (Three-Tier Perimeter) Topology (`dmz/`)
@@ -213,10 +213,10 @@ Simulates industrial SCADA / ICS monitoring perimeters:
 
 ### 7. Cyclic Ring / Redundant Mesh Topology (`ring/`)
 Simulates redundant, self-healing routing topologies:
-- **4 Subnets, 4 Routers, 8 Nodes**: `ring-net-1` through `ring-net-4` arranged in a closed loop (`router-12`, `router-23`, `router-34`, `router-41`). Tests multi-path propagation and failover routing.
+- **4 Subnets, 4 Routers, 52 Nodes (13 per segment)**: `ring-net-1` through `ring-net-4` arranged in a closed loop (`router-12`, `router-23`, `router-34`, `router-41`). Tests multi-path propagation and failover routing.
 
 ### 8. Large Enterprise Campus Topology (`enterprise/`)
-Simulates a large-scale enterprise campus (14 nodes, 5 subnets, 2 routers):
+Simulates a large-scale enterprise campus (60 nodes, 5 subnets, 2 routers):
 - **`corp-backbone` (`10.0.100.0/24`)**: Core network with monitoring infrastructure (`noc-monitor`, `siem-collector`).
 - **`workstations-hr` (`10.0.10.0/24`)**: HR workstations and shared printer.
 - **`workstations-dev` (`10.0.20.0/24`)**: Development machines and build agent.
@@ -231,11 +231,11 @@ Simulates critical infrastructure segmented under ISA-99 / IEC 62443 standard zo
 - **Level 1/2 Control Cell (`10.0.10.0/24`)**: PLC controllers and safety instrumented systems protected by `safety-gateway` diode.
 
 ### 10. Complex Organic / Random Mesh Topology (`random_mesh/`)
-Simulates an organically evolved campus or autonomous system topology (20 nodes, 6 subnets, 5 multi-homed routers):
+Simulates an organically evolved campus or autonomous system topology (60 nodes, 6 subnets, 5 multi-homed routers):
 - **Irregular Cross-Links & Shortcuts**: `router-core` (3-way junction between Alpha, Bravo, Charlie), `router-bridge` (shortcut between Alpha and Delta), and `router-cross` (cross-link between Bravo, Delta, and Echo).
 - **Chokepoint Firewall**: `router-gateway` protects high-value enclave Echo from Charlie.
 - **Dead-End / Leaf Cul-de-Sac**: `router-edge` connects isolated remote branch Foxtrot to Delta.
-- **20 Nodes**: Uneven node densities (4 in Alpha and Charlie, 3 in Bravo, Delta, Echo, and Foxtrot) providing rich multipath worm propagation graphs.
+- **60 Nodes**: 10 nodes in each of the 6 zones (Alpha, Bravo, Charlie, Delta, Echo, and Foxtrot) providing rich multipath worm propagation graphs.
 
 ---
 

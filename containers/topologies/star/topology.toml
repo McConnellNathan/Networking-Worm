@@ -1,62 +1,111 @@
-# Topology: Hub-and-Spoke / Star Architecture
-# Central monitoring hub connects three isolated branch spokes (Spoke A, Spoke B, Spoke C).
-# Spoke nodes cannot communicate directly without routing through the hub router.
-
 [topology]
 name = "star"
 description = "Hub-and-spoke star network with central monitoring hub and three branch spokes"
 experiment_id = "star-experiment"
-# Messaging: every spoke reaches the others only through the hub.
-links = [
-    ["spoke-a-1", "spoke-a-2"],
-    ["spoke-b-1", "spoke-b-2"],
-    ["spoke-c-1", "spoke-c-2"],
-    ["spoke-a-1", "hub-collector"],
-    ["spoke-b-1", "hub-collector"],
-    ["spoke-c-1", "hub-collector"],
-    ["hub-collector", "hub-auth"],
-]
 infection = "flood"
 initial_infected = ["spoke-a-1"]
+duration = 60
+join_timeout = 120
+links = [
+    ["hub-collector-1", "hub-collector-2"],
+    ["hub-collector-2", "hub-collector-3"],
+    ["hub-collector-3", "hub-collector-4"],
+    ["hub-collector-4", "hub-collector-5"],
+    ["hub-collector-5", "hub-collector-6"],
+    ["hub-collector-6", "hub-collector-7"],
+    ["hub-collector-7", "hub-auth-1"],
+    ["hub-auth-1", "hub-auth-2"],
+    ["hub-auth-2", "hub-auth-3"],
+    ["hub-auth-3", "hub-auth-4"],
+    ["hub-auth-4", "hub-auth-5"],
+    ["hub-auth-5", "hub-auth-6"],
+    ["hub-auth-6", "hub-auth-7"],
+    ["hub-auth-7", "hub-collector-1"],
+    ["hub-collector-1", "hub-collector-5"],
+    ["hub-collector-5", "hub-auth-2"],
+    ["hub-auth-2", "hub-auth-6"],
+    ["hub-auth-6", "hub-collector-3"],
+    ["spoke-a-1", "spoke-a-2"],
+    ["spoke-a-2", "spoke-a-3"],
+    ["spoke-a-3", "spoke-a-4"],
+    ["spoke-a-4", "spoke-a-5"],
+    ["spoke-a-5", "spoke-a-6"],
+    ["spoke-a-6", "spoke-a-7"],
+    ["spoke-a-7", "spoke-a-8"],
+    ["spoke-a-8", "spoke-a-9"],
+    ["spoke-a-9", "spoke-a-10"],
+    ["spoke-a-10", "spoke-a-11"],
+    ["spoke-a-11", "spoke-a-12"],
+    ["spoke-a-12", "spoke-a-13"],
+    ["spoke-a-13", "spoke-a-14"],
+    ["spoke-a-14", "spoke-a-1"],
+    ["spoke-a-1", "spoke-a-5"],
+    ["spoke-a-5", "spoke-a-9"],
+    ["spoke-a-9", "spoke-a-13"],
+    ["spoke-a-13", "spoke-a-3"],
+    ["spoke-b-1", "spoke-b-2"],
+    ["spoke-b-2", "spoke-b-3"],
+    ["spoke-b-3", "spoke-b-4"],
+    ["spoke-b-4", "spoke-b-5"],
+    ["spoke-b-5", "spoke-b-6"],
+    ["spoke-b-6", "spoke-b-7"],
+    ["spoke-b-7", "spoke-b-8"],
+    ["spoke-b-8", "spoke-b-9"],
+    ["spoke-b-9", "spoke-b-10"],
+    ["spoke-b-10", "spoke-b-11"],
+    ["spoke-b-11", "spoke-b-12"],
+    ["spoke-b-12", "spoke-b-13"],
+    ["spoke-b-13", "spoke-b-14"],
+    ["spoke-b-14", "spoke-b-1"],
+    ["spoke-b-1", "spoke-b-5"],
+    ["spoke-b-5", "spoke-b-9"],
+    ["spoke-b-9", "spoke-b-13"],
+    ["spoke-b-13", "spoke-b-3"],
+    ["spoke-c-1", "spoke-c-2"],
+    ["spoke-c-2", "spoke-c-3"],
+    ["spoke-c-3", "spoke-c-4"],
+    ["spoke-c-4", "spoke-c-5"],
+    ["spoke-c-5", "spoke-c-6"],
+    ["spoke-c-6", "spoke-c-7"],
+    ["spoke-c-7", "spoke-c-8"],
+    ["spoke-c-8", "spoke-c-9"],
+    ["spoke-c-9", "spoke-c-10"],
+    ["spoke-c-10", "spoke-c-11"],
+    ["spoke-c-11", "spoke-c-12"],
+    ["spoke-c-12", "spoke-c-13"],
+    ["spoke-c-13", "spoke-c-14"],
+    ["spoke-c-14", "spoke-c-1"],
+    ["spoke-c-1", "spoke-c-5"],
+    ["spoke-c-5", "spoke-c-9"],
+    ["spoke-c-9", "spoke-c-13"],
+    ["spoke-c-13", "spoke-c-3"],
+    ["spoke-a-1", "hub-collector-1"],
+    ["spoke-b-1", "hub-collector-1"],
+    ["spoke-c-1", "hub-collector-1"],
+]
 
 [networks.hub-net]
 subnet = "10.0.10.0/24"
 gateway = "10.0.10.254"
-routes = [
-    "10.0.11.0/24,10.0.10.1",
-    "10.0.12.0/24,10.0.10.1",
-    "10.0.13.0/24,10.0.10.1",
-]
+routes = ["10.0.11.0/24,10.0.10.1", "10.0.12.0/24,10.0.10.1", "10.0.13.0/24,10.0.10.1"]
 internal = true
 
 [networks.spoke-a]
 subnet = "10.0.11.0/24"
 gateway = "10.0.11.254"
-routes = [
-    "10.0.10.0/24,10.0.11.1",
-    "10.0.12.0/24,10.0.11.1",
-    "10.0.13.0/24,10.0.11.1",
-]
+routes = ["10.0.10.0/24,10.0.11.1", "10.0.12.0/24,10.0.11.1", "10.0.13.0/24,10.0.11.1"]
 internal = true
 
 [networks.spoke-b]
 subnet = "10.0.12.0/24"
 gateway = "10.0.12.254"
-routes = [
-    "10.0.10.0/24,10.0.12.1",
-    "10.0.11.0/24,10.0.12.1",
-    "10.0.13.0/24,10.0.12.1",
-]
+routes = ["10.0.10.0/24,10.0.12.1", "10.0.11.0/24,10.0.12.1", "10.0.13.0/24,10.0.12.1"]
 internal = true
 
 [networks.spoke-c]
 subnet = "10.0.13.0/24"
 gateway = "10.0.13.254"
-routes = [
-    "10.0.10.0/24,10.0.13.1",
-    "10.0.11.0/24,10.0.13.1",
-    "10.0.12.0/24,10.0.13.1",
-]
+routes = ["10.0.10.0/24,10.0.13.1", "10.0.11.0/24,10.0.13.1", "10.0.12.0/24,10.0.13.1"]
 internal = true
 
 [router]
@@ -72,24 +121,118 @@ interfaces = [
     { network = "spoke-c", ip = "10.0.13.1" },
 ]
 
-# Central Hub Nodes
-[nodes.hub-collector]
+[nodes.hub-collector-1]
 image = "experiment-node:latest"
 network = "hub-net"
 ip = "10.0.10.10"
-hostname = "hub-collector"
-volumes = ["experiment-logs-hub-collector:/var/log/experiment:Z"]
-environment = { NODE_NAME = "hub-collector", EXPERIMENT_ID = "star-experiment", ROLE = "central-collector" }
+hostname = "hub-collector-1"
+volumes = ["experiment-logs-hub-collector-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hub-collector-1", EXPERIMENT_ID = "star-experiment", ROLE = "central-collector" }
 
-[nodes.hub-auth]
+[nodes.hub-collector-2]
 image = "experiment-node:latest"
 network = "hub-net"
 ip = "10.0.10.11"
-hostname = "hub-auth"
-volumes = ["experiment-logs-hub-auth:/var/log/experiment:Z"]
-environment = { NODE_NAME = "hub-auth", EXPERIMENT_ID = "star-experiment", ROLE = "central-auth" }
+hostname = "hub-collector-2"
+volumes = ["experiment-logs-hub-collector-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hub-collector-2", EXPERIMENT_ID = "star-experiment", ROLE = "central-collector" }
 
-# Branch Spoke A Nodes
+[nodes.hub-collector-3]
+image = "experiment-node:latest"
+network = "hub-net"
+ip = "10.0.10.12"
+hostname = "hub-collector-3"
+volumes = ["experiment-logs-hub-collector-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hub-collector-3", EXPERIMENT_ID = "star-experiment", ROLE = "central-collector" }
+
+[nodes.hub-collector-4]
+image = "experiment-node:latest"
+network = "hub-net"
+ip = "10.0.10.13"
+hostname = "hub-collector-4"
+volumes = ["experiment-logs-hub-collector-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hub-collector-4", EXPERIMENT_ID = "star-experiment", ROLE = "central-collector" }
+
+[nodes.hub-collector-5]
+image = "experiment-node:latest"
+network = "hub-net"
+ip = "10.0.10.14"
+hostname = "hub-collector-5"
+volumes = ["experiment-logs-hub-collector-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hub-collector-5", EXPERIMENT_ID = "star-experiment", ROLE = "central-collector" }
+
+[nodes.hub-collector-6]
+image = "experiment-node:latest"
+network = "hub-net"
+ip = "10.0.10.15"
+hostname = "hub-collector-6"
+volumes = ["experiment-logs-hub-collector-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hub-collector-6", EXPERIMENT_ID = "star-experiment", ROLE = "central-collector" }
+
+[nodes.hub-collector-7]
+image = "experiment-node:latest"
+network = "hub-net"
+ip = "10.0.10.16"
+hostname = "hub-collector-7"
+volumes = ["experiment-logs-hub-collector-7:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hub-collector-7", EXPERIMENT_ID = "star-experiment", ROLE = "central-collector" }
+
+[nodes.hub-auth-1]
+image = "experiment-node:latest"
+network = "hub-net"
+ip = "10.0.10.17"
+hostname = "hub-auth-1"
+volumes = ["experiment-logs-hub-auth-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hub-auth-1", EXPERIMENT_ID = "star-experiment", ROLE = "central-auth" }
+
+[nodes.hub-auth-2]
+image = "experiment-node:latest"
+network = "hub-net"
+ip = "10.0.10.18"
+hostname = "hub-auth-2"
+volumes = ["experiment-logs-hub-auth-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hub-auth-2", EXPERIMENT_ID = "star-experiment", ROLE = "central-auth" }
+
+[nodes.hub-auth-3]
+image = "experiment-node:latest"
+network = "hub-net"
+ip = "10.0.10.19"
+hostname = "hub-auth-3"
+volumes = ["experiment-logs-hub-auth-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hub-auth-3", EXPERIMENT_ID = "star-experiment", ROLE = "central-auth" }
+
+[nodes.hub-auth-4]
+image = "experiment-node:latest"
+network = "hub-net"
+ip = "10.0.10.20"
+hostname = "hub-auth-4"
+volumes = ["experiment-logs-hub-auth-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hub-auth-4", EXPERIMENT_ID = "star-experiment", ROLE = "central-auth" }
+
+[nodes.hub-auth-5]
+image = "experiment-node:latest"
+network = "hub-net"
+ip = "10.0.10.21"
+hostname = "hub-auth-5"
+volumes = ["experiment-logs-hub-auth-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hub-auth-5", EXPERIMENT_ID = "star-experiment", ROLE = "central-auth" }
+
+[nodes.hub-auth-6]
+image = "experiment-node:latest"
+network = "hub-net"
+ip = "10.0.10.22"
+hostname = "hub-auth-6"
+volumes = ["experiment-logs-hub-auth-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hub-auth-6", EXPERIMENT_ID = "star-experiment", ROLE = "central-auth" }
+
+[nodes.hub-auth-7]
+image = "experiment-node:latest"
+network = "hub-net"
+ip = "10.0.10.23"
+hostname = "hub-auth-7"
+volumes = ["experiment-logs-hub-auth-7:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hub-auth-7", EXPERIMENT_ID = "star-experiment", ROLE = "central-auth" }
+
 [nodes.spoke-a-1]
 image = "experiment-node:latest"
 network = "spoke-a"
@@ -106,7 +249,102 @@ hostname = "spoke-a-2"
 volumes = ["experiment-logs-spoke-a-2:/var/log/experiment:Z"]
 environment = { NODE_NAME = "spoke-a-2", EXPERIMENT_ID = "star-experiment", ROLE = "branch-server" }
 
-# Branch Spoke B Nodes
+[nodes.spoke-a-3]
+image = "experiment-node:latest"
+network = "spoke-a"
+ip = "10.0.11.12"
+hostname = "spoke-a-3"
+volumes = ["experiment-logs-spoke-a-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-a-3", EXPERIMENT_ID = "star-experiment", ROLE = "branch-workstation" }
+
+[nodes.spoke-a-4]
+image = "experiment-node:latest"
+network = "spoke-a"
+ip = "10.0.11.13"
+hostname = "spoke-a-4"
+volumes = ["experiment-logs-spoke-a-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-a-4", EXPERIMENT_ID = "star-experiment", ROLE = "branch-server" }
+
+[nodes.spoke-a-5]
+image = "experiment-node:latest"
+network = "spoke-a"
+ip = "10.0.11.14"
+hostname = "spoke-a-5"
+volumes = ["experiment-logs-spoke-a-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-a-5", EXPERIMENT_ID = "star-experiment", ROLE = "branch-workstation" }
+
+[nodes.spoke-a-6]
+image = "experiment-node:latest"
+network = "spoke-a"
+ip = "10.0.11.15"
+hostname = "spoke-a-6"
+volumes = ["experiment-logs-spoke-a-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-a-6", EXPERIMENT_ID = "star-experiment", ROLE = "branch-server" }
+
+[nodes.spoke-a-7]
+image = "experiment-node:latest"
+network = "spoke-a"
+ip = "10.0.11.16"
+hostname = "spoke-a-7"
+volumes = ["experiment-logs-spoke-a-7:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-a-7", EXPERIMENT_ID = "star-experiment", ROLE = "branch-workstation" }
+
+[nodes.spoke-a-8]
+image = "experiment-node:latest"
+network = "spoke-a"
+ip = "10.0.11.17"
+hostname = "spoke-a-8"
+volumes = ["experiment-logs-spoke-a-8:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-a-8", EXPERIMENT_ID = "star-experiment", ROLE = "branch-server" }
+
+[nodes.spoke-a-9]
+image = "experiment-node:latest"
+network = "spoke-a"
+ip = "10.0.11.18"
+hostname = "spoke-a-9"
+volumes = ["experiment-logs-spoke-a-9:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-a-9", EXPERIMENT_ID = "star-experiment", ROLE = "branch-workstation" }
+
+[nodes.spoke-a-10]
+image = "experiment-node:latest"
+network = "spoke-a"
+ip = "10.0.11.19"
+hostname = "spoke-a-10"
+volumes = ["experiment-logs-spoke-a-10:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-a-10", EXPERIMENT_ID = "star-experiment", ROLE = "branch-server" }
+
+[nodes.spoke-a-11]
+image = "experiment-node:latest"
+network = "spoke-a"
+ip = "10.0.11.20"
+hostname = "spoke-a-11"
+volumes = ["experiment-logs-spoke-a-11:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-a-11", EXPERIMENT_ID = "star-experiment", ROLE = "branch-workstation" }
+
+[nodes.spoke-a-12]
+image = "experiment-node:latest"
+network = "spoke-a"
+ip = "10.0.11.21"
+hostname = "spoke-a-12"
+volumes = ["experiment-logs-spoke-a-12:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-a-12", EXPERIMENT_ID = "star-experiment", ROLE = "branch-server" }
+
+[nodes.spoke-a-13]
+image = "experiment-node:latest"
+network = "spoke-a"
+ip = "10.0.11.22"
+hostname = "spoke-a-13"
+volumes = ["experiment-logs-spoke-a-13:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-a-13", EXPERIMENT_ID = "star-experiment", ROLE = "branch-workstation" }
+
+[nodes.spoke-a-14]
+image = "experiment-node:latest"
+network = "spoke-a"
+ip = "10.0.11.23"
+hostname = "spoke-a-14"
+volumes = ["experiment-logs-spoke-a-14:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-a-14", EXPERIMENT_ID = "star-experiment", ROLE = "branch-server" }
+
 [nodes.spoke-b-1]
 image = "experiment-node:latest"
 network = "spoke-b"
@@ -123,7 +361,102 @@ hostname = "spoke-b-2"
 volumes = ["experiment-logs-spoke-b-2:/var/log/experiment:Z"]
 environment = { NODE_NAME = "spoke-b-2", EXPERIMENT_ID = "star-experiment", ROLE = "branch-server" }
 
-# Branch Spoke C Nodes
+[nodes.spoke-b-3]
+image = "experiment-node:latest"
+network = "spoke-b"
+ip = "10.0.12.12"
+hostname = "spoke-b-3"
+volumes = ["experiment-logs-spoke-b-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-b-3", EXPERIMENT_ID = "star-experiment", ROLE = "branch-workstation" }
+
+[nodes.spoke-b-4]
+image = "experiment-node:latest"
+network = "spoke-b"
+ip = "10.0.12.13"
+hostname = "spoke-b-4"
+volumes = ["experiment-logs-spoke-b-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-b-4", EXPERIMENT_ID = "star-experiment", ROLE = "branch-server" }
+
+[nodes.spoke-b-5]
+image = "experiment-node:latest"
+network = "spoke-b"
+ip = "10.0.12.14"
+hostname = "spoke-b-5"
+volumes = ["experiment-logs-spoke-b-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-b-5", EXPERIMENT_ID = "star-experiment", ROLE = "branch-workstation" }
+
+[nodes.spoke-b-6]
+image = "experiment-node:latest"
+network = "spoke-b"
+ip = "10.0.12.15"
+hostname = "spoke-b-6"
+volumes = ["experiment-logs-spoke-b-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-b-6", EXPERIMENT_ID = "star-experiment", ROLE = "branch-server" }
+
+[nodes.spoke-b-7]
+image = "experiment-node:latest"
+network = "spoke-b"
+ip = "10.0.12.16"
+hostname = "spoke-b-7"
+volumes = ["experiment-logs-spoke-b-7:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-b-7", EXPERIMENT_ID = "star-experiment", ROLE = "branch-workstation" }
+
+[nodes.spoke-b-8]
+image = "experiment-node:latest"
+network = "spoke-b"
+ip = "10.0.12.17"
+hostname = "spoke-b-8"
+volumes = ["experiment-logs-spoke-b-8:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-b-8", EXPERIMENT_ID = "star-experiment", ROLE = "branch-server" }
+
+[nodes.spoke-b-9]
+image = "experiment-node:latest"
+network = "spoke-b"
+ip = "10.0.12.18"
+hostname = "spoke-b-9"
+volumes = ["experiment-logs-spoke-b-9:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-b-9", EXPERIMENT_ID = "star-experiment", ROLE = "branch-workstation" }
+
+[nodes.spoke-b-10]
+image = "experiment-node:latest"
+network = "spoke-b"
+ip = "10.0.12.19"
+hostname = "spoke-b-10"
+volumes = ["experiment-logs-spoke-b-10:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-b-10", EXPERIMENT_ID = "star-experiment", ROLE = "branch-server" }
+
+[nodes.spoke-b-11]
+image = "experiment-node:latest"
+network = "spoke-b"
+ip = "10.0.12.20"
+hostname = "spoke-b-11"
+volumes = ["experiment-logs-spoke-b-11:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-b-11", EXPERIMENT_ID = "star-experiment", ROLE = "branch-workstation" }
+
+[nodes.spoke-b-12]
+image = "experiment-node:latest"
+network = "spoke-b"
+ip = "10.0.12.21"
+hostname = "spoke-b-12"
+volumes = ["experiment-logs-spoke-b-12:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-b-12", EXPERIMENT_ID = "star-experiment", ROLE = "branch-server" }
+
+[nodes.spoke-b-13]
+image = "experiment-node:latest"
+network = "spoke-b"
+ip = "10.0.12.22"
+hostname = "spoke-b-13"
+volumes = ["experiment-logs-spoke-b-13:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-b-13", EXPERIMENT_ID = "star-experiment", ROLE = "branch-workstation" }
+
+[nodes.spoke-b-14]
+image = "experiment-node:latest"
+network = "spoke-b"
+ip = "10.0.12.23"
+hostname = "spoke-b-14"
+volumes = ["experiment-logs-spoke-b-14:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-b-14", EXPERIMENT_ID = "star-experiment", ROLE = "branch-server" }
+
 [nodes.spoke-c-1]
 image = "experiment-node:latest"
 network = "spoke-c"
@@ -139,3 +472,99 @@ ip = "10.0.13.11"
 hostname = "spoke-c-2"
 volumes = ["experiment-logs-spoke-c-2:/var/log/experiment:Z"]
 environment = { NODE_NAME = "spoke-c-2", EXPERIMENT_ID = "star-experiment", ROLE = "branch-server" }
+
+[nodes.spoke-c-3]
+image = "experiment-node:latest"
+network = "spoke-c"
+ip = "10.0.13.12"
+hostname = "spoke-c-3"
+volumes = ["experiment-logs-spoke-c-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-c-3", EXPERIMENT_ID = "star-experiment", ROLE = "branch-workstation" }
+
+[nodes.spoke-c-4]
+image = "experiment-node:latest"
+network = "spoke-c"
+ip = "10.0.13.13"
+hostname = "spoke-c-4"
+volumes = ["experiment-logs-spoke-c-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-c-4", EXPERIMENT_ID = "star-experiment", ROLE = "branch-server" }
+
+[nodes.spoke-c-5]
+image = "experiment-node:latest"
+network = "spoke-c"
+ip = "10.0.13.14"
+hostname = "spoke-c-5"
+volumes = ["experiment-logs-spoke-c-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-c-5", EXPERIMENT_ID = "star-experiment", ROLE = "branch-workstation" }
+
+[nodes.spoke-c-6]
+image = "experiment-node:latest"
+network = "spoke-c"
+ip = "10.0.13.15"
+hostname = "spoke-c-6"
+volumes = ["experiment-logs-spoke-c-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-c-6", EXPERIMENT_ID = "star-experiment", ROLE = "branch-server" }
+
+[nodes.spoke-c-7]
+image = "experiment-node:latest"
+network = "spoke-c"
+ip = "10.0.13.16"
+hostname = "spoke-c-7"
+volumes = ["experiment-logs-spoke-c-7:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-c-7", EXPERIMENT_ID = "star-experiment", ROLE = "branch-workstation" }
+
+[nodes.spoke-c-8]
+image = "experiment-node:latest"
+network = "spoke-c"
+ip = "10.0.13.17"
+hostname = "spoke-c-8"
+volumes = ["experiment-logs-spoke-c-8:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-c-8", EXPERIMENT_ID = "star-experiment", ROLE = "branch-server" }
+
+[nodes.spoke-c-9]
+image = "experiment-node:latest"
+network = "spoke-c"
+ip = "10.0.13.18"
+hostname = "spoke-c-9"
+volumes = ["experiment-logs-spoke-c-9:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-c-9", EXPERIMENT_ID = "star-experiment", ROLE = "branch-workstation" }
+
+[nodes.spoke-c-10]
+image = "experiment-node:latest"
+network = "spoke-c"
+ip = "10.0.13.19"
+hostname = "spoke-c-10"
+volumes = ["experiment-logs-spoke-c-10:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-c-10", EXPERIMENT_ID = "star-experiment", ROLE = "branch-server" }
+
+[nodes.spoke-c-11]
+image = "experiment-node:latest"
+network = "spoke-c"
+ip = "10.0.13.20"
+hostname = "spoke-c-11"
+volumes = ["experiment-logs-spoke-c-11:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-c-11", EXPERIMENT_ID = "star-experiment", ROLE = "branch-workstation" }
+
+[nodes.spoke-c-12]
+image = "experiment-node:latest"
+network = "spoke-c"
+ip = "10.0.13.21"
+hostname = "spoke-c-12"
+volumes = ["experiment-logs-spoke-c-12:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-c-12", EXPERIMENT_ID = "star-experiment", ROLE = "branch-server" }
+
+[nodes.spoke-c-13]
+image = "experiment-node:latest"
+network = "spoke-c"
+ip = "10.0.13.22"
+hostname = "spoke-c-13"
+volumes = ["experiment-logs-spoke-c-13:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-c-13", EXPERIMENT_ID = "star-experiment", ROLE = "branch-workstation" }
+
+[nodes.spoke-c-14]
+image = "experiment-node:latest"
+network = "spoke-c"
+ip = "10.0.13.23"
+hostname = "spoke-c-14"
+volumes = ["experiment-logs-spoke-c-14:/var/log/experiment:Z"]
+environment = { NODE_NAME = "spoke-c-14", EXPERIMENT_ID = "star-experiment", ROLE = "branch-server" }

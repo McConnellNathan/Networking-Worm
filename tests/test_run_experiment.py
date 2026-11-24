@@ -82,7 +82,7 @@ def test_wait_limit_covers_join_timeout_duration_and_boot_margin(host, monkeypat
     monkeypatch.setattr(orchestrator, "wait_for_vm_off",
                         lambda config, timeout: seen.update(timeout=timeout) or True)
     assert run(host, "--boot-margin", "100") == 0
-    assert seen["timeout"] == 60 + 60 + 100  # flat: join_timeout 60 + duration 60
+    assert seen["timeout"] == 120 + 60 + 100  # flat: join_timeout 120 + duration 60
 
 
 def test_missing_host_tools_stop_everything_before_the_vm_is_touched(host, monkeypatch, capsys):
