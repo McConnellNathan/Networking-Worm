@@ -43,6 +43,9 @@ class ExecuteResponse:
 class InfectionRequest:
     request_id: str
     node_id: str
+    # The service this infection targets. None means untargeted: the receiver
+    # is infected regardless of what it runs (the original, link-era behaviour).
+    service: str | None = None
 
 
 @dataclass(frozen=True)

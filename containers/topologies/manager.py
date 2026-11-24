@@ -124,6 +124,21 @@ def discovery_enabled(topo):
     return value
 
 
+def target_service(topo):
+    """The service the infection targets, or None to infect any node.
+
+    Opt-in via ``[topology] target_service``. When set, a node is infected by a
+    peer only if that service is in its own ``[nodes.X] services`` list, so a
+    segment of nodes that do not run it is immune -- containment by host
+    heterogeneity (patching), independent of the firewall. Absent means the
+    original behaviour: infection lands on any reachable, linked node.
+    """
+    value = _setting(topo, "target_service", None)
+    if value is not None and not (isinstance(value, str) and value):
+        raise ValueError("[topology] target_service must be a non-empty string")
+    return value
+
+
 def background_messages(topo):
     """Return the topology's background-message override, or None for node defaults.
 
@@ -448,6 +463,11 @@ def validate_topology(data):
         for vol in node.get("volumes", []):
             if not (vol.endswith((":Z", ":z"))):
                 raise ValueError(f"Node '{node_name}' volume '{vol}' must specify ':Z' for SELinux relabeling")
+        services = node.get("services", [])
+        if not isinstance(services, list) or not all(
+            isinstance(s, str) and s for s in services
+        ):
+            raise ValueError(f"Node '{node_name}' services must be a list of non-empty strings")
         _check_inside(f"Node '{node_name}'", node.get("ip"), node.get("network"), networks)
 
     for r in get_routers(data):
@@ -491,6 +511,7 @@ def validate_topology(data):
             f"unknown infection '{infection}'; available: {', '.join(INFECTION_NAMES)}"
         )
     discovery_enabled(data)  # validate the opt-in flag's type
+    target_service(data)  # validate the opt-in service-target flag
     return data
 
 
@@ -598,6 +619,11 @@ def _node_arguments(topo, node_name):
                 "--scan-candidate", f"{nodes[other]['ip']}:{port}",
                 "--allow-node-id", other,
             ])
+    for service in node.get("services", []):
+        arguments.extend(["--service", service])
+    service = target_service(topo)
+    if service is not None:
+        arguments.extend(["--infection-service", service])
     if node_name in _setting(topo, "initial_infected", []):
         arguments.append("--initially-infected")
     background = background_messages(topo)

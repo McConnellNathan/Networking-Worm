@@ -286,6 +286,47 @@ class DiscoveryTopologyTests(unittest.TestCase):
             validate_topology(topo)
 
 
+class ServiceTopologyTests(unittest.TestCase):
+    """Opt-in service dependency wires per-node services and the worm's target."""
+
+    def _node_runs(self, name):
+        runs = [
+            c for c in generate_start_commands(load_topology(name))
+            if c[:2] == ["podman", "run"] and "node.py" in " ".join(c)
+        ]
+        return {c[c.index("--name") + 1]: c for c in runs}
+
+    @staticmethod
+    def _values(cmd, flag):
+        return [cmd[i + 1] for i, word in enumerate(cmd) if word == flag]
+
+    def test_no_service_flags_without_the_opt_in(self):
+        for name in ("flat", "segmented"):
+            for cmd in self._node_runs(name).values():
+                self.assertNotIn("--service", cmd)
+                self.assertNotIn("--infection-service", cmd)
+
+    def test_service_demo_wires_each_nodes_services_and_the_worm_target(self):
+        nodes = self._node_runs("service_demo")
+        for name, cmd in nodes.items():
+            expected = ["database"] if name.startswith("db") else ["web"]
+            self.assertEqual(self._values(cmd, "--service"), expected)
+            # Every node's outbound infections target the one worm service.
+            self.assertEqual(self._values(cmd, "--infection-service"), ["database"])
+
+    def test_services_must_be_a_list_of_non_empty_strings(self):
+        topo = load_topology("flat")
+        topo["nodes"]["node-a"]["services"] = "database"  # a bare string, not a list
+        with self.assertRaises(ValueError):
+            validate_topology(topo)
+
+    def test_target_service_must_be_a_non_empty_string(self):
+        topo = load_topology("flat")
+        topo["topology"]["target_service"] = ""
+        with self.assertRaises(ValueError):
+            validate_topology(topo)
+
+
 class LifecycleExecutionTests(unittest.TestCase):
     def test_start_and_stop_with_mock_runner(self):
         executed = []

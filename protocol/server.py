@@ -285,18 +285,22 @@ class Server:
                     continue
                 if isinstance(request, InfectionRequest):
                     self._activity("received", request, hello.node_id, kind="infection")
+                    accepted = True
                     if self.on_infection is not None:
-                        self.on_infection(hello.node_id)
+                        accepted = self.on_infection(hello.node_id, request.service)
                     stream.reset(self.socket_timeout)
                     write_message(
                         stream, InfectionAck(request.request_id, self.node_id)
                     )
+                    # "failure" means the receiver was reachable but not
+                    # vulnerable to this service -- contained at the host, not
+                    # the network. The ack is still sent: the transport succeeded.
                     self._activity(
                         "completion",
                         request,
                         hello.node_id,
                         kind="infection",
-                        status="success",
+                        status="success" if accepted else "failure",
                     )
                     continue
                 if context is None or staged is None:

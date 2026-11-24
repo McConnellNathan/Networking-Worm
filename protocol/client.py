@@ -280,8 +280,12 @@ class Client:
                     ) from error
                 raise
 
-    def send_infection(self):
-        """Explicitly notify this peer of infection and await its acknowledgement."""
+    def send_infection(self, service=None):
+        """Explicitly notify this peer of infection and await its acknowledgement.
+
+        ``service`` is the service this infection targets; the receiver stays
+        healthy unless it runs it. None targets everything (the link-era default).
+        """
         with self._lock:
             self._check_staged()
             with self._state_lock:
@@ -291,7 +295,7 @@ class Client:
             request_id = uuid.uuid4().hex
             try:
                 stream.reset(self.timeout)
-                write_message(stream, InfectionRequest(request_id, self.node_id))
+                write_message(stream, InfectionRequest(request_id, self.node_id, service))
                 self._activity("sent", request_id, peer_id, kind="infection")
                 response = read_message(stream)
                 if (

@@ -44,6 +44,8 @@ class Node:
         background_interval=(DEFAULT_MIN_INTERVAL, DEFAULT_MAX_INTERVAL),
         background_rng=None,
         scan_candidates=(),
+        services=(),
+        infection_service=None,
         **server_options,
     ):
         self.node_id = identity(node_id)
@@ -72,6 +74,11 @@ class Node:
         # is validated like a peer, so it can only be loopback or an allowlisted
         # private topology address -- discovery can never wander off the segment.
         self.scan_candidates = tuple(endpoint(*c) for c in scan_candidates)
+        # Services this node runs, and the service this node's outbound
+        # infections target. A peer-driven infection lands only when its target
+        # service is one this node runs; infection_service=None targets anything.
+        self.services = frozenset(services)
+        self.infection_service = infection_service
         admitted = frozenset(identity(value) for value in allowed_node_ids)
         self.client_timeout = positive_timeout(client_timeout)
         self.trusted_context = trusted_context
@@ -212,8 +219,12 @@ class Node:
         return self._send_to_peer(peer_id, "send_background", text)
 
     def send_infection(self, peer_id):
-        """Explicitly send a benign infection-state notification."""
-        return self._send_to_peer(peer_id, "send_infection")
+        """Explicitly send a benign infection-state notification.
+
+        The notice carries this node's configured target service, so a peer that
+        does not run that service stays healthy.
+        """
+        return self._send_to_peer(peer_id, "send_infection", self.infection_service)
 
     def infect_endpoint(self, host, port):
         """Dial a discovered endpoint, send one infection, then close.
@@ -245,7 +256,7 @@ class Node:
             peer_id = identity(ack.node_id)
             if peer_id == self.node_id:
                 return None
-            client.send_infection()
+            client.send_infection(self.infection_service)
             return peer_id
         finally:
             with self._state_lock:
@@ -318,19 +329,33 @@ class Node:
                 except (OSError, ProtocolError):
                     self._drop_peer(peer_id, client)
 
-    def _infect(self, peer_id):
-        """Flip to infected once, report it, then let the infection act."""
+    def _infect(self, peer_id, service=None):
+        """Flip to infected once, report it, then let the infection act.
+
+        Returns whether this node is (now or already) infected. A peer-driven
+        attempt whose ``service`` this node does not run is rejected: the node
+        stays healthy and the caller learns the host was not vulnerable. A seed
+        infection (``service`` None) is never rejected. The return value lets the
+        server record a reachable-but-immune attempt as a failed infection.
+        """
         with self._state_lock:
             if self.health != "healthy":
-                return
-            # infected_by first: the reporter reads health, then infected_by.
-            self.infected_by = peer_id
-            self.health = "infected"
+                return True  # already compromised; the attempt did not fail
+            if service is not None and service not in self.services:
+                immune = True
+            else:
+                immune = False
+                # infected_by first: the reporter reads health, then infected_by.
+                self.infected_by = peer_id
+                self.health = "infected"
+        if immune:
+            return False
         if self._reporter is not None:
             self._reporter.changed()
         if self.infection is not None:
             # A worker thread: the peer that infected us must get its reply now.
             threading.Thread(target=self._run_infection, daemon=True).start()
+        return True
 
     def _run_infection(self):
         # Act only once the observer has saved this infection, so a replay
@@ -458,6 +483,18 @@ def parse_args(argv=None):
         metavar="IP:PORT",
         help="an endpoint a discovery infection may probe and infect (repeatable)",
     )
+    parser.add_argument(
+        "--service",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="a service this node runs; a targeted infection lands only on a match (repeatable)",
+    )
+    parser.add_argument(
+        "--infection-service",
+        metavar="NAME",
+        help="the service this node's infections target; omit to infect any node",
+    )
     background = parser.add_mutually_exclusive_group()
     background.add_argument(
         "--background-interval",
@@ -544,6 +581,8 @@ def main(argv=None, *, trusted_context=None):
         initially_infected=args.initially_infected,
         background_interval=args.background_interval,
         scan_candidates=args.scan_candidate,
+        services=args.service,
+        infection_service=args.infection_service,
     )
     with shutdown_signals() as stop:
         try:
