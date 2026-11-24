@@ -303,6 +303,7 @@ GOOD = [
     ("cross end", ""),
     ("duration", "90"),
     ("infection", "flood"),
+    ("discovery", ""),  # take no
     ("initial", "office-1, lab-2"),
     ("background", "y"),
     ("min", "0.1"),
@@ -417,6 +418,7 @@ def test_an_existing_folder_is_replaced_when_overwrite_is_confirmed(tmp_path):
     ("infection", "bogus"),
     ("initial", "office-1, ghost"),
     ("initial", " , "),
+    ("discovery", "maybe"),
     ("background", "maybe"),
 ])
 def test_a_bad_answer_is_asked_again(tmp_path, key, bad):
@@ -479,7 +481,7 @@ def test_no_routers_skips_the_cross_link_questions(tmp_path):
 
 
 def test_a_single_network_never_asks_about_routers(tmp_path):
-    answers = ["solo", "", "1", "office", "", "3", "", "ring", "90", "flood", "office-1", "n", ""]
+    answers = ["solo", "", "1", "office", "", "3", "", "ring", "90", "flood", "", "office-1", "n", ""]
     name, read = run(tmp_path, answers)
     assert not any("router" in prompt.lower() for prompt in read.prompts)
     assert "routers" not in tomllib.loads(written(tmp_path, name))
@@ -488,6 +490,16 @@ def test_a_single_network_never_asks_about_routers(tmp_path):
 def test_no_prompt_offers_internal(tmp_path):
     _, read = run(tmp_path, script())
     assert not any("internal" in prompt.lower() for prompt in read.prompts)
+
+
+def test_discovery_is_written_only_when_asked_for(tmp_path):
+    run(tmp_path / "off", script())
+    assert "discovery" not in tomllib.loads(written(tmp_path / "off"))["topology"]
+    run(tmp_path, script(swap={"infection": ["scan-c"], "discovery": ["y"]}))
+    loaded = tomllib.loads(written(tmp_path))
+    assert loaded["topology"]["discovery"] is True
+    assert loaded["topology"]["infection"] == "scan-c"
+    validate_topology(loaded)
 
 
 def test_background_messages_can_be_disabled_or_left_to_node_defaults(tmp_path):
@@ -529,7 +541,7 @@ def test_a_link_across_two_routers_is_written_with_router_routes_and_validates(t
     for network in "ABC":
         answers += [network, "", "1", "", ""]
     answers += ["2", "", "A, B", "allow", "", "B, C", "allow",
-                "A-1 C-1", "", "", "", "", "n", ""]
+                "A-1 C-1", "", "", "", "", "", "n", ""]
     run(tmp_path, answers)
     loaded = tomllib.loads(written(tmp_path, "chain3"))
     validate_topology(loaded)

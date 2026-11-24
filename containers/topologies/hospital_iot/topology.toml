@@ -1,0 +1,736 @@
+# Topology: Hospital IoT -- the same vulnerable devices, isolated or not
+#
+# 56 nodes, 6 subnets, 3 routers. The worm targets "telnet", the legacy login
+# left enabled on embedded medical devices (patient monitors, infusion pumps,
+# imaging modalities). It uses discovery: it scans every routable address.
+#
+#   * campus-core (allow)        joins clinical-core, ward-a, ward-b and imaging.
+#   * icu-firewall (filter)      to icu-devices; allows only 443 and 2575 (HL7).
+#   * records-firewall (filter)  to records; allows only 443 and 8443.
+#
+# The ICU runs exactly the devices the wards run -- monitors, pumps, plus
+# ventilators -- all with telnet on. The difference is that the ICU devices sit
+# in their own VLAN behind a firewall that admits only the protocols they need.
+#
+# Seed: nurse-station-a-1 (a phished nurse workstation; it runs only "web", so it
+# is the entry point but not itself the vulnerable kind). Expected outcome:
+#   * ward-a        -> 10/12 infected (9 devices + the seed; 2 other stations immune).
+#   * ward-b        ->  9/12 infected (every monitor and pump).
+#   * imaging       ->  4/8  infected (the modalities with telnet on).
+#   * clinical-core ->  1/6  infected (the legacy nurse-call server).
+#   * icu-devices   ->  0/10 infected, though all 10 run telnet.
+#   * records       ->  0/8  infected, including the legacy archive with telnet.
+#
+# 24 of 56 fall; every vulnerable device outside the wards' open core survives.
+# To measure the ICU VLAN, set icu-firewall to "allow" and rerun: all 10 ICU
+# devices fall.
+
+[topology]
+name = "hospital_iot"
+description = "Telnet IoT worm in a hospital: ward and imaging devices fall, the isolated ICU and records survive"
+experiment_id = "hospital-iot"
+infection = "scan-c"
+discovery = true
+target_service = "telnet"
+initial_infected = ["nurse-station-a-1"]
+duration = 120
+join_timeout = 120
+links = [
+    ["it-admin", "noc"],
+    ["noc", "pacs-gateway"],
+    ["pacs-gateway", "interface-engine"],
+    ["interface-engine", "nurse-call-server"],
+    ["nurse-call-server", "badge-server"],
+    ["badge-server", "it-admin"],
+    ["nurse-station-a-1", "nurse-station-a-2"],
+    ["nurse-station-a-2", "nurse-station-a-3"],
+    ["nurse-station-a-3", "patient-monitor-a-1"],
+    ["patient-monitor-a-1", "patient-monitor-a-2"],
+    ["patient-monitor-a-2", "patient-monitor-a-3"],
+    ["patient-monitor-a-3", "patient-monitor-a-4"],
+    ["patient-monitor-a-4", "patient-monitor-a-5"],
+    ["patient-monitor-a-5", "patient-monitor-a-6"],
+    ["patient-monitor-a-6", "infusion-pump-a-1"],
+    ["infusion-pump-a-1", "infusion-pump-a-2"],
+    ["infusion-pump-a-2", "infusion-pump-a-3"],
+    ["infusion-pump-a-3", "nurse-station-a-1"],
+    ["nurse-station-a-1", "patient-monitor-a-4"],
+    ["nurse-station-b-1", "nurse-station-b-2"],
+    ["nurse-station-b-2", "nurse-station-b-3"],
+    ["nurse-station-b-3", "patient-monitor-b-1"],
+    ["patient-monitor-b-1", "patient-monitor-b-2"],
+    ["patient-monitor-b-2", "patient-monitor-b-3"],
+    ["patient-monitor-b-3", "patient-monitor-b-4"],
+    ["patient-monitor-b-4", "patient-monitor-b-5"],
+    ["patient-monitor-b-5", "patient-monitor-b-6"],
+    ["patient-monitor-b-6", "infusion-pump-b-1"],
+    ["infusion-pump-b-1", "infusion-pump-b-2"],
+    ["infusion-pump-b-2", "infusion-pump-b-3"],
+    ["infusion-pump-b-3", "nurse-station-b-1"],
+    ["nurse-station-b-1", "patient-monitor-b-4"],
+    ["ct-scanner", "mri-scanner"],
+    ["mri-scanner", "xray-1"],
+    ["xray-1", "xray-2"],
+    ["xray-2", "ultrasound-1"],
+    ["ultrasound-1", "ultrasound-2"],
+    ["ultrasound-2", "reading-ws-1"],
+    ["reading-ws-1", "reading-ws-2"],
+    ["reading-ws-2", "ct-scanner"],
+    ["ct-scanner", "ultrasound-1"],
+    ["icu-monitor-1", "icu-monitor-2"],
+    ["icu-monitor-2", "icu-monitor-3"],
+    ["icu-monitor-3", "icu-monitor-4"],
+    ["icu-monitor-4", "icu-monitor-5"],
+    ["icu-monitor-5", "icu-monitor-6"],
+    ["icu-monitor-6", "icu-ventilator-1"],
+    ["icu-ventilator-1", "icu-ventilator-2"],
+    ["icu-ventilator-2", "icu-pump-1"],
+    ["icu-pump-1", "icu-pump-2"],
+    ["icu-pump-2", "icu-monitor-1"],
+    ["icu-monitor-1", "icu-monitor-6"],
+    ["ehr-db-1", "ehr-db-2"],
+    ["ehr-db-2", "ehr-app-1"],
+    ["ehr-app-1", "ehr-app-2"],
+    ["ehr-app-2", "ehr-app-3"],
+    ["ehr-app-3", "billing"],
+    ["billing", "records-archive"],
+    ["records-archive", "records-backup"],
+    ["records-backup", "ehr-db-1"],
+    ["ehr-db-1", "ehr-app-3"],
+    ["nurse-station-a-1", "nurse-call-server"],
+    ["nurse-station-b-1", "nurse-call-server"],
+    ["pacs-gateway", "ct-scanner"],
+    ["interface-engine", "patient-monitor-a-1"],
+]
+
+[networks.clinical-core]
+subnet = "10.0.100.0/24"
+gateway = "10.0.100.254"
+routes = [
+    "10.0.10.0/24,10.0.100.1",
+    "10.0.20.0/24,10.0.100.1",
+    "10.0.30.0/24,10.0.100.1",
+    "10.0.40.0/24,10.0.100.2",
+    "10.0.50.0/24,10.0.100.3",
+]
+internal = true
+
+[networks.ward-a]
+subnet = "10.0.10.0/24"
+gateway = "10.0.10.254"
+routes = [
+    "10.0.100.0/24,10.0.10.1",
+    "10.0.20.0/24,10.0.10.1",
+    "10.0.30.0/24,10.0.10.1",
+    "10.0.40.0/24,10.0.10.1",
+    "10.0.50.0/24,10.0.10.1",
+]
+internal = true
+
+[networks.ward-b]
+subnet = "10.0.20.0/24"
+gateway = "10.0.20.254"
+routes = [
+    "10.0.100.0/24,10.0.20.1",
+    "10.0.10.0/24,10.0.20.1",
+    "10.0.30.0/24,10.0.20.1",
+    "10.0.40.0/24,10.0.20.1",
+    "10.0.50.0/24,10.0.20.1",
+]
+internal = true
+
+[networks.imaging]
+subnet = "10.0.30.0/24"
+gateway = "10.0.30.254"
+routes = [
+    "10.0.100.0/24,10.0.30.1",
+    "10.0.10.0/24,10.0.30.1",
+    "10.0.20.0/24,10.0.30.1",
+    "10.0.40.0/24,10.0.30.1",
+    "10.0.50.0/24,10.0.30.1",
+]
+internal = true
+
+[networks.icu-devices]
+subnet = "10.0.40.0/24"
+gateway = "10.0.40.254"
+routes = [
+    "10.0.100.0/24,10.0.40.1",
+    "10.0.10.0/24,10.0.40.1",
+    "10.0.20.0/24,10.0.40.1",
+    "10.0.30.0/24,10.0.40.1",
+    "10.0.50.0/24,10.0.40.1",
+]
+internal = true
+
+[networks.records]
+subnet = "10.0.50.0/24"
+gateway = "10.0.50.254"
+routes = [
+    "10.0.100.0/24,10.0.50.1",
+    "10.0.10.0/24,10.0.50.1",
+    "10.0.20.0/24,10.0.50.1",
+    "10.0.30.0/24,10.0.50.1",
+    "10.0.40.0/24,10.0.50.1",
+]
+internal = true
+
+[routers.campus-core]
+name = "campus-core"
+image = "boundary-router:latest"
+firewall_mode = "allow"
+volumes = ["experiment-logs-campus-core:/var/log/experiment:Z"]
+interfaces = [
+    { network = "clinical-core", ip = "10.0.100.1" },
+    { network = "ward-a", ip = "10.0.10.1" },
+    { network = "ward-b", ip = "10.0.20.1" },
+    { network = "imaging", ip = "10.0.30.1" },
+]
+routes = [
+    "10.0.40.0/24,10.0.100.2",
+    "10.0.50.0/24,10.0.100.3",
+]
+
+[routers.icu-firewall]
+name = "icu-firewall"
+image = "boundary-router:latest"
+firewall_mode = "filter"
+allowed_ports = [443, 2575]
+volumes = ["experiment-logs-icu-firewall:/var/log/experiment:Z"]
+interfaces = [
+    { network = "clinical-core", ip = "10.0.100.2" },
+    { network = "icu-devices", ip = "10.0.40.1" },
+]
+routes = [
+    "10.0.10.0/24,10.0.100.1",
+    "10.0.20.0/24,10.0.100.1",
+    "10.0.30.0/24,10.0.100.1",
+    "10.0.50.0/24,10.0.100.3",
+]
+
+[routers.records-firewall]
+name = "records-firewall"
+image = "boundary-router:latest"
+firewall_mode = "filter"
+allowed_ports = [443, 8443]
+volumes = ["experiment-logs-records-firewall:/var/log/experiment:Z"]
+interfaces = [
+    { network = "clinical-core", ip = "10.0.100.3" },
+    { network = "records", ip = "10.0.50.1" },
+]
+routes = [
+    "10.0.10.0/24,10.0.100.1",
+    "10.0.20.0/24,10.0.100.1",
+    "10.0.30.0/24,10.0.100.1",
+    "10.0.40.0/24,10.0.100.2",
+]
+
+# --- clinical-core ---
+[nodes.it-admin]
+image = "experiment-node:latest"
+network = "clinical-core"
+ip = "10.0.100.10"
+hostname = "it-admin"
+services = ["ssh"]
+volumes = ["experiment-logs-it-admin:/var/log/experiment:Z"]
+environment = { NODE_NAME = "it-admin", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.noc]
+image = "experiment-node:latest"
+network = "clinical-core"
+ip = "10.0.100.11"
+hostname = "noc"
+services = ["web"]
+volumes = ["experiment-logs-noc:/var/log/experiment:Z"]
+environment = { NODE_NAME = "noc", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.pacs-gateway]
+image = "experiment-node:latest"
+network = "clinical-core"
+ip = "10.0.100.12"
+hostname = "pacs-gateway"
+services = ["dicom", "web"]
+volumes = ["experiment-logs-pacs-gateway:/var/log/experiment:Z"]
+environment = { NODE_NAME = "pacs-gateway", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.interface-engine]
+image = "experiment-node:latest"
+network = "clinical-core"
+ip = "10.0.100.13"
+hostname = "interface-engine"
+services = ["hl7"]
+volumes = ["experiment-logs-interface-engine:/var/log/experiment:Z"]
+environment = { NODE_NAME = "interface-engine", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.nurse-call-server]
+image = "experiment-node:latest"
+network = "clinical-core"
+ip = "10.0.100.14"
+hostname = "nurse-call-server"
+services = ["telnet", "web"]
+volumes = ["experiment-logs-nurse-call-server:/var/log/experiment:Z"]
+environment = { NODE_NAME = "nurse-call-server", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.badge-server]
+image = "experiment-node:latest"
+network = "clinical-core"
+ip = "10.0.100.15"
+hostname = "badge-server"
+services = ["web"]
+volumes = ["experiment-logs-badge-server:/var/log/experiment:Z"]
+environment = { NODE_NAME = "badge-server", EXPERIMENT_ID = "hospital-iot" }
+
+# --- ward-a ---
+[nodes.nurse-station-a-1]
+image = "experiment-node:latest"
+network = "ward-a"
+ip = "10.0.10.10"
+hostname = "nurse-station-a-1"
+services = ["web"]
+volumes = ["experiment-logs-nurse-station-a-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "nurse-station-a-1", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.nurse-station-a-2]
+image = "experiment-node:latest"
+network = "ward-a"
+ip = "10.0.10.11"
+hostname = "nurse-station-a-2"
+services = ["web"]
+volumes = ["experiment-logs-nurse-station-a-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "nurse-station-a-2", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.nurse-station-a-3]
+image = "experiment-node:latest"
+network = "ward-a"
+ip = "10.0.10.12"
+hostname = "nurse-station-a-3"
+services = ["web"]
+volumes = ["experiment-logs-nurse-station-a-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "nurse-station-a-3", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.patient-monitor-a-1]
+image = "experiment-node:latest"
+network = "ward-a"
+ip = "10.0.10.13"
+hostname = "patient-monitor-a-1"
+services = ["telnet", "hl7"]
+volumes = ["experiment-logs-patient-monitor-a-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "patient-monitor-a-1", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.patient-monitor-a-2]
+image = "experiment-node:latest"
+network = "ward-a"
+ip = "10.0.10.14"
+hostname = "patient-monitor-a-2"
+services = ["telnet", "hl7"]
+volumes = ["experiment-logs-patient-monitor-a-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "patient-monitor-a-2", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.patient-monitor-a-3]
+image = "experiment-node:latest"
+network = "ward-a"
+ip = "10.0.10.15"
+hostname = "patient-monitor-a-3"
+services = ["telnet", "hl7"]
+volumes = ["experiment-logs-patient-monitor-a-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "patient-monitor-a-3", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.patient-monitor-a-4]
+image = "experiment-node:latest"
+network = "ward-a"
+ip = "10.0.10.16"
+hostname = "patient-monitor-a-4"
+services = ["telnet", "hl7"]
+volumes = ["experiment-logs-patient-monitor-a-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "patient-monitor-a-4", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.patient-monitor-a-5]
+image = "experiment-node:latest"
+network = "ward-a"
+ip = "10.0.10.17"
+hostname = "patient-monitor-a-5"
+services = ["telnet", "hl7"]
+volumes = ["experiment-logs-patient-monitor-a-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "patient-monitor-a-5", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.patient-monitor-a-6]
+image = "experiment-node:latest"
+network = "ward-a"
+ip = "10.0.10.18"
+hostname = "patient-monitor-a-6"
+services = ["telnet", "hl7"]
+volumes = ["experiment-logs-patient-monitor-a-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "patient-monitor-a-6", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.infusion-pump-a-1]
+image = "experiment-node:latest"
+network = "ward-a"
+ip = "10.0.10.19"
+hostname = "infusion-pump-a-1"
+services = ["telnet"]
+volumes = ["experiment-logs-infusion-pump-a-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "infusion-pump-a-1", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.infusion-pump-a-2]
+image = "experiment-node:latest"
+network = "ward-a"
+ip = "10.0.10.20"
+hostname = "infusion-pump-a-2"
+services = ["telnet"]
+volumes = ["experiment-logs-infusion-pump-a-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "infusion-pump-a-2", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.infusion-pump-a-3]
+image = "experiment-node:latest"
+network = "ward-a"
+ip = "10.0.10.21"
+hostname = "infusion-pump-a-3"
+services = ["telnet"]
+volumes = ["experiment-logs-infusion-pump-a-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "infusion-pump-a-3", EXPERIMENT_ID = "hospital-iot" }
+
+# --- ward-b ---
+[nodes.nurse-station-b-1]
+image = "experiment-node:latest"
+network = "ward-b"
+ip = "10.0.20.10"
+hostname = "nurse-station-b-1"
+services = ["web"]
+volumes = ["experiment-logs-nurse-station-b-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "nurse-station-b-1", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.nurse-station-b-2]
+image = "experiment-node:latest"
+network = "ward-b"
+ip = "10.0.20.11"
+hostname = "nurse-station-b-2"
+services = ["web"]
+volumes = ["experiment-logs-nurse-station-b-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "nurse-station-b-2", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.nurse-station-b-3]
+image = "experiment-node:latest"
+network = "ward-b"
+ip = "10.0.20.12"
+hostname = "nurse-station-b-3"
+services = ["web"]
+volumes = ["experiment-logs-nurse-station-b-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "nurse-station-b-3", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.patient-monitor-b-1]
+image = "experiment-node:latest"
+network = "ward-b"
+ip = "10.0.20.13"
+hostname = "patient-monitor-b-1"
+services = ["telnet", "hl7"]
+volumes = ["experiment-logs-patient-monitor-b-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "patient-monitor-b-1", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.patient-monitor-b-2]
+image = "experiment-node:latest"
+network = "ward-b"
+ip = "10.0.20.14"
+hostname = "patient-monitor-b-2"
+services = ["telnet", "hl7"]
+volumes = ["experiment-logs-patient-monitor-b-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "patient-monitor-b-2", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.patient-monitor-b-3]
+image = "experiment-node:latest"
+network = "ward-b"
+ip = "10.0.20.15"
+hostname = "patient-monitor-b-3"
+services = ["telnet", "hl7"]
+volumes = ["experiment-logs-patient-monitor-b-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "patient-monitor-b-3", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.patient-monitor-b-4]
+image = "experiment-node:latest"
+network = "ward-b"
+ip = "10.0.20.16"
+hostname = "patient-monitor-b-4"
+services = ["telnet", "hl7"]
+volumes = ["experiment-logs-patient-monitor-b-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "patient-monitor-b-4", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.patient-monitor-b-5]
+image = "experiment-node:latest"
+network = "ward-b"
+ip = "10.0.20.17"
+hostname = "patient-monitor-b-5"
+services = ["telnet", "hl7"]
+volumes = ["experiment-logs-patient-monitor-b-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "patient-monitor-b-5", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.patient-monitor-b-6]
+image = "experiment-node:latest"
+network = "ward-b"
+ip = "10.0.20.18"
+hostname = "patient-monitor-b-6"
+services = ["telnet", "hl7"]
+volumes = ["experiment-logs-patient-monitor-b-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "patient-monitor-b-6", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.infusion-pump-b-1]
+image = "experiment-node:latest"
+network = "ward-b"
+ip = "10.0.20.19"
+hostname = "infusion-pump-b-1"
+services = ["telnet"]
+volumes = ["experiment-logs-infusion-pump-b-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "infusion-pump-b-1", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.infusion-pump-b-2]
+image = "experiment-node:latest"
+network = "ward-b"
+ip = "10.0.20.20"
+hostname = "infusion-pump-b-2"
+services = ["telnet"]
+volumes = ["experiment-logs-infusion-pump-b-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "infusion-pump-b-2", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.infusion-pump-b-3]
+image = "experiment-node:latest"
+network = "ward-b"
+ip = "10.0.20.21"
+hostname = "infusion-pump-b-3"
+services = ["telnet"]
+volumes = ["experiment-logs-infusion-pump-b-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "infusion-pump-b-3", EXPERIMENT_ID = "hospital-iot" }
+
+# --- imaging ---
+[nodes.ct-scanner]
+image = "experiment-node:latest"
+network = "imaging"
+ip = "10.0.30.10"
+hostname = "ct-scanner"
+services = ["dicom", "telnet"]
+volumes = ["experiment-logs-ct-scanner:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ct-scanner", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.mri-scanner]
+image = "experiment-node:latest"
+network = "imaging"
+ip = "10.0.30.11"
+hostname = "mri-scanner"
+services = ["dicom", "telnet"]
+volumes = ["experiment-logs-mri-scanner:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mri-scanner", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.xray-1]
+image = "experiment-node:latest"
+network = "imaging"
+ip = "10.0.30.12"
+hostname = "xray-1"
+services = ["dicom", "telnet"]
+volumes = ["experiment-logs-xray-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "xray-1", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.xray-2]
+image = "experiment-node:latest"
+network = "imaging"
+ip = "10.0.30.13"
+hostname = "xray-2"
+services = ["dicom", "telnet"]
+volumes = ["experiment-logs-xray-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "xray-2", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.ultrasound-1]
+image = "experiment-node:latest"
+network = "imaging"
+ip = "10.0.30.14"
+hostname = "ultrasound-1"
+services = ["dicom"]
+volumes = ["experiment-logs-ultrasound-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ultrasound-1", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.ultrasound-2]
+image = "experiment-node:latest"
+network = "imaging"
+ip = "10.0.30.15"
+hostname = "ultrasound-2"
+services = ["dicom"]
+volumes = ["experiment-logs-ultrasound-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ultrasound-2", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.reading-ws-1]
+image = "experiment-node:latest"
+network = "imaging"
+ip = "10.0.30.16"
+hostname = "reading-ws-1"
+services = ["web", "dicom"]
+volumes = ["experiment-logs-reading-ws-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "reading-ws-1", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.reading-ws-2]
+image = "experiment-node:latest"
+network = "imaging"
+ip = "10.0.30.17"
+hostname = "reading-ws-2"
+services = ["web", "dicom"]
+volumes = ["experiment-logs-reading-ws-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "reading-ws-2", EXPERIMENT_ID = "hospital-iot" }
+
+# --- icu-devices ---
+[nodes.icu-monitor-1]
+image = "experiment-node:latest"
+network = "icu-devices"
+ip = "10.0.40.10"
+hostname = "icu-monitor-1"
+services = ["telnet", "hl7"]
+volumes = ["experiment-logs-icu-monitor-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "icu-monitor-1", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.icu-monitor-2]
+image = "experiment-node:latest"
+network = "icu-devices"
+ip = "10.0.40.11"
+hostname = "icu-monitor-2"
+services = ["telnet", "hl7"]
+volumes = ["experiment-logs-icu-monitor-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "icu-monitor-2", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.icu-monitor-3]
+image = "experiment-node:latest"
+network = "icu-devices"
+ip = "10.0.40.12"
+hostname = "icu-monitor-3"
+services = ["telnet", "hl7"]
+volumes = ["experiment-logs-icu-monitor-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "icu-monitor-3", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.icu-monitor-4]
+image = "experiment-node:latest"
+network = "icu-devices"
+ip = "10.0.40.13"
+hostname = "icu-monitor-4"
+services = ["telnet", "hl7"]
+volumes = ["experiment-logs-icu-monitor-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "icu-monitor-4", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.icu-monitor-5]
+image = "experiment-node:latest"
+network = "icu-devices"
+ip = "10.0.40.14"
+hostname = "icu-monitor-5"
+services = ["telnet", "hl7"]
+volumes = ["experiment-logs-icu-monitor-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "icu-monitor-5", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.icu-monitor-6]
+image = "experiment-node:latest"
+network = "icu-devices"
+ip = "10.0.40.15"
+hostname = "icu-monitor-6"
+services = ["telnet", "hl7"]
+volumes = ["experiment-logs-icu-monitor-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "icu-monitor-6", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.icu-ventilator-1]
+image = "experiment-node:latest"
+network = "icu-devices"
+ip = "10.0.40.16"
+hostname = "icu-ventilator-1"
+services = ["telnet"]
+volumes = ["experiment-logs-icu-ventilator-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "icu-ventilator-1", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.icu-ventilator-2]
+image = "experiment-node:latest"
+network = "icu-devices"
+ip = "10.0.40.17"
+hostname = "icu-ventilator-2"
+services = ["telnet"]
+volumes = ["experiment-logs-icu-ventilator-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "icu-ventilator-2", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.icu-pump-1]
+image = "experiment-node:latest"
+network = "icu-devices"
+ip = "10.0.40.18"
+hostname = "icu-pump-1"
+services = ["telnet"]
+volumes = ["experiment-logs-icu-pump-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "icu-pump-1", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.icu-pump-2]
+image = "experiment-node:latest"
+network = "icu-devices"
+ip = "10.0.40.19"
+hostname = "icu-pump-2"
+services = ["telnet"]
+volumes = ["experiment-logs-icu-pump-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "icu-pump-2", EXPERIMENT_ID = "hospital-iot" }
+
+# --- records ---
+[nodes.ehr-db-1]
+image = "experiment-node:latest"
+network = "records"
+ip = "10.0.50.10"
+hostname = "ehr-db-1"
+services = ["sql"]
+volumes = ["experiment-logs-ehr-db-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ehr-db-1", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.ehr-db-2]
+image = "experiment-node:latest"
+network = "records"
+ip = "10.0.50.11"
+hostname = "ehr-db-2"
+services = ["sql"]
+volumes = ["experiment-logs-ehr-db-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ehr-db-2", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.ehr-app-1]
+image = "experiment-node:latest"
+network = "records"
+ip = "10.0.50.12"
+hostname = "ehr-app-1"
+services = ["web"]
+volumes = ["experiment-logs-ehr-app-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ehr-app-1", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.ehr-app-2]
+image = "experiment-node:latest"
+network = "records"
+ip = "10.0.50.13"
+hostname = "ehr-app-2"
+services = ["web"]
+volumes = ["experiment-logs-ehr-app-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ehr-app-2", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.ehr-app-3]
+image = "experiment-node:latest"
+network = "records"
+ip = "10.0.50.14"
+hostname = "ehr-app-3"
+services = ["web"]
+volumes = ["experiment-logs-ehr-app-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ehr-app-3", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.billing]
+image = "experiment-node:latest"
+network = "records"
+ip = "10.0.50.15"
+hostname = "billing"
+services = ["web"]
+volumes = ["experiment-logs-billing:/var/log/experiment:Z"]
+environment = { NODE_NAME = "billing", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.records-archive]
+image = "experiment-node:latest"
+network = "records"
+ip = "10.0.50.16"
+hostname = "records-archive"
+services = ["sql", "telnet"]
+volumes = ["experiment-logs-records-archive:/var/log/experiment:Z"]
+environment = { NODE_NAME = "records-archive", EXPERIMENT_ID = "hospital-iot" }
+
+[nodes.records-backup]
+image = "experiment-node:latest"
+network = "records"
+ip = "10.0.50.17"
+hostname = "records-backup"
+services = ["sql"]
+volumes = ["experiment-logs-records-backup:/var/log/experiment:Z"]
+environment = { NODE_NAME = "records-backup", EXPERIMENT_ID = "hospital-iot" }

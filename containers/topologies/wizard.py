@@ -116,6 +116,8 @@ class WizardAnswers:
     ``background`` is the ``[topology.background_messages]`` table to write,
     or None to leave it out so the node defaults apply. ``cross_links`` are
     pairs of nodes on different networks, joined through ``routers``.
+    ``discovery`` writes ``discovery = true`` so a discovery infection finds
+    victims by address instead of only along links.
     """
 
     name: str
@@ -127,6 +129,7 @@ class WizardAnswers:
     background: dict | None = None
     routers: list = field(default_factory=list)
     cross_links: list = field(default_factory=list)
+    discovery: bool = False
 
 
 # --- Pure helpers ----------------------------------------------------------
@@ -292,6 +295,8 @@ def build_topology(answers):
         "initial_infected": list(answers.initial_infected),
         "duration": answers.duration,
     }
+    if answers.discovery:
+        topology["discovery"] = True
     if answers.background is not None:
         topology["background_messages"] = dict(answers.background)
 
@@ -496,10 +501,12 @@ def _run(ask, rng, root):
         f"Infection ({', '.join(INFECTION_NAMES)})", _one_of(INFECTION_NAMES, "infection"),
         default="flood" if "flood" in INFECTION_NAMES else INFECTION_NAMES[0],
     )
+    discovery = ask.yes("Discovery: may the infection find victims by address, not only along links? "
+                        "(used by discovery infections such as scan-c)", default=False)
     initial = ask.ask("Initially infected nodes, comma-separated",
                       _node_list(used_nodes), default=used_nodes[0])
     answers = WizardAnswers(name, description, networks, infection, initial, duration,
-                            _ask_background(ask), routers, cross_links)
+                            _ask_background(ask), routers, cross_links, discovery=discovery)
 
     text = render_toml(build_topology(answers))
     try:

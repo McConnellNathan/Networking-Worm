@@ -1,0 +1,756 @@
+# Topology: Enterprise Discovery -- a scanning worm in a realistic enterprise
+#
+# 58 nodes, 6 subnets, 3 routers. The worm targets "smb" and uses discovery: it
+# finds victims by scanning every routable address, not by following the links
+# below (those only draw the graph and carry background traffic). Compare with
+# the link-based `enterprise` topology to see how much a hand-written link list
+# understates a real scanner.
+#
+#   * campus-core (allow)      joins the backbone, HR, dev and corp-services LANs.
+#   * vpn-gateway (filter)     to branch-office; allows 443 AND 5000 (the node
+#                              port) "for the branch app" -- a flat VPN.
+#   * dc-firewall (filter)     to datacenter-secure; allows only 443 and 8080.
+#
+# Seed: hr-desktop-1 (a phished HR desktop). Expected outcome:
+#   * workstations-hr   ->  8/10 infected (printers run "ipp").
+#   * workstations-dev  ->  3/12 infected (only the Windows boxes).
+#   * corp-services     ->  5/10 infected (domain controllers and file shares).
+#   * corp-backbone     ->  2/6  infected (backup server, admin workstation).
+#   * branch-office     ->  6/8  infected: the VPN passes the worm's port.
+#   * datacenter-secure ->  0/12 infected, though 6 of its hosts run "smb":
+#                           dc-firewall drops the scan.
+#
+# 24 of 58 fall. To measure the datacenter firewall, set dc-firewall to "allow"
+# and rerun: its 6 SMB hosts fall too. To fix the branch, drop 5000 from
+# vpn-gateway's allowed_ports: the branch then survives like the datacenter.
+
+[topology]
+name = "enterprise_discovery"
+description = "SMB worm scans an enterprise: open LANs and a flat VPN branch fall, the filtered datacenter survives"
+experiment_id = "enterprise-discovery"
+infection = "scan-c"
+discovery = true
+target_service = "smb"
+initial_infected = ["hr-desktop-1"]
+duration = 120
+join_timeout = 120
+links = [
+    ["jump-host", "noc-1"],
+    ["noc-1", "noc-2"],
+    ["noc-2", "siem"],
+    ["siem", "backup-server"],
+    ["backup-server", "admin-ws"],
+    ["admin-ws", "jump-host"],
+    ["hr-desktop-1", "hr-desktop-2"],
+    ["hr-desktop-2", "hr-desktop-3"],
+    ["hr-desktop-3", "hr-desktop-4"],
+    ["hr-desktop-4", "hr-desktop-5"],
+    ["hr-desktop-5", "hr-desktop-6"],
+    ["hr-desktop-6", "hr-desktop-7"],
+    ["hr-desktop-7", "hr-desktop-8"],
+    ["hr-desktop-8", "hr-printer-1"],
+    ["hr-printer-1", "hr-printer-2"],
+    ["hr-printer-2", "hr-desktop-1"],
+    ["hr-desktop-1", "hr-desktop-6"],
+    ["dev-linux-1", "dev-linux-2"],
+    ["dev-linux-2", "dev-linux-3"],
+    ["dev-linux-3", "dev-linux-4"],
+    ["dev-linux-4", "dev-linux-5"],
+    ["dev-linux-5", "dev-linux-6"],
+    ["dev-linux-6", "dev-linux-7"],
+    ["dev-linux-7", "dev-win-1"],
+    ["dev-win-1", "dev-win-2"],
+    ["dev-win-2", "dev-win-3"],
+    ["dev-win-3", "build-agent-1"],
+    ["build-agent-1", "build-agent-2"],
+    ["build-agent-2", "dev-linux-1"],
+    ["dev-linux-1", "dev-linux-7"],
+    ["dc-1", "dc-2"],
+    ["dc-2", "file-share-1"],
+    ["file-share-1", "file-share-2"],
+    ["file-share-2", "file-share-3"],
+    ["file-share-3", "mail-1"],
+    ["mail-1", "mail-2"],
+    ["mail-2", "intranet-1"],
+    ["intranet-1", "intranet-2"],
+    ["intranet-2", "print-1"],
+    ["print-1", "dc-1"],
+    ["dc-1", "mail-1"],
+    ["branch-desktop-1", "branch-desktop-2"],
+    ["branch-desktop-2", "branch-desktop-3"],
+    ["branch-desktop-3", "branch-desktop-4"],
+    ["branch-desktop-4", "branch-desktop-5"],
+    ["branch-desktop-5", "branch-desktop-6"],
+    ["branch-desktop-6", "branch-printer"],
+    ["branch-printer", "branch-kiosk"],
+    ["branch-kiosk", "branch-desktop-1"],
+    ["branch-desktop-1", "branch-desktop-5"],
+    ["sql-1", "sql-2"],
+    ["sql-2", "sql-3"],
+    ["sql-3", "sql-4"],
+    ["sql-4", "app-1"],
+    ["app-1", "app-2"],
+    ["app-2", "app-3"],
+    ["app-3", "app-4"],
+    ["app-4", "win-app-1"],
+    ["win-app-1", "win-app-2"],
+    ["win-app-2", "hypervisor-1"],
+    ["hypervisor-1", "hypervisor-2"],
+    ["hypervisor-2", "sql-1"],
+    ["sql-1", "app-3"],
+    ["hr-desktop-1", "file-share-1"],
+    ["dev-win-1", "file-share-2"],
+    ["jump-host", "dev-linux-1"],
+    ["admin-ws", "dc-1"],
+    ["branch-desktop-1", "file-share-3"],
+]
+
+[networks.corp-backbone]
+subnet = "10.0.100.0/24"
+gateway = "10.0.100.254"
+routes = [
+    "10.0.10.0/24,10.0.100.1",
+    "10.0.20.0/24,10.0.100.1",
+    "10.0.30.0/24,10.0.100.1",
+    "10.0.50.0/24,10.0.100.3",
+    "10.0.40.0/24,10.0.100.2",
+]
+internal = true
+
+[networks.workstations-hr]
+subnet = "10.0.10.0/24"
+gateway = "10.0.10.254"
+routes = [
+    "10.0.100.0/24,10.0.10.1",
+    "10.0.20.0/24,10.0.10.1",
+    "10.0.30.0/24,10.0.10.1",
+    "10.0.50.0/24,10.0.10.1",
+    "10.0.40.0/24,10.0.10.1",
+]
+internal = true
+
+[networks.workstations-dev]
+subnet = "10.0.20.0/24"
+gateway = "10.0.20.254"
+routes = [
+    "10.0.100.0/24,10.0.20.1",
+    "10.0.10.0/24,10.0.20.1",
+    "10.0.30.0/24,10.0.20.1",
+    "10.0.50.0/24,10.0.20.1",
+    "10.0.40.0/24,10.0.20.1",
+]
+internal = true
+
+[networks.corp-services]
+subnet = "10.0.30.0/24"
+gateway = "10.0.30.254"
+routes = [
+    "10.0.100.0/24,10.0.30.1",
+    "10.0.10.0/24,10.0.30.1",
+    "10.0.20.0/24,10.0.30.1",
+    "10.0.50.0/24,10.0.30.1",
+    "10.0.40.0/24,10.0.30.1",
+]
+internal = true
+
+[networks.branch-office]
+subnet = "10.0.50.0/24"
+gateway = "10.0.50.254"
+routes = [
+    "10.0.100.0/24,10.0.50.1",
+    "10.0.10.0/24,10.0.50.1",
+    "10.0.20.0/24,10.0.50.1",
+    "10.0.30.0/24,10.0.50.1",
+    "10.0.40.0/24,10.0.50.1",
+]
+internal = true
+
+[networks.datacenter-secure]
+subnet = "10.0.40.0/24"
+gateway = "10.0.40.254"
+routes = [
+    "10.0.100.0/24,10.0.40.1",
+    "10.0.10.0/24,10.0.40.1",
+    "10.0.20.0/24,10.0.40.1",
+    "10.0.30.0/24,10.0.40.1",
+    "10.0.50.0/24,10.0.40.1",
+]
+internal = true
+
+[routers.campus-core]
+name = "campus-core"
+image = "boundary-router:latest"
+firewall_mode = "allow"
+volumes = ["experiment-logs-campus-core:/var/log/experiment:Z"]
+interfaces = [
+    { network = "corp-backbone", ip = "10.0.100.1" },
+    { network = "workstations-hr", ip = "10.0.10.1" },
+    { network = "workstations-dev", ip = "10.0.20.1" },
+    { network = "corp-services", ip = "10.0.30.1" },
+]
+routes = [
+    "10.0.50.0/24,10.0.100.3",
+    "10.0.40.0/24,10.0.100.2",
+]
+
+[routers.dc-firewall]
+name = "dc-firewall"
+image = "boundary-router:latest"
+firewall_mode = "filter"
+allowed_ports = [443, 8080]
+volumes = ["experiment-logs-dc-firewall:/var/log/experiment:Z"]
+interfaces = [
+    { network = "corp-backbone", ip = "10.0.100.2" },
+    { network = "datacenter-secure", ip = "10.0.40.1" },
+]
+routes = [
+    "10.0.10.0/24,10.0.100.1",
+    "10.0.20.0/24,10.0.100.1",
+    "10.0.30.0/24,10.0.100.1",
+    "10.0.50.0/24,10.0.100.3",
+]
+
+[routers.vpn-gateway]
+name = "vpn-gateway"
+image = "boundary-router:latest"
+firewall_mode = "filter"
+allowed_ports = [443, 5000]
+volumes = ["experiment-logs-vpn-gateway:/var/log/experiment:Z"]
+interfaces = [
+    { network = "corp-backbone", ip = "10.0.100.3" },
+    { network = "branch-office", ip = "10.0.50.1" },
+]
+routes = [
+    "10.0.10.0/24,10.0.100.1",
+    "10.0.20.0/24,10.0.100.1",
+    "10.0.30.0/24,10.0.100.1",
+    "10.0.40.0/24,10.0.100.2",
+]
+
+# --- corp-backbone ---
+[nodes.jump-host]
+image = "experiment-node:latest"
+network = "corp-backbone"
+ip = "10.0.100.10"
+hostname = "jump-host"
+services = ["ssh"]
+volumes = ["experiment-logs-jump-host:/var/log/experiment:Z"]
+environment = { NODE_NAME = "jump-host", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.noc-1]
+image = "experiment-node:latest"
+network = "corp-backbone"
+ip = "10.0.100.11"
+hostname = "noc-1"
+services = ["web"]
+volumes = ["experiment-logs-noc-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "noc-1", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.noc-2]
+image = "experiment-node:latest"
+network = "corp-backbone"
+ip = "10.0.100.12"
+hostname = "noc-2"
+services = ["web"]
+volumes = ["experiment-logs-noc-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "noc-2", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.siem]
+image = "experiment-node:latest"
+network = "corp-backbone"
+ip = "10.0.100.13"
+hostname = "siem"
+services = ["web"]
+volumes = ["experiment-logs-siem:/var/log/experiment:Z"]
+environment = { NODE_NAME = "siem", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.backup-server]
+image = "experiment-node:latest"
+network = "corp-backbone"
+ip = "10.0.100.14"
+hostname = "backup-server"
+services = ["smb"]
+volumes = ["experiment-logs-backup-server:/var/log/experiment:Z"]
+environment = { NODE_NAME = "backup-server", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.admin-ws]
+image = "experiment-node:latest"
+network = "corp-backbone"
+ip = "10.0.100.15"
+hostname = "admin-ws"
+services = ["smb", "rdp"]
+volumes = ["experiment-logs-admin-ws:/var/log/experiment:Z"]
+environment = { NODE_NAME = "admin-ws", EXPERIMENT_ID = "enterprise-discovery" }
+
+# --- workstations-hr ---
+[nodes.hr-desktop-1]
+image = "experiment-node:latest"
+network = "workstations-hr"
+ip = "10.0.10.10"
+hostname = "hr-desktop-1"
+services = ["smb"]
+volumes = ["experiment-logs-hr-desktop-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hr-desktop-1", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.hr-desktop-2]
+image = "experiment-node:latest"
+network = "workstations-hr"
+ip = "10.0.10.11"
+hostname = "hr-desktop-2"
+services = ["smb"]
+volumes = ["experiment-logs-hr-desktop-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hr-desktop-2", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.hr-desktop-3]
+image = "experiment-node:latest"
+network = "workstations-hr"
+ip = "10.0.10.12"
+hostname = "hr-desktop-3"
+services = ["smb"]
+volumes = ["experiment-logs-hr-desktop-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hr-desktop-3", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.hr-desktop-4]
+image = "experiment-node:latest"
+network = "workstations-hr"
+ip = "10.0.10.13"
+hostname = "hr-desktop-4"
+services = ["smb"]
+volumes = ["experiment-logs-hr-desktop-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hr-desktop-4", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.hr-desktop-5]
+image = "experiment-node:latest"
+network = "workstations-hr"
+ip = "10.0.10.14"
+hostname = "hr-desktop-5"
+services = ["smb"]
+volumes = ["experiment-logs-hr-desktop-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hr-desktop-5", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.hr-desktop-6]
+image = "experiment-node:latest"
+network = "workstations-hr"
+ip = "10.0.10.15"
+hostname = "hr-desktop-6"
+services = ["smb"]
+volumes = ["experiment-logs-hr-desktop-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hr-desktop-6", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.hr-desktop-7]
+image = "experiment-node:latest"
+network = "workstations-hr"
+ip = "10.0.10.16"
+hostname = "hr-desktop-7"
+services = ["smb"]
+volumes = ["experiment-logs-hr-desktop-7:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hr-desktop-7", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.hr-desktop-8]
+image = "experiment-node:latest"
+network = "workstations-hr"
+ip = "10.0.10.17"
+hostname = "hr-desktop-8"
+services = ["smb"]
+volumes = ["experiment-logs-hr-desktop-8:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hr-desktop-8", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.hr-printer-1]
+image = "experiment-node:latest"
+network = "workstations-hr"
+ip = "10.0.10.18"
+hostname = "hr-printer-1"
+services = ["ipp"]
+volumes = ["experiment-logs-hr-printer-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hr-printer-1", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.hr-printer-2]
+image = "experiment-node:latest"
+network = "workstations-hr"
+ip = "10.0.10.19"
+hostname = "hr-printer-2"
+services = ["ipp"]
+volumes = ["experiment-logs-hr-printer-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hr-printer-2", EXPERIMENT_ID = "enterprise-discovery" }
+
+# --- workstations-dev ---
+[nodes.dev-linux-1]
+image = "experiment-node:latest"
+network = "workstations-dev"
+ip = "10.0.20.10"
+hostname = "dev-linux-1"
+services = ["ssh"]
+volumes = ["experiment-logs-dev-linux-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dev-linux-1", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.dev-linux-2]
+image = "experiment-node:latest"
+network = "workstations-dev"
+ip = "10.0.20.11"
+hostname = "dev-linux-2"
+services = ["ssh"]
+volumes = ["experiment-logs-dev-linux-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dev-linux-2", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.dev-linux-3]
+image = "experiment-node:latest"
+network = "workstations-dev"
+ip = "10.0.20.12"
+hostname = "dev-linux-3"
+services = ["ssh"]
+volumes = ["experiment-logs-dev-linux-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dev-linux-3", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.dev-linux-4]
+image = "experiment-node:latest"
+network = "workstations-dev"
+ip = "10.0.20.13"
+hostname = "dev-linux-4"
+services = ["ssh"]
+volumes = ["experiment-logs-dev-linux-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dev-linux-4", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.dev-linux-5]
+image = "experiment-node:latest"
+network = "workstations-dev"
+ip = "10.0.20.14"
+hostname = "dev-linux-5"
+services = ["ssh"]
+volumes = ["experiment-logs-dev-linux-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dev-linux-5", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.dev-linux-6]
+image = "experiment-node:latest"
+network = "workstations-dev"
+ip = "10.0.20.15"
+hostname = "dev-linux-6"
+services = ["ssh"]
+volumes = ["experiment-logs-dev-linux-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dev-linux-6", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.dev-linux-7]
+image = "experiment-node:latest"
+network = "workstations-dev"
+ip = "10.0.20.16"
+hostname = "dev-linux-7"
+services = ["ssh"]
+volumes = ["experiment-logs-dev-linux-7:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dev-linux-7", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.dev-win-1]
+image = "experiment-node:latest"
+network = "workstations-dev"
+ip = "10.0.20.17"
+hostname = "dev-win-1"
+services = ["smb"]
+volumes = ["experiment-logs-dev-win-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dev-win-1", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.dev-win-2]
+image = "experiment-node:latest"
+network = "workstations-dev"
+ip = "10.0.20.18"
+hostname = "dev-win-2"
+services = ["smb"]
+volumes = ["experiment-logs-dev-win-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dev-win-2", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.dev-win-3]
+image = "experiment-node:latest"
+network = "workstations-dev"
+ip = "10.0.20.19"
+hostname = "dev-win-3"
+services = ["smb"]
+volumes = ["experiment-logs-dev-win-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dev-win-3", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.build-agent-1]
+image = "experiment-node:latest"
+network = "workstations-dev"
+ip = "10.0.20.20"
+hostname = "build-agent-1"
+services = ["ssh", "web"]
+volumes = ["experiment-logs-build-agent-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "build-agent-1", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.build-agent-2]
+image = "experiment-node:latest"
+network = "workstations-dev"
+ip = "10.0.20.21"
+hostname = "build-agent-2"
+services = ["ssh", "web"]
+volumes = ["experiment-logs-build-agent-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "build-agent-2", EXPERIMENT_ID = "enterprise-discovery" }
+
+# --- corp-services ---
+[nodes.dc-1]
+image = "experiment-node:latest"
+network = "corp-services"
+ip = "10.0.30.10"
+hostname = "dc-1"
+services = ["ldap", "smb"]
+volumes = ["experiment-logs-dc-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dc-1", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.dc-2]
+image = "experiment-node:latest"
+network = "corp-services"
+ip = "10.0.30.11"
+hostname = "dc-2"
+services = ["ldap", "smb"]
+volumes = ["experiment-logs-dc-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dc-2", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.file-share-1]
+image = "experiment-node:latest"
+network = "corp-services"
+ip = "10.0.30.12"
+hostname = "file-share-1"
+services = ["smb"]
+volumes = ["experiment-logs-file-share-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "file-share-1", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.file-share-2]
+image = "experiment-node:latest"
+network = "corp-services"
+ip = "10.0.30.13"
+hostname = "file-share-2"
+services = ["smb"]
+volumes = ["experiment-logs-file-share-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "file-share-2", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.file-share-3]
+image = "experiment-node:latest"
+network = "corp-services"
+ip = "10.0.30.14"
+hostname = "file-share-3"
+services = ["smb"]
+volumes = ["experiment-logs-file-share-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "file-share-3", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.mail-1]
+image = "experiment-node:latest"
+network = "corp-services"
+ip = "10.0.30.15"
+hostname = "mail-1"
+services = ["smtp"]
+volumes = ["experiment-logs-mail-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mail-1", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.mail-2]
+image = "experiment-node:latest"
+network = "corp-services"
+ip = "10.0.30.16"
+hostname = "mail-2"
+services = ["smtp"]
+volumes = ["experiment-logs-mail-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mail-2", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.intranet-1]
+image = "experiment-node:latest"
+network = "corp-services"
+ip = "10.0.30.17"
+hostname = "intranet-1"
+services = ["web"]
+volumes = ["experiment-logs-intranet-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "intranet-1", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.intranet-2]
+image = "experiment-node:latest"
+network = "corp-services"
+ip = "10.0.30.18"
+hostname = "intranet-2"
+services = ["web"]
+volumes = ["experiment-logs-intranet-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "intranet-2", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.print-1]
+image = "experiment-node:latest"
+network = "corp-services"
+ip = "10.0.30.19"
+hostname = "print-1"
+services = ["ipp"]
+volumes = ["experiment-logs-print-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "print-1", EXPERIMENT_ID = "enterprise-discovery" }
+
+# --- branch-office ---
+[nodes.branch-desktop-1]
+image = "experiment-node:latest"
+network = "branch-office"
+ip = "10.0.50.10"
+hostname = "branch-desktop-1"
+services = ["smb"]
+volumes = ["experiment-logs-branch-desktop-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "branch-desktop-1", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.branch-desktop-2]
+image = "experiment-node:latest"
+network = "branch-office"
+ip = "10.0.50.11"
+hostname = "branch-desktop-2"
+services = ["smb"]
+volumes = ["experiment-logs-branch-desktop-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "branch-desktop-2", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.branch-desktop-3]
+image = "experiment-node:latest"
+network = "branch-office"
+ip = "10.0.50.12"
+hostname = "branch-desktop-3"
+services = ["smb"]
+volumes = ["experiment-logs-branch-desktop-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "branch-desktop-3", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.branch-desktop-4]
+image = "experiment-node:latest"
+network = "branch-office"
+ip = "10.0.50.13"
+hostname = "branch-desktop-4"
+services = ["smb"]
+volumes = ["experiment-logs-branch-desktop-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "branch-desktop-4", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.branch-desktop-5]
+image = "experiment-node:latest"
+network = "branch-office"
+ip = "10.0.50.14"
+hostname = "branch-desktop-5"
+services = ["smb"]
+volumes = ["experiment-logs-branch-desktop-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "branch-desktop-5", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.branch-desktop-6]
+image = "experiment-node:latest"
+network = "branch-office"
+ip = "10.0.50.15"
+hostname = "branch-desktop-6"
+services = ["smb"]
+volumes = ["experiment-logs-branch-desktop-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "branch-desktop-6", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.branch-printer]
+image = "experiment-node:latest"
+network = "branch-office"
+ip = "10.0.50.16"
+hostname = "branch-printer"
+services = ["ipp"]
+volumes = ["experiment-logs-branch-printer:/var/log/experiment:Z"]
+environment = { NODE_NAME = "branch-printer", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.branch-kiosk]
+image = "experiment-node:latest"
+network = "branch-office"
+ip = "10.0.50.17"
+hostname = "branch-kiosk"
+services = ["web"]
+volumes = ["experiment-logs-branch-kiosk:/var/log/experiment:Z"]
+environment = { NODE_NAME = "branch-kiosk", EXPERIMENT_ID = "enterprise-discovery" }
+
+# --- datacenter-secure ---
+[nodes.sql-1]
+image = "experiment-node:latest"
+network = "datacenter-secure"
+ip = "10.0.40.10"
+hostname = "sql-1"
+services = ["smb", "mssql"]
+volumes = ["experiment-logs-sql-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "sql-1", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.sql-2]
+image = "experiment-node:latest"
+network = "datacenter-secure"
+ip = "10.0.40.11"
+hostname = "sql-2"
+services = ["smb", "mssql"]
+volumes = ["experiment-logs-sql-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "sql-2", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.sql-3]
+image = "experiment-node:latest"
+network = "datacenter-secure"
+ip = "10.0.40.12"
+hostname = "sql-3"
+services = ["smb", "mssql"]
+volumes = ["experiment-logs-sql-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "sql-3", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.sql-4]
+image = "experiment-node:latest"
+network = "datacenter-secure"
+ip = "10.0.40.13"
+hostname = "sql-4"
+services = ["smb", "mssql"]
+volumes = ["experiment-logs-sql-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "sql-4", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.app-1]
+image = "experiment-node:latest"
+network = "datacenter-secure"
+ip = "10.0.40.14"
+hostname = "app-1"
+services = ["web"]
+volumes = ["experiment-logs-app-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "app-1", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.app-2]
+image = "experiment-node:latest"
+network = "datacenter-secure"
+ip = "10.0.40.15"
+hostname = "app-2"
+services = ["web"]
+volumes = ["experiment-logs-app-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "app-2", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.app-3]
+image = "experiment-node:latest"
+network = "datacenter-secure"
+ip = "10.0.40.16"
+hostname = "app-3"
+services = ["web"]
+volumes = ["experiment-logs-app-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "app-3", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.app-4]
+image = "experiment-node:latest"
+network = "datacenter-secure"
+ip = "10.0.40.17"
+hostname = "app-4"
+services = ["web"]
+volumes = ["experiment-logs-app-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "app-4", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.win-app-1]
+image = "experiment-node:latest"
+network = "datacenter-secure"
+ip = "10.0.40.18"
+hostname = "win-app-1"
+services = ["smb"]
+volumes = ["experiment-logs-win-app-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "win-app-1", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.win-app-2]
+image = "experiment-node:latest"
+network = "datacenter-secure"
+ip = "10.0.40.19"
+hostname = "win-app-2"
+services = ["smb"]
+volumes = ["experiment-logs-win-app-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "win-app-2", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.hypervisor-1]
+image = "experiment-node:latest"
+network = "datacenter-secure"
+ip = "10.0.40.20"
+hostname = "hypervisor-1"
+services = ["ssh"]
+volumes = ["experiment-logs-hypervisor-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hypervisor-1", EXPERIMENT_ID = "enterprise-discovery" }
+
+[nodes.hypervisor-2]
+image = "experiment-node:latest"
+network = "datacenter-secure"
+ip = "10.0.40.21"
+hostname = "hypervisor-2"
+services = ["ssh"]
+volumes = ["experiment-logs-hypervisor-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "hypervisor-2", EXPERIMENT_ID = "enterprise-discovery" }

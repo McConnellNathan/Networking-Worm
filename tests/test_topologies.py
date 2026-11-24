@@ -267,8 +267,8 @@ class DiscoveryTopologyTests(unittest.TestCase):
                 self.assertNotIn("--scan-candidate", cmd)
 
     def test_discovery_on_offers_and_admits_every_other_node(self):
-        nodes = self._node_runs("discovery_demo")
-        self.assertEqual(set(nodes), {"node-a", "node-b", "node-c", "node-d"})
+        nodes = self._node_runs("service_isolation")
+        self.assertEqual(set(nodes), set(load_topology("service_isolation")["nodes"]))
         ips = {name: cmd[cmd.index("--host") + 1] for name, cmd in nodes.items()}
         for name, cmd in nodes.items():
             others = set(nodes) - {name}
@@ -306,17 +306,19 @@ class ServiceTopologyTests(unittest.TestCase):
                 self.assertNotIn("--service", cmd)
                 self.assertNotIn("--infection-service", cmd)
 
-    def test_service_demo_wires_each_nodes_services_and_the_worm_target(self):
-        nodes = self._node_runs("service_demo")
+    def test_service_isolation_wires_each_nodes_services_and_the_worm_target(self):
+        topo = load_topology("service_isolation")
+        nodes = self._node_runs("service_isolation")
+        self.assertEqual(set(nodes), set(topo["nodes"]))
         for name, cmd in nodes.items():
-            expected = ["database"] if name.startswith("db") else ["web"]
-            self.assertEqual(self._values(cmd, "--service"), expected)
+            self.assertEqual(self._values(cmd, "--service"), topo["nodes"][name]["services"])
             # Every node's outbound infections target the one worm service.
             self.assertEqual(self._values(cmd, "--infection-service"), ["database"])
 
     def test_services_must_be_a_list_of_non_empty_strings(self):
         topo = load_topology("flat")
-        topo["nodes"]["node-a"]["services"] = "database"  # a bare string, not a list
+        first = next(iter(topo["nodes"]))
+        topo["nodes"][first]["services"] = "database"  # a bare string, not a list
         with self.assertRaises(ValueError):
             validate_topology(topo)
 
@@ -345,6 +347,69 @@ class ServiceTopologyTests(unittest.TestCase):
         self.assertTrue(
             all(topo["nodes"][n]["network"].startswith("workstations") for n in shadow)
         )
+
+
+class DiscoveryServiceScenarioTests(unittest.TestCase):
+    """The discovery + service scenarios end where their headers say they do.
+
+    The outcome is computed from the topology alone: starting at the seed, the
+    worm infects every node that runs the target service and that an infected
+    node can open a connection to through the router firewalls.
+    """
+
+    # topology -> {network: (hosts, expected infected)}
+    SCENARIOS = {
+        "monoculture_vs_diverse": {
+            "shared-services": (6, 1), "site-mono": (22, 22), "site-diverse": (22, 6),
+        },
+        "enterprise_discovery": {
+            "corp-backbone": (6, 2), "workstations-hr": (10, 8), "workstations-dev": (12, 3),
+            "corp-services": (10, 5), "branch-office": (8, 6), "datacenter-secure": (12, 0),
+        },
+        "hospital_iot": {
+            "clinical-core": (6, 1), "ward-a": (12, 10), "ward-b": (12, 9), "imaging": (8, 4),
+            "icu-devices": (10, 0), "records": (8, 0),
+        },
+    }
+
+    @staticmethod
+    def _infected(topo):
+        from containers.topologies.manager import can_open_connection
+        target = topo["topology"]["target_service"]
+        infected = set(topo["topology"]["initial_infected"])
+        frontier = list(infected)
+        while frontier:
+            source = frontier.pop()
+            for name, node in topo["nodes"].items():
+                if (name not in infected and target in node.get("services", [])
+                        and can_open_connection(topo, source, name)):
+                    infected.add(name)
+                    frontier.append(name)
+        return infected
+
+    def test_each_scenario_scans_with_discovery_and_every_pair_is_routable(self):
+        from containers.topologies.manager import where_packet_stops
+        for name in self.SCENARIOS:
+            with self.subTest(topology=name):
+                topo = load_topology(name)
+                validate_topology(topo)
+                self.assertIs(topo["topology"]["discovery"], True)
+                self.assertEqual(topo["topology"]["infection"], "scan-c")
+                nodes = list(topo["nodes"])
+                # Containment must come from a firewall or a service, never a missing route.
+                stops = [where_packet_stops(topo, a, b) for a in nodes for b in nodes if a != b]
+                self.assertEqual([s for s in stops if s], [])
+
+    def test_each_scenario_infects_what_its_header_promises(self):
+        for name, zones in self.SCENARIOS.items():
+            with self.subTest(topology=name):
+                topo = load_topology(name)
+                infected = self._infected(topo)
+                for network, (hosts, expected) in zones.items():
+                    members = [n for n, c in topo["nodes"].items() if c["network"] == network]
+                    self.assertEqual(len(members), hosts, network)
+                    self.assertEqual(len(infected.intersection(members)), expected, network)
+                self.assertEqual(sum(h for h, _ in zones.values()), len(topo["nodes"]))
 
 
 class LifecycleExecutionTests(unittest.TestCase):

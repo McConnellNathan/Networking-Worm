@@ -1,0 +1,581 @@
+# Topology: Monoculture vs Diverse -- does software diversity alone slow a worm?
+#
+# 50 nodes, 3 subnets, 1 open router. Two sites of 22 hosts hang off the same
+# shared-services LAN through the same router, so both are equally reachable;
+# no firewall stands anywhere. The ONLY difference between the sites is what
+# their hosts run:
+#
+#   * site-mono    -- 22 desktops built from one golden image, all running "smb".
+#   * site-diverse -- 22 hosts: 6 Windows ("smb"), 6 Linux ("ssh"),
+#                     5 Macs ("afp"), 5 thin clients ("web").
+#
+# The worm targets "smb" and starts on update-server, a shared box whose update
+# feed was hijacked (a supply-chain entry point that reaches both sites alike).
+# With discovery on it scans every address it can route to.
+#
+# Expected outcome:
+#   * site-mono    -> 22/22 infected. One vulnerability, one image, total loss.
+#   * site-diverse ->  6/22 infected. Only the Windows hosts fall; 16 survive.
+#   * shared-services -> only the seed; its other hosts run no "smb".
+#
+# Same network, same reachability, same worm: the gap (22 vs 6) is what
+# diversity buys. To measure it the other way, set target_service = "ssh" and
+# rerun: the monoculture is untouched and only the diverse site's Linux hosts fall.
+
+[topology]
+name = "monoculture_vs_diverse"
+description = "SMB worm from a hijacked update server: the identical-image site falls, the mixed site mostly survives"
+experiment_id = "monoculture-vs-diverse"
+infection = "scan-c"
+discovery = true
+target_service = "smb"
+initial_infected = ["update-server"]
+duration = 120
+join_timeout = 120
+links = [
+    ["update-server", "dc-1"],
+    ["dc-1", "dc-2"],
+    ["dc-2", "print-server"],
+    ["print-server", "ntp-server"],
+    ["ntp-server", "nfs-server"],
+    ["nfs-server", "update-server"],
+    ["mono-desktop-1", "mono-desktop-2"],
+    ["mono-desktop-2", "mono-desktop-3"],
+    ["mono-desktop-3", "mono-desktop-4"],
+    ["mono-desktop-4", "mono-desktop-5"],
+    ["mono-desktop-5", "mono-desktop-6"],
+    ["mono-desktop-6", "mono-desktop-7"],
+    ["mono-desktop-7", "mono-desktop-8"],
+    ["mono-desktop-8", "mono-desktop-9"],
+    ["mono-desktop-9", "mono-desktop-10"],
+    ["mono-desktop-10", "mono-desktop-11"],
+    ["mono-desktop-11", "mono-desktop-12"],
+    ["mono-desktop-12", "mono-desktop-13"],
+    ["mono-desktop-13", "mono-desktop-14"],
+    ["mono-desktop-14", "mono-desktop-15"],
+    ["mono-desktop-15", "mono-desktop-16"],
+    ["mono-desktop-16", "mono-desktop-17"],
+    ["mono-desktop-17", "mono-desktop-18"],
+    ["mono-desktop-18", "mono-desktop-19"],
+    ["mono-desktop-19", "mono-desktop-20"],
+    ["mono-desktop-20", "mono-desktop-21"],
+    ["mono-desktop-21", "mono-desktop-22"],
+    ["mono-desktop-22", "mono-desktop-1"],
+    ["mono-desktop-1", "mono-desktop-12"],
+    ["div-win-1", "div-win-2"],
+    ["div-win-2", "div-win-3"],
+    ["div-win-3", "div-win-4"],
+    ["div-win-4", "div-win-5"],
+    ["div-win-5", "div-win-6"],
+    ["div-win-6", "div-linux-1"],
+    ["div-linux-1", "div-linux-2"],
+    ["div-linux-2", "div-linux-3"],
+    ["div-linux-3", "div-linux-4"],
+    ["div-linux-4", "div-linux-5"],
+    ["div-linux-5", "div-linux-6"],
+    ["div-linux-6", "div-mac-1"],
+    ["div-mac-1", "div-mac-2"],
+    ["div-mac-2", "div-mac-3"],
+    ["div-mac-3", "div-mac-4"],
+    ["div-mac-4", "div-mac-5"],
+    ["div-mac-5", "div-thin-1"],
+    ["div-thin-1", "div-thin-2"],
+    ["div-thin-2", "div-thin-3"],
+    ["div-thin-3", "div-thin-4"],
+    ["div-thin-4", "div-thin-5"],
+    ["div-thin-5", "div-win-1"],
+    ["div-win-1", "div-linux-6"],
+    ["update-server", "mono-desktop-1"],
+    ["update-server", "div-win-1"],
+]
+
+[networks.shared-services]
+subnet = "10.0.100.0/24"
+gateway = "10.0.100.254"
+routes = [
+    "10.0.10.0/24,10.0.100.1",
+    "10.0.20.0/24,10.0.100.1",
+]
+internal = true
+
+[networks.site-mono]
+subnet = "10.0.10.0/24"
+gateway = "10.0.10.254"
+routes = [
+    "10.0.100.0/24,10.0.10.1",
+    "10.0.20.0/24,10.0.10.1",
+]
+internal = true
+
+[networks.site-diverse]
+subnet = "10.0.20.0/24"
+gateway = "10.0.20.254"
+routes = [
+    "10.0.100.0/24,10.0.20.1",
+    "10.0.10.0/24,10.0.20.1",
+]
+internal = true
+
+[routers.core-router]
+name = "core-router"
+image = "boundary-router:latest"
+firewall_mode = "allow"
+volumes = ["experiment-logs-core-router:/var/log/experiment:Z"]
+interfaces = [
+    { network = "shared-services", ip = "10.0.100.1" },
+    { network = "site-mono", ip = "10.0.10.1" },
+    { network = "site-diverse", ip = "10.0.20.1" },
+]
+
+# --- shared-services ---
+[nodes.update-server]
+image = "experiment-node:latest"
+network = "shared-services"
+ip = "10.0.100.10"
+hostname = "update-server"
+services = ["web"]
+volumes = ["experiment-logs-update-server:/var/log/experiment:Z"]
+environment = { NODE_NAME = "update-server", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.dc-1]
+image = "experiment-node:latest"
+network = "shared-services"
+ip = "10.0.100.11"
+hostname = "dc-1"
+services = ["ldap", "dns"]
+volumes = ["experiment-logs-dc-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dc-1", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.dc-2]
+image = "experiment-node:latest"
+network = "shared-services"
+ip = "10.0.100.12"
+hostname = "dc-2"
+services = ["ldap", "dns"]
+volumes = ["experiment-logs-dc-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "dc-2", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.print-server]
+image = "experiment-node:latest"
+network = "shared-services"
+ip = "10.0.100.13"
+hostname = "print-server"
+services = ["ipp"]
+volumes = ["experiment-logs-print-server:/var/log/experiment:Z"]
+environment = { NODE_NAME = "print-server", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.ntp-server]
+image = "experiment-node:latest"
+network = "shared-services"
+ip = "10.0.100.14"
+hostname = "ntp-server"
+services = ["ntp"]
+volumes = ["experiment-logs-ntp-server:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ntp-server", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.nfs-server]
+image = "experiment-node:latest"
+network = "shared-services"
+ip = "10.0.100.15"
+hostname = "nfs-server"
+services = ["nfs"]
+volumes = ["experiment-logs-nfs-server:/var/log/experiment:Z"]
+environment = { NODE_NAME = "nfs-server", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+# --- site-mono ---
+[nodes.mono-desktop-1]
+image = "experiment-node:latest"
+network = "site-mono"
+ip = "10.0.10.10"
+hostname = "mono-desktop-1"
+services = ["smb"]
+volumes = ["experiment-logs-mono-desktop-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mono-desktop-1", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.mono-desktop-2]
+image = "experiment-node:latest"
+network = "site-mono"
+ip = "10.0.10.11"
+hostname = "mono-desktop-2"
+services = ["smb"]
+volumes = ["experiment-logs-mono-desktop-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mono-desktop-2", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.mono-desktop-3]
+image = "experiment-node:latest"
+network = "site-mono"
+ip = "10.0.10.12"
+hostname = "mono-desktop-3"
+services = ["smb"]
+volumes = ["experiment-logs-mono-desktop-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mono-desktop-3", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.mono-desktop-4]
+image = "experiment-node:latest"
+network = "site-mono"
+ip = "10.0.10.13"
+hostname = "mono-desktop-4"
+services = ["smb"]
+volumes = ["experiment-logs-mono-desktop-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mono-desktop-4", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.mono-desktop-5]
+image = "experiment-node:latest"
+network = "site-mono"
+ip = "10.0.10.14"
+hostname = "mono-desktop-5"
+services = ["smb"]
+volumes = ["experiment-logs-mono-desktop-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mono-desktop-5", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.mono-desktop-6]
+image = "experiment-node:latest"
+network = "site-mono"
+ip = "10.0.10.15"
+hostname = "mono-desktop-6"
+services = ["smb"]
+volumes = ["experiment-logs-mono-desktop-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mono-desktop-6", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.mono-desktop-7]
+image = "experiment-node:latest"
+network = "site-mono"
+ip = "10.0.10.16"
+hostname = "mono-desktop-7"
+services = ["smb"]
+volumes = ["experiment-logs-mono-desktop-7:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mono-desktop-7", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.mono-desktop-8]
+image = "experiment-node:latest"
+network = "site-mono"
+ip = "10.0.10.17"
+hostname = "mono-desktop-8"
+services = ["smb"]
+volumes = ["experiment-logs-mono-desktop-8:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mono-desktop-8", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.mono-desktop-9]
+image = "experiment-node:latest"
+network = "site-mono"
+ip = "10.0.10.18"
+hostname = "mono-desktop-9"
+services = ["smb"]
+volumes = ["experiment-logs-mono-desktop-9:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mono-desktop-9", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.mono-desktop-10]
+image = "experiment-node:latest"
+network = "site-mono"
+ip = "10.0.10.19"
+hostname = "mono-desktop-10"
+services = ["smb"]
+volumes = ["experiment-logs-mono-desktop-10:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mono-desktop-10", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.mono-desktop-11]
+image = "experiment-node:latest"
+network = "site-mono"
+ip = "10.0.10.20"
+hostname = "mono-desktop-11"
+services = ["smb"]
+volumes = ["experiment-logs-mono-desktop-11:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mono-desktop-11", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.mono-desktop-12]
+image = "experiment-node:latest"
+network = "site-mono"
+ip = "10.0.10.21"
+hostname = "mono-desktop-12"
+services = ["smb"]
+volumes = ["experiment-logs-mono-desktop-12:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mono-desktop-12", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.mono-desktop-13]
+image = "experiment-node:latest"
+network = "site-mono"
+ip = "10.0.10.22"
+hostname = "mono-desktop-13"
+services = ["smb"]
+volumes = ["experiment-logs-mono-desktop-13:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mono-desktop-13", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.mono-desktop-14]
+image = "experiment-node:latest"
+network = "site-mono"
+ip = "10.0.10.23"
+hostname = "mono-desktop-14"
+services = ["smb"]
+volumes = ["experiment-logs-mono-desktop-14:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mono-desktop-14", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.mono-desktop-15]
+image = "experiment-node:latest"
+network = "site-mono"
+ip = "10.0.10.24"
+hostname = "mono-desktop-15"
+services = ["smb"]
+volumes = ["experiment-logs-mono-desktop-15:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mono-desktop-15", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.mono-desktop-16]
+image = "experiment-node:latest"
+network = "site-mono"
+ip = "10.0.10.25"
+hostname = "mono-desktop-16"
+services = ["smb"]
+volumes = ["experiment-logs-mono-desktop-16:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mono-desktop-16", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.mono-desktop-17]
+image = "experiment-node:latest"
+network = "site-mono"
+ip = "10.0.10.26"
+hostname = "mono-desktop-17"
+services = ["smb"]
+volumes = ["experiment-logs-mono-desktop-17:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mono-desktop-17", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.mono-desktop-18]
+image = "experiment-node:latest"
+network = "site-mono"
+ip = "10.0.10.27"
+hostname = "mono-desktop-18"
+services = ["smb"]
+volumes = ["experiment-logs-mono-desktop-18:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mono-desktop-18", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.mono-desktop-19]
+image = "experiment-node:latest"
+network = "site-mono"
+ip = "10.0.10.28"
+hostname = "mono-desktop-19"
+services = ["smb"]
+volumes = ["experiment-logs-mono-desktop-19:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mono-desktop-19", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.mono-desktop-20]
+image = "experiment-node:latest"
+network = "site-mono"
+ip = "10.0.10.29"
+hostname = "mono-desktop-20"
+services = ["smb"]
+volumes = ["experiment-logs-mono-desktop-20:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mono-desktop-20", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.mono-desktop-21]
+image = "experiment-node:latest"
+network = "site-mono"
+ip = "10.0.10.30"
+hostname = "mono-desktop-21"
+services = ["smb"]
+volumes = ["experiment-logs-mono-desktop-21:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mono-desktop-21", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.mono-desktop-22]
+image = "experiment-node:latest"
+network = "site-mono"
+ip = "10.0.10.31"
+hostname = "mono-desktop-22"
+services = ["smb"]
+volumes = ["experiment-logs-mono-desktop-22:/var/log/experiment:Z"]
+environment = { NODE_NAME = "mono-desktop-22", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+# --- site-diverse ---
+[nodes.div-win-1]
+image = "experiment-node:latest"
+network = "site-diverse"
+ip = "10.0.20.10"
+hostname = "div-win-1"
+services = ["smb"]
+volumes = ["experiment-logs-div-win-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "div-win-1", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.div-win-2]
+image = "experiment-node:latest"
+network = "site-diverse"
+ip = "10.0.20.11"
+hostname = "div-win-2"
+services = ["smb"]
+volumes = ["experiment-logs-div-win-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "div-win-2", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.div-win-3]
+image = "experiment-node:latest"
+network = "site-diverse"
+ip = "10.0.20.12"
+hostname = "div-win-3"
+services = ["smb"]
+volumes = ["experiment-logs-div-win-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "div-win-3", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.div-win-4]
+image = "experiment-node:latest"
+network = "site-diverse"
+ip = "10.0.20.13"
+hostname = "div-win-4"
+services = ["smb"]
+volumes = ["experiment-logs-div-win-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "div-win-4", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.div-win-5]
+image = "experiment-node:latest"
+network = "site-diverse"
+ip = "10.0.20.14"
+hostname = "div-win-5"
+services = ["smb"]
+volumes = ["experiment-logs-div-win-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "div-win-5", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.div-win-6]
+image = "experiment-node:latest"
+network = "site-diverse"
+ip = "10.0.20.15"
+hostname = "div-win-6"
+services = ["smb"]
+volumes = ["experiment-logs-div-win-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "div-win-6", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.div-linux-1]
+image = "experiment-node:latest"
+network = "site-diverse"
+ip = "10.0.20.16"
+hostname = "div-linux-1"
+services = ["ssh"]
+volumes = ["experiment-logs-div-linux-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "div-linux-1", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.div-linux-2]
+image = "experiment-node:latest"
+network = "site-diverse"
+ip = "10.0.20.17"
+hostname = "div-linux-2"
+services = ["ssh"]
+volumes = ["experiment-logs-div-linux-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "div-linux-2", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.div-linux-3]
+image = "experiment-node:latest"
+network = "site-diverse"
+ip = "10.0.20.18"
+hostname = "div-linux-3"
+services = ["ssh"]
+volumes = ["experiment-logs-div-linux-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "div-linux-3", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.div-linux-4]
+image = "experiment-node:latest"
+network = "site-diverse"
+ip = "10.0.20.19"
+hostname = "div-linux-4"
+services = ["ssh"]
+volumes = ["experiment-logs-div-linux-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "div-linux-4", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.div-linux-5]
+image = "experiment-node:latest"
+network = "site-diverse"
+ip = "10.0.20.20"
+hostname = "div-linux-5"
+services = ["ssh"]
+volumes = ["experiment-logs-div-linux-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "div-linux-5", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.div-linux-6]
+image = "experiment-node:latest"
+network = "site-diverse"
+ip = "10.0.20.21"
+hostname = "div-linux-6"
+services = ["ssh"]
+volumes = ["experiment-logs-div-linux-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "div-linux-6", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.div-mac-1]
+image = "experiment-node:latest"
+network = "site-diverse"
+ip = "10.0.20.22"
+hostname = "div-mac-1"
+services = ["afp"]
+volumes = ["experiment-logs-div-mac-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "div-mac-1", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.div-mac-2]
+image = "experiment-node:latest"
+network = "site-diverse"
+ip = "10.0.20.23"
+hostname = "div-mac-2"
+services = ["afp"]
+volumes = ["experiment-logs-div-mac-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "div-mac-2", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.div-mac-3]
+image = "experiment-node:latest"
+network = "site-diverse"
+ip = "10.0.20.24"
+hostname = "div-mac-3"
+services = ["afp"]
+volumes = ["experiment-logs-div-mac-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "div-mac-3", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.div-mac-4]
+image = "experiment-node:latest"
+network = "site-diverse"
+ip = "10.0.20.25"
+hostname = "div-mac-4"
+services = ["afp"]
+volumes = ["experiment-logs-div-mac-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "div-mac-4", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.div-mac-5]
+image = "experiment-node:latest"
+network = "site-diverse"
+ip = "10.0.20.26"
+hostname = "div-mac-5"
+services = ["afp"]
+volumes = ["experiment-logs-div-mac-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "div-mac-5", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.div-thin-1]
+image = "experiment-node:latest"
+network = "site-diverse"
+ip = "10.0.20.27"
+hostname = "div-thin-1"
+services = ["web"]
+volumes = ["experiment-logs-div-thin-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "div-thin-1", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.div-thin-2]
+image = "experiment-node:latest"
+network = "site-diverse"
+ip = "10.0.20.28"
+hostname = "div-thin-2"
+services = ["web"]
+volumes = ["experiment-logs-div-thin-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "div-thin-2", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.div-thin-3]
+image = "experiment-node:latest"
+network = "site-diverse"
+ip = "10.0.20.29"
+hostname = "div-thin-3"
+services = ["web"]
+volumes = ["experiment-logs-div-thin-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "div-thin-3", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.div-thin-4]
+image = "experiment-node:latest"
+network = "site-diverse"
+ip = "10.0.20.30"
+hostname = "div-thin-4"
+services = ["web"]
+volumes = ["experiment-logs-div-thin-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "div-thin-4", EXPERIMENT_ID = "monoculture-vs-diverse" }
+
+[nodes.div-thin-5]
+image = "experiment-node:latest"
+network = "site-diverse"
+ip = "10.0.20.31"
+hostname = "div-thin-5"
+services = ["web"]
+volumes = ["experiment-logs-div-thin-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "div-thin-5", EXPERIMENT_ID = "monoculture-vs-diverse" }
