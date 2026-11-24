@@ -1,0 +1,252 @@
+# Topology: Service Isolation -- why putting a service in its own zone matters
+#
+# 16 nodes, 4 subnets, 2 routers. The worm targets "database". Eight nodes run
+# that service, but they live in two very different places:
+#
+#   * Six production databases sit in their own tier behind db-firewall
+#     (firewall_mode = "filter", port 5000 not allowed) -- the service is
+#     ISOLATED.
+#   * Two "shadow IT" database boxes (shadow-db-a, shadow-db-b) were left in the
+#     general workstation LANs behind the open campus core -- the service is NOT
+#     isolated.
+#
+# Everything else runs "web" and is immune to a database worm.
+#
+# Seed one workstation. Expected outcome:
+#   * web hosts  -> immune (wrong service). Healthy.
+#   * shadow-db-a / shadow-db-b -> run database AND are reachable across the
+#     open core. INFECTED.
+#   * the six production databases -> run the exact same vulnerable service, but
+#     the worm's probes are dropped at db-firewall. Healthy.
+#
+# So of eight vulnerable hosts, only the two that were NOT isolated fall. That
+# gap -- 2 compromised instead of 8 -- is the advantage of isolating the
+# service. To measure it, change db-firewall to "allow" (or add 5000 to its
+# allowed_ports) and rerun: all eight databases fall.
+
+[topology]
+name = "service_isolation"
+description = "Database worm: isolated DB tier survives, shadow-IT DB boxes in the LAN fall"
+experiment_id = "service-isolation"
+infection = "scan-c"
+discovery = true
+target_service = "database"
+initial_infected = ["ws-a-1"]
+duration = 90
+links = [
+    ["ws-a-1", "ws-a-2"], ["ws-a-2", "ws-a-3"], ["ws-a-3", "shadow-db-a"],
+    ["ws-b-1", "ws-b-2"], ["ws-b-2", "ws-b-3"], ["ws-b-3", "shadow-db-b"],
+    ["jump-host", "noc-monitor"],
+    ["ws-a-1", "jump-host"], ["ws-b-1", "jump-host"], ["ws-a-3", "ws-b-1"],
+    ["db-1", "db-2"], ["db-2", "db-3"], ["db-3", "db-4"], ["db-4", "db-5"], ["db-5", "db-6"],
+]
+
+[networks.corp-backbone]
+subnet = "10.0.100.0/24"
+gateway = "10.0.100.254"
+routes = [
+    "10.0.10.0/24,10.0.100.1",
+    "10.0.20.0/24,10.0.100.1",
+    "10.0.40.0/24,10.0.100.2",
+]
+internal = true
+
+[networks.workstations-a]
+subnet = "10.0.10.0/24"
+gateway = "10.0.10.254"
+routes = [
+    "10.0.100.0/24,10.0.10.1",
+    "10.0.20.0/24,10.0.10.1",
+    "10.0.40.0/24,10.0.10.1",
+]
+internal = true
+
+[networks.workstations-b]
+subnet = "10.0.20.0/24"
+gateway = "10.0.20.254"
+routes = [
+    "10.0.100.0/24,10.0.20.1",
+    "10.0.10.0/24,10.0.20.1",
+    "10.0.40.0/24,10.0.20.1",
+]
+internal = true
+
+[networks.database-tier]
+subnet = "10.0.40.0/24"
+gateway = "10.0.40.254"
+routes = [
+    "10.0.100.0/24,10.0.40.1",
+    "10.0.10.0/24,10.0.40.1",
+    "10.0.20.0/24,10.0.40.1",
+]
+internal = true
+
+[routers.campus-core]
+name = "campus-core"
+image = "boundary-router:latest"
+firewall_mode = "allow"
+volumes = ["experiment-logs-campus-core:/var/log/experiment:Z"]
+interfaces = [
+    { network = "corp-backbone", ip = "10.0.100.1" },
+    { network = "workstations-a", ip = "10.0.10.1" },
+    { network = "workstations-b", ip = "10.0.20.1" },
+]
+
+[routers.db-firewall]
+name = "db-firewall"
+image = "boundary-router:latest"
+firewall_mode = "filter"
+allowed_ports = [443, 8080]
+volumes = ["experiment-logs-db-firewall:/var/log/experiment:Z"]
+interfaces = [
+    { network = "corp-backbone", ip = "10.0.100.2" },
+    { network = "database-tier", ip = "10.0.40.1" },
+]
+
+# --- workstations-a (seed zone; one shadow-IT database box) ---
+[nodes.ws-a-1]
+image = "experiment-node:latest"
+network = "workstations-a"
+ip = "10.0.10.10"
+hostname = "ws-a-1"
+services = ["web"]
+volumes = ["experiment-logs-ws-a-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ws-a-1", EXPERIMENT_ID = "service-isolation" }
+
+[nodes.ws-a-2]
+image = "experiment-node:latest"
+network = "workstations-a"
+ip = "10.0.10.11"
+hostname = "ws-a-2"
+services = ["web"]
+volumes = ["experiment-logs-ws-a-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ws-a-2", EXPERIMENT_ID = "service-isolation" }
+
+[nodes.ws-a-3]
+image = "experiment-node:latest"
+network = "workstations-a"
+ip = "10.0.10.12"
+hostname = "ws-a-3"
+services = ["web"]
+volumes = ["experiment-logs-ws-a-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ws-a-3", EXPERIMENT_ID = "service-isolation" }
+
+[nodes.shadow-db-a]
+image = "experiment-node:latest"
+network = "workstations-a"
+ip = "10.0.10.13"
+hostname = "shadow-db-a"
+services = ["database"]
+volumes = ["experiment-logs-shadow-db-a:/var/log/experiment:Z"]
+environment = { NODE_NAME = "shadow-db-a", EXPERIMENT_ID = "service-isolation" }
+
+# --- workstations-b (one shadow-IT database box) ---
+[nodes.ws-b-1]
+image = "experiment-node:latest"
+network = "workstations-b"
+ip = "10.0.20.10"
+hostname = "ws-b-1"
+services = ["web"]
+volumes = ["experiment-logs-ws-b-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ws-b-1", EXPERIMENT_ID = "service-isolation" }
+
+[nodes.ws-b-2]
+image = "experiment-node:latest"
+network = "workstations-b"
+ip = "10.0.20.11"
+hostname = "ws-b-2"
+services = ["web"]
+volumes = ["experiment-logs-ws-b-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ws-b-2", EXPERIMENT_ID = "service-isolation" }
+
+[nodes.ws-b-3]
+image = "experiment-node:latest"
+network = "workstations-b"
+ip = "10.0.20.12"
+hostname = "ws-b-3"
+services = ["web"]
+volumes = ["experiment-logs-ws-b-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "ws-b-3", EXPERIMENT_ID = "service-isolation" }
+
+[nodes.shadow-db-b]
+image = "experiment-node:latest"
+network = "workstations-b"
+ip = "10.0.20.13"
+hostname = "shadow-db-b"
+services = ["database"]
+volumes = ["experiment-logs-shadow-db-b:/var/log/experiment:Z"]
+environment = { NODE_NAME = "shadow-db-b", EXPERIMENT_ID = "service-isolation" }
+
+# --- corp-backbone (web infrastructure) ---
+[nodes.jump-host]
+image = "experiment-node:latest"
+network = "corp-backbone"
+ip = "10.0.100.10"
+hostname = "jump-host"
+services = ["web"]
+volumes = ["experiment-logs-jump-host:/var/log/experiment:Z"]
+environment = { NODE_NAME = "jump-host", EXPERIMENT_ID = "service-isolation" }
+
+[nodes.noc-monitor]
+image = "experiment-node:latest"
+network = "corp-backbone"
+ip = "10.0.100.11"
+hostname = "noc-monitor"
+services = ["web"]
+volumes = ["experiment-logs-noc-monitor:/var/log/experiment:Z"]
+environment = { NODE_NAME = "noc-monitor", EXPERIMENT_ID = "service-isolation" }
+
+# --- database-tier (the SAME vulnerable service, but isolated behind db-firewall) ---
+[nodes.db-1]
+image = "experiment-node:latest"
+network = "database-tier"
+ip = "10.0.40.10"
+hostname = "db-1"
+services = ["database"]
+volumes = ["experiment-logs-db-1:/var/log/experiment:Z"]
+environment = { NODE_NAME = "db-1", EXPERIMENT_ID = "service-isolation" }
+
+[nodes.db-2]
+image = "experiment-node:latest"
+network = "database-tier"
+ip = "10.0.40.11"
+hostname = "db-2"
+services = ["database"]
+volumes = ["experiment-logs-db-2:/var/log/experiment:Z"]
+environment = { NODE_NAME = "db-2", EXPERIMENT_ID = "service-isolation" }
+
+[nodes.db-3]
+image = "experiment-node:latest"
+network = "database-tier"
+ip = "10.0.40.12"
+hostname = "db-3"
+services = ["database"]
+volumes = ["experiment-logs-db-3:/var/log/experiment:Z"]
+environment = { NODE_NAME = "db-3", EXPERIMENT_ID = "service-isolation" }
+
+[nodes.db-4]
+image = "experiment-node:latest"
+network = "database-tier"
+ip = "10.0.40.13"
+hostname = "db-4"
+services = ["database"]
+volumes = ["experiment-logs-db-4:/var/log/experiment:Z"]
+environment = { NODE_NAME = "db-4", EXPERIMENT_ID = "service-isolation" }
+
+[nodes.db-5]
+image = "experiment-node:latest"
+network = "database-tier"
+ip = "10.0.40.14"
+hostname = "db-5"
+services = ["database"]
+volumes = ["experiment-logs-db-5:/var/log/experiment:Z"]
+environment = { NODE_NAME = "db-5", EXPERIMENT_ID = "service-isolation" }
+
+[nodes.db-6]
+image = "experiment-node:latest"
+network = "database-tier"
+ip = "10.0.40.15"
+hostname = "db-6"
+services = ["database"]
+volumes = ["experiment-logs-db-6:/var/log/experiment:Z"]
+environment = { NODE_NAME = "db-6", EXPERIMENT_ID = "service-isolation" }

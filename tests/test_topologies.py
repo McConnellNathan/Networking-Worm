@@ -326,6 +326,26 @@ class ServiceTopologyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_topology(topo)
 
+    def test_service_isolation_hides_the_vulnerable_tier_behind_a_blocking_firewall(self):
+        from containers.topologies.manager import get_port, get_routers
+        topo = load_topology("service_isolation")
+        port = get_port(topo)
+        # The production database tier all runs the targeted service...
+        db_tier = [n for n, c in topo["nodes"].items() if c["network"] == "database-tier"]
+        self.assertTrue(db_tier)
+        self.assertTrue(all("database" in topo["nodes"][n]["services"] for n in db_tier))
+        # ...but its firewall does not allow the node port, so the worm's probes
+        # into the tier are dropped -- that dropped reach is the isolation.
+        dbfw = next(r for r in get_routers(topo) if r["name"] == "db-firewall")
+        self.assertEqual(dbfw["firewall_mode"], "filter")
+        self.assertNotIn(port, dbfw.get("allowed_ports", []))
+        # The shadow-IT database boxes run the same service in the open LAN.
+        shadow = [n for n in topo["nodes"] if n.startswith("shadow-db")]
+        self.assertTrue(shadow)
+        self.assertTrue(
+            all(topo["nodes"][n]["network"].startswith("workstations") for n in shadow)
+        )
+
 
 class LifecycleExecutionTests(unittest.TestCase):
     def test_start_and_stop_with_mock_runner(self):
